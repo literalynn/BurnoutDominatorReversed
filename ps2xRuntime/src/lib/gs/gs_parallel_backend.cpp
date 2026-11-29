@@ -115,6 +115,21 @@ namespace
         VulkanDevice()
         {
             Util::register_thread_index(0);
+            // [Burnout] This device presents nothing (the window draws with OpenGL), so the overlay and capture
+            // layers installed for every program (OBS, Medal, Steam, ReShade...) have nothing to show here, and one
+            // of them crashed in the first render pass (issue #19). The loader leaves them out of this process, but
+            // for the GPU drivers' own (NVIDIA's and AMD's choose the GPU on laptops), unless the player set these.
+            if (!std::getenv("VK_LOADER_LAYERS_DISABLE") && !std::getenv("VK_LOADER_LAYERS_ALLOW"))
+            {
+                static const char *const kAllowed = "VK_LAYER_NV_*,VK_LAYER_AMD_*,VK_LAYER_MESA_device_select";
+#ifdef _WIN32
+                _putenv_s("VK_LOADER_LAYERS_DISABLE", "~implicit~");
+                _putenv_s("VK_LOADER_LAYERS_ALLOW", kAllowed);
+#else
+                setenv("VK_LOADER_LAYERS_DISABLE", "~implicit~", 0);
+                setenv("VK_LOADER_LAYERS_ALLOW", kAllowed, 0);
+#endif
+            }
             if (!Vulkan::Context::init_loader(nullptr))
                 throw std::runtime_error("Vulkan loader unavailable");
             // Two recording threads: GsSubmit (index 0) and paraLLEl-GS's render thread (index 1).

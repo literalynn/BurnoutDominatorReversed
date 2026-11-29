@@ -2,6 +2,10 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The GS device leaves out the overlay and capture layers (November 29, 2026)
+
+- `ps2xRuntime/src/lib/gs/gs_parallel_backend.cpp`: a player's game crashed at its first frame, in the first render pass paraLLEl-GS records (`sample_crtc_circuit`), inside an implicit Vulkan layer of an OBS-style capture hook (`dummy_debug_proc`, a function of OBS's `graphics-hook64.dll`; the player also had Medal's `VK_LAYER_MEDAL_CAPTURE_V2`; issue #19). Overlay and capture layers (OBS, Medal, Steam, ReShade, Epic...) are installed for every program and hook the devices of all of them, but this device presents nothing: the window draws with OpenGL. Before the loader starts, the backend sets `VK_LOADER_LAYERS_DISABLE=~implicit~` and `VK_LOADER_LAYERS_ALLOW` to the GPU drivers' own layers (`VK_LAYER_NV_*`, `VK_LAYER_AMD_*`, `VK_LAYER_MESA_device_select`: some choose the GPU on laptops), unless the player set either variable. On this PC, 1.6.1 had OBS's `VK_LAYER_OBS_HOOK` in its device. Loaders older than 1.3.234 ignore them.
+
 ## paraLLEl-GS uploads up to 5 layers of a super-sampled texture an invocation (November 18, 2026)
 
 - `ps2xRuntime/src/lib/gs/shaders/pgs_upload_ssaa.spv.h`, built by `tools/pgs_shader.py`, replaces `shaders.upload[1]` in `gs_renderer.cpp`. A texture read from a super-sampled frame buffer has a layer for the single-sampled texels and one for each sample. Upstream's `upload.comp` (`SUPER_SAMPLED`) ran one workgroup a layer: each layer swizzled the texel's VRAM address and read its single-sampled word again, and each sample layer read the same reference word. The change loops over up to 5 layers in one invocation (`UploadLayersPerInvocation`), with the same per-layer code, and `upload_texture` and `allocate_upload_indirection` dispatch ceil(layers / 5) layers instead of all of them: one at 4 samples a pixel, 4 at 16. The texels written are the same.
