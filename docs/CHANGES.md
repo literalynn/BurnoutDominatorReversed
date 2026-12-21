@@ -2,6 +2,10 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The Studio's libraries are pinned (December 21, 2026)
+
+- `ps2xStudio/CMakeLists.txt`: Dear ImGui, ImGuiColorTextEdit, imgui_club and ImGuiFileDialog followed their main branches. ImGuiFileDialog changed its interface at the end of November (`Display` and `IsOk` went), and `ps2xStudio/src/GUI.cpp` stopped compiling on every system without a change here. Each is now a fixed commit; ImGuiFileDialog's is the last one before that change. `GIT_SHALLOW` goes with it: a commit cannot be fetched that way.
+
 ## The GS device leaves out the overlay and capture layers (November 29, 2026)
 
 - `ps2xRuntime/src/lib/gs/gs_parallel_backend.cpp`: a player's game crashed at its first frame, in the first render pass paraLLEl-GS records (`sample_crtc_circuit`), inside an implicit Vulkan layer of an OBS-style capture hook (`dummy_debug_proc`, a function of OBS's `graphics-hook64.dll`; the player also had Medal's `VK_LAYER_MEDAL_CAPTURE_V2`; issue #19). Overlay and capture layers (OBS, Medal, Steam, ReShade, Epic...) are installed for every program and hook the devices of all of them, but this device presents nothing: the window draws with OpenGL. Before the loader starts, the backend sets `VK_LOADER_LAYERS_DISABLE=~implicit~` and `VK_LOADER_LAYERS_ALLOW` to the GPU drivers' own layers (`VK_LAYER_NV_*`, `VK_LAYER_AMD_*`, `VK_LAYER_MESA_device_select`: some choose the GPU on laptops), unless the player set either variable. On this PC, 1.6.1 had OBS's `VK_LAYER_OBS_HOOK` in its device. Loaders older than 1.3.234 ignore them.

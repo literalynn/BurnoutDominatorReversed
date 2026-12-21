@@ -11,29 +11,25 @@ include(FetchContent)
 FetchContent_Declare(
     imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
-    GIT_TAG        docking
-    GIT_SHALLOW    TRUE
+    GIT_TAG        33d9ed0d6bdeaf2fdd1636b72d68c268e851033f
 )
 
 FetchContent_Declare(
     imgui_colortextedit
     GIT_REPOSITORY https://github.com/BalazsJako/ImGuiColorTextEdit.git
-    GIT_TAG        master
-    GIT_SHALLOW    TRUE
+    GIT_TAG        ca2f9f1462e3b60e56351bc466acda448c5ea50d
 )
 
 FetchContent_Declare(
     imgui_club
     GIT_REPOSITORY https://github.com/ocornut/imgui_club.git
-    GIT_TAG        main
-    GIT_SHALLOW    TRUE
+    GIT_TAG        b083116866e05e0d4bccb2c7f28d94a76ee4965e
 )
 
 FetchContent_Declare(
     imgui_file_dialog
     GIT_REPOSITORY https://github.com/aiekick/ImGuiFileDialog.git
-    GIT_TAG        master
-    GIT_SHALLOW    TRUE
+    GIT_TAG        d0e97b2adc3d3452d72c750c7305dc0291acd052
 )
 
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
