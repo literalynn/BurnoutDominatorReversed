@@ -70,6 +70,7 @@ namespace launcher
 
     void toast(const std::string &text); // a message at the bottom of the window for a few seconds
     bool busy();                         // something runs: an installation, the game, an update
+    int progress();                      // how far it is, in percent; -1 when it does not say
     bool narrow();                       // one column instead of two
 
     // The launcher's language: the English text's line in the table that comes with the state, else the English text.

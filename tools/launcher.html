@@ -18,6 +18,7 @@ body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI Varia
 .progress { flex: none; height: 2px; background: var(--line); overflow: hidden; }
 .progress::after { content: ""; display: block; height: 100%; width: 30%; background: var(--red); transform: translateX(-100%); }
 body.busy .progress::after { animation: run 1.4s ease-in-out infinite; }
+body.busy .progress.known::after { animation: none; transform: none; width: var(--done); transition: width .3s; }
 @keyframes run { to { transform: translateX(340%); } }
 
 header { display: flex; align-items: center; gap: 12px; padding: 18px 28px 0; }
@@ -78,7 +79,7 @@ input.wide { flex: 1; }
 .go:hover:not(:disabled) { background: var(--red-hover); }
 .go:active:not(:disabled) { transform: translateY(1px); }
 .go:disabled { background: var(--raised); color: #5d5d66; cursor: not-allowed; }
-.state { margin: 14px 0 10px; min-height: 21px; color: var(--mute); font-size: 13px; }
+.state { margin: 14px 0 10px; min-height: 21px; color: var(--mute); font-size: 13px; white-space: pre-line; }
 .offer { margin: 16px 0 12px; padding-top: 14px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 a.btn { text-decoration: none; }
 body.busy .state { color: var(--text); }
@@ -541,6 +542,10 @@ function render(s) {
   $("version").hidden = !s.version;
   $("version").textContent = "v" + s.version;
   $("work").textContent = t("Work folder: {}", s.work);
+  // How far the step is, when it says: the line under the tabs fills up instead of running.
+  const known = busy && s.progress >= 0, line = document.querySelector(".progress");
+  line.classList.toggle("known", known);
+  line.style.setProperty("--done", s.progress + "%");
   $("foot").textContent = busy ? t("{} running", s.running) : "";
   if (document.activeElement !== $("iso") && !$("iso").dataset.edited) $("iso").value = s.iso;
   $("missing").hidden = !s.missing;
@@ -566,7 +571,7 @@ function render(s) {
   $("purge-ask").disabled = $("purge-go").disabled = busy;
   $("go").disabled = busy || !s.ready;
   $("stop").disabled = $("stop2").disabled = !busy;
-  $("state").textContent = busy ? (s.phase || t("{} running", s.running)) : s.ready ? t("Ready.") : t("Give the ISO, then generate the code and build the game.");
+  $("state").textContent = busy ? (s.phase || t("{} running", s.running)) + (known ? `\n${s.progress} %` : "") : s.ready ? t("Ready.") : t("Give the ISO, then generate the code and build the game.");
   $("console-note").textContent = busy ? t("{} running", s.running) + "." : "";
   // Drawn again only when the file is newer than what the page shows: an answer that was already on its way
   // when the page saved a setting must not put the old value back.

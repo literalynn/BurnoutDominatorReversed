@@ -17,6 +17,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import launcher  # noqa: E402
+import launcher_settings  # noqa: E402
+import launcher_updates as updates  # noqa: E402
 import project  # noqa: E402
 
 SETTINGS = """# Burnout Dominator Reversed settings.
@@ -50,18 +52,18 @@ class LauncherTests(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def test_settings_are_read_in_file_order_with_their_comments(self):
-        items = launcher.parse_settings(SETTINGS)
+        items = launcher_settings.parse_settings(SETTINGS)
         self.assertEqual(items[0]["comment"], "Burnout Dominator Reversed settings.")
         self.assertEqual(items[1]["comment"], "Picture shape: 4:3, 16:9 or stretch. Second line of the same comment.")
         self.assertEqual([(i["key"], i["value"]) for i in items if "key" in i],
                          [("aspect", "4:3"), ("smooth_scaling", "true"), ("volume", "20"), ("gamepad_mappings", "")])
 
     def test_saving_changes_values_and_keeps_everything_else(self):
-        text = launcher.apply_settings(SETTINGS, {"aspect": "16:9", "volume": "55"})
+        text = launcher_settings.apply_settings(SETTINGS, {"aspect": "16:9", "volume": "55"})
         self.assertEqual(text, SETTINGS.replace("aspect = 4:3", "aspect = 16:9").replace("volume = 20", "volume = 55"))
-        self.assertEqual(launcher.apply_settings(SETTINGS, {}), SETTINGS)
+        self.assertEqual(launcher_settings.apply_settings(SETTINGS, {}), SETTINGS)
         # A setting newer than the file gets a line at its end.
-        self.assertEqual(launcher.apply_settings(SETTINGS, {"language": "french"}), SETTINGS + "language = french\n")
+        self.assertEqual(launcher_settings.apply_settings(SETTINGS, {"language": "french"}), SETTINGS + "language = french\n")
 
     def test_a_setting_the_file_lacks_shows_with_its_default(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -92,9 +94,9 @@ class LauncherTests(unittest.TestCase):
     def test_update_shows_the_changelog_entries_the_installed_version_lacks(self):
         local = "# Changelog\n\n## 1.0.0 (November 10, 2026)\n\n- The launcher.\n"
         remote = "# Changelog\n\n## 1.1.0 (December 1, 2026)\n\n- Faster.\n- Nicer.\n\n## 1.0.0 (November 10, 2026)\n\n- The launcher.\n"
-        self.assertEqual(launcher.new_entries(local, remote), [("1.1.0 (December 1, 2026)", "- Faster.\n- Nicer.")])
-        self.assertEqual(launcher.new_entries(remote, remote), [])
-        self.assertLess(launcher.version_key("1.9.0"), launcher.version_key("v1.10.0"))
+        self.assertEqual(updates.new_entries(local, remote), [("1.1.0 (December 1, 2026)", "- Faster.\n- Nicer.")])
+        self.assertEqual(updates.new_entries(remote, remote), [])
+        self.assertLess(updates.version_key("1.9.0"), updates.version_key("v1.10.0"))
 
     def test_profiles_have_their_own_save_folders(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -176,13 +178,13 @@ class LauncherTests(unittest.TestCase):
             git(origin, "add", ".")
             git(origin, "commit", "--quiet", "-m", "one")
             git(temp, "clone", "--quiet", str(origin), str(local))
-            with mock.patch.object(launcher, "ROOT", local), mock.patch.object(launcher, "CHANGELOG", local / "CHANGELOG.md"):
-                self.assertEqual(launcher.update_state(), {"behind": False, "new": []})
+            with mock.patch.object(updates, "ROOT", local), mock.patch.object(updates, "CHANGELOG", local / "CHANGELOG.md"):
+                self.assertEqual(updates.update_state(), {"behind": False, "new": []})
                 (origin / "CHANGELOG.md").write_text("# Changelog\n\n## 1.1.0\n\n- Second.\n\n## 1.0.0\n\n- First.\n", encoding="utf-8")
                 git(origin, "commit", "--quiet", "-am", "two")
-                self.assertEqual(launcher.update_state(), {"behind": True, "new": [("1.1.0", "- Second.")]})
+                self.assertEqual(updates.update_state(), {"behind": True, "new": [("1.1.0", "- Second.")]})
                 git(local, "pull", "--quiet", "--ff-only")  # what the Update button runs
-                self.assertEqual(launcher.update_state(), {"behind": False, "new": []})
+                self.assertEqual(updates.update_state(), {"behind": False, "new": []})
 
     def test_portable_update_check_reads_the_latest_release(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -190,37 +192,37 @@ class LauncherTests(unittest.TestCase):
             source = portable / "source"
             source.mkdir()
             (source / "CHANGELOG.md").write_text("# Changelog\n\n## 1.0.0\n\n- First.\n", encoding="utf-8")
-            pages = {launcher.LATEST_RELEASE: json.dumps({"tag_name": "v1.1.0", "assets": [
+            pages = {updates.LATEST_RELEASE: json.dumps({"tag_name": "v1.1.0", "assets": [
                          {"name": "BurnoutDominator.exe", "browser_download_url": "https://example.invalid/exe"},
                          {"name": "source.zip", "browser_download_url": "https://example.invalid/source.zip"}]}).encode(),
-                     f"https://raw.githubusercontent.com/{launcher.REPOSITORY}/v1.1.0/CHANGELOG.md":
+                     f"https://raw.githubusercontent.com/{updates.REPOSITORY}/v1.1.0/CHANGELOG.md":
                          b"# Changelog\n\n## 1.1.0\n\n- Second.\n\n## 1.0.0\n\n- First.\n"}
-            with mock.patch.object(launcher, "ROOT", source), mock.patch.object(launcher, "CHANGELOG", source / "CHANGELOG.md"), \
-                    mock.patch.object(launcher, "PORTABLE", portable):
-                self.assertEqual(launcher.update_state(pages.__getitem__),
+            with mock.patch.object(updates, "ROOT", source), mock.patch.object(updates, "CHANGELOG", source / "CHANGELOG.md"), \
+                    mock.patch.object(updates, "PORTABLE", portable):
+                self.assertEqual(updates.update_state(pages.__getitem__),
                                  {"behind": True, "new": [("1.1.0", "- Second.")], "zip": "https://example.invalid/source.zip",
                                   "exe": "https://example.invalid/exe"})
-                pages[launcher.LATEST_RELEASE] = json.dumps({"tag_name": "v1.0.0", "assets": []}).encode()
-                self.assertEqual(launcher.update_state(pages.__getitem__), {"behind": False, "new": []})
-                self.assertIn("error", launcher.update_state(lambda url: (_ for _ in ()).throw(OSError("offline"))))
+                pages[updates.LATEST_RELEASE] = json.dumps({"tag_name": "v1.0.0", "assets": []}).encode()
+                self.assertEqual(updates.update_state(pages.__getitem__), {"behind": False, "new": []})
+                self.assertIn("error", updates.update_state(lambda url: (_ for _ in ()).throw(OSError("offline"))))
             # A copy that is neither a Git checkout nor a portable installation is not replaced file by file.
-            with mock.patch.object(launcher, "ROOT", source), mock.patch.object(launcher, "PORTABLE", None):
-                self.assertIn("error", launcher.update_state(pages.__getitem__))
+            with mock.patch.object(updates, "ROOT", source), mock.patch.object(updates, "PORTABLE", None):
+                self.assertIn("error", updates.update_state(pages.__getitem__))
 
     def test_an_update_rewrites_only_the_files_that_changed(self):
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / "source"
-            self.assertEqual(launcher.sync_zip(archive({"a.txt": "one", "tools/b.py": "two", "old.txt": "x"}), target), (3, 0))
+            self.assertEqual(updates.sync_zip(archive({"a.txt": "one", "tools/b.py": "two", "old.txt": "x"}), target), (3, 0))
             kept = (target / "a.txt").stat().st_mtime_ns
             (target / "tools" / "__pycache__").mkdir()
             (target / "tools" / "__pycache__" / "b.pyc").write_bytes(b"cache")
-            self.assertEqual(launcher.sync_zip(archive({"a.txt": "one", "tools/b.py": "three", "new.txt": "n"}), target), (2, 1))
+            self.assertEqual(updates.sync_zip(archive({"a.txt": "one", "tools/b.py": "three", "new.txt": "n"}), target), (2, 1))
             self.assertEqual((target / "a.txt").stat().st_mtime_ns, kept)
             self.assertEqual((target / "tools" / "b.py").read_text(), "three")
             self.assertFalse((target / "old.txt").exists())
             self.assertTrue((target / "tools" / "__pycache__" / "b.pyc").exists())
             with self.assertRaises(ValueError):
-                launcher.sync_zip(archive({"../outside.txt": "no"}), target)
+                updates.sync_zip(archive({"../outside.txt": "no"}), target)
             self.assertFalse((Path(temp) / "outside.txt").exists())
 
     def test_a_portable_update_replaces_the_program_and_the_source(self):
@@ -231,10 +233,10 @@ class LauncherTests(unittest.TestCase):
             exe.write_bytes(b"MZ old")
             pages = {"https://example.invalid/source.zip": archive({"CHANGELOG.md": "## 1.1.0\n"}), "https://example.invalid/exe": b"MZ new"}
             app = launcher.Launcher("token")
-            app.updates = {"behind": True, "zip": "https://example.invalid/source.zip", "exe": "https://example.invalid/exe"}
+            app.updates |= {"behind": True, "zip": "https://example.invalid/source.zip", "exe": "https://example.invalid/exe"}
             downloads = threading.Event()  # held until the test has looked at the state during the download
-            with mock.patch.object(launcher, "ROOT", source), mock.patch.object(launcher, "launcher_exe", lambda: exe), \
-                    mock.patch.object(launcher, "fetch", lambda url: downloads.wait(10) and pages[url]), \
+            with mock.patch.object(launcher, "ROOT", source), mock.patch.object(updates, "launcher_exe", lambda: exe), \
+                    mock.patch.object(updates, "fetch", lambda url: downloads.wait(10) and pages[url]), \
                     mock.patch.object(launcher, "install_status", lambda work, project: {"ISO found": False}):
                 app.update()
                 self.assertEqual(app.state()["running"], "Update")  # the launcher does not quit while it downloads
@@ -252,7 +254,7 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(exe.with_name("BurnoutDominator.exe.old").read_bytes(), b"MZ old")
             # A download that is not a program changes nothing.
             with self.assertRaises(ValueError):
-                launcher.replace_exe(b"<html>", exe)
+                updates.replace_exe(b"<html>", exe)
             self.assertEqual(exe.read_bytes(), b"MZ new")
 
     def test_the_one_file_downloads_the_project_next_to_itself_and_starts_its_launcher(self):
@@ -309,19 +311,19 @@ class LauncherTests(unittest.TestCase):
     def test_a_translation_falls_back_to_english_and_fills_in_what_changes(self):
         words = {"Game": "Jeu", "{} is still running.": "{} en cours : attendez la fin.", "Deleting {}": "Suppression de {}",
                  "Deleting {}, except the game in {}": "Suppression de {}, sauf le jeu dans {}"}
-        self.assertEqual(launcher.translate("Game", words), "Jeu")
-        self.assertEqual(launcher.translate("Not in the table.", words), "Not in the table.")
-        self.assertEqual(launcher.translate("", words), "")
-        self.assertEqual(launcher.translate("Game is still running.", words), "Jeu en cours : attendez la fin.")
-        self.assertEqual(launcher.translate("Deleting C:\\w\\build, except the game in C:\\w\\game", words),
+        self.assertEqual(launcher_settings.translate("Game", words), "Jeu")
+        self.assertEqual(launcher_settings.translate("Not in the table.", words), "Not in the table.")
+        self.assertEqual(launcher_settings.translate("", words), "")
+        self.assertEqual(launcher_settings.translate("Game is still running.", words), "Jeu en cours : attendez la fin.")
+        self.assertEqual(launcher_settings.translate("Deleting C:\\w\\build, except the game in C:\\w\\game", words),
                          "Suppression de C:\\w\\build, sauf le jeu dans C:\\w\\game")
-        self.assertEqual(launcher.translate("Deleting C:\\$1", words), "Suppression de C:\\$1")
+        self.assertEqual(launcher_settings.translate("Deleting C:\\$1", words), "Suppression de C:\\$1")
 
     def test_every_translation_is_of_a_text_the_launcher_shows(self):
         # The tables are keyed by the English text: a line whose English changed would stop translating unnoticed.
         tools = ROOT / "tools"
         sources = "".join(path.read_text(encoding="utf-8") for path in (
-            tools / "launcher.py", tools / "launcher.html", *sorted((tools / "launcher").glob("*.cpp")), tools / "launcher_settings.json",
+            *sorted(tools.glob("launcher*.py")), tools / "launcher.html", *sorted((tools / "launcher").glob("*.cpp")), tools / "launcher_settings.json",
             tools / "install.py"))
         sources = re.sub(r'"\s*\n\s*f?"', "", sources).replace('\\"', '"').replace("\\\\", "\\")  # literals as the program sees them
         table = json.loads((tools / "launcher_settings.json").read_text(encoding="utf-8"))  # options show capitalized
@@ -332,6 +334,18 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(english.count("{}"), translated.count("{}"), f"{code}: {english}")
                 for piece in english.split("{}"):
                     self.assertIn(piece, sources, f"{code}: {english}")
+
+    def test_the_installation_says_how_far_its_step_is(self):
+        app = launcher.Launcher("token")
+        seen = []
+        for line in ("==> Checking the ISO\n", "  7 %\n", "  100 %\n", "==> Building the game\n", "-- Configuring done\n",
+                     "[1/200] Building CXX object a.obj\n", "[3/200] Building CXX object b.obj\n", "[200/200] Linking\n"):
+            app.write(line)
+            seen.append((app.phase, app.progress))
+        self.assertEqual(seen, [("Checking the ISO", -1), ("Checking the ISO", 7), ("Checking the ISO", 100),
+                                ("Building the game", -1), ("Building the game", -1), ("Building the game", 0),
+                                ("Building the game", 1), ("Building the game", 100)])
+        self.assertEqual(app.state()["progress"], -1)  # nothing runs
 
     def test_installation_steps_follow_the_files(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -30,6 +30,11 @@ namespace launcher
     }
 
     bool busy() { return !g.state["running"].text.empty(); }
+    int progress()
+    {
+        const Json &percent = g.state["progress"];
+        return busy() && percent.kind == Json::Number ? int(std::clamp(percent.integer(), -1ll, 100ll)) : -1;
+    }
     bool narrow() { return float(GetScreenWidth()) <= u(940); }
 
     std::string_view tr(std::string_view english)
@@ -216,7 +221,9 @@ namespace launcher
         {
             const Rectangle line = snap({0, u(kTabs + kTabHeight), W, u(2)});
             DrawRectangleRec(line, kLine);
-            if (busy())
+            if (const int done = progress(); done >= 0)
+                DrawRectangleRec(snap({0, line.y, W * float(done) / 100, line.height}), kRed);
+            else if (busy())
             {
                 float t = float(std::fmod(GetTime(), 1.4) / 1.4);
                 t = t < 0.5f ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);

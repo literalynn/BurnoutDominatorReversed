@@ -204,7 +204,10 @@ namespace launcher
             const std::string status = !busy() ? std::string(tr(installed ? "Ready." : "Give the ISO, then generate the code and build the game."))
                                        : s["phase"].text.empty() ? tr("{} running", s["running"].text)
                                                                  : s["phase"].text;
-            h += std::max(u(21), paragraph(F(fNote), status, x, y + h, w, u(19.5f), busy() ? kText : kMute, true)) + u(10);
+            h += std::max(u(21), paragraph(F(fNote), status, x, y + h, w, u(19.5f), busy() ? kText : kMute, true));
+            if (const int done = progress(); done >= 0)
+                h += paragraph(F(fNote), std::to_string(done) + " %", x, y + h, w, u(19.5f), kText, true);
+            h += u(10);
             const std::string_view stop = tr("Stop");
             if (button(x + (w - buttonWidth(stop)) / 2, y + h, stop, kQuiet, busy()))
                 act("stop");

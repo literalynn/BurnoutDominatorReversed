@@ -109,6 +109,8 @@ namespace launcher
             return {};
         }
 
+        constexpr int kNoBreakSpace = 0xA0; // before French punctuation
+
         std::vector<int> codepoints()
         {
             std::vector<int> list; // ASCII first: raylib looks glyphs up in order
@@ -188,6 +190,7 @@ namespace launcher
             for (float &advance : face.advance)
                 advance = advance > 0 ? advance : unknown;
             face.advance[' '] = face.advance[' '] > 0 ? face.advance[' '] : unknown;
+            face.advance[kNoBreakSpace] = face.advance[' ']; // raylib makes no glyph for it
             return face;
         }
     }
@@ -321,7 +324,7 @@ namespace launcher
         for (size_t i = 0; i < s.size();)
         {
             const int c = nextCodepoint(s, i);
-            if (g_draw && c != ' ')
+            if (g_draw && c != ' ' && c != kNoBreakSpace)
                 DrawTextCodepoint(f.font, c, {x, y}, f.size, color);
             x += advanceOf(f, c) + spacing;
         }
