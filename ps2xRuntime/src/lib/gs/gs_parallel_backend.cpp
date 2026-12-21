@@ -310,7 +310,7 @@ namespace
         // packet (id = path), 'R' register (id = address), 'U' image data, 'P'
         // presentation. ps2x_tests replays it (BDR_PGS_REPLAY) to compare backends.
         // BDR_PGS_RECORD_FROM=N and BDR_PGS_RECORD_VSYNCS=M limit the recording
-        // to VSync ticks N to N+M; it then starts with the VRAM of tick N ('I').
+        // to VSync ticks N to N+M; it then starts with the VRAM ('I') and registers of tick N.
         void traceCall(char kind, uint32_t id, const uint8_t *data, uint32_t size)
         {
             static FILE *record = [] {
@@ -338,6 +338,29 @@ namespace
                 std::fwrite(&zero, 4, 1, record);
                 std::fwrite(&bytes, 4, 1, record);
                 std::fwrite(gs.map_vram_read(0, VramSize), 1, VramSize, record);
+                // The registers set before the recording, so that a replay draws from its first packet.
+                const auto put = [](uint32_t address, uint64_t value) {
+                    const char reg = 'R';
+                    const uint32_t bytes = 8;
+                    std::fwrite(&reg, 1, 1, record);
+                    std::fwrite(&address, 4, 1, record);
+                    std::fwrite(&bytes, 4, 1, record);
+                    std::fwrite(&value, 8, 1, record);
+                };
+                const ParallelGS::RegisterState &state = gs.get_register_state();
+                put(0x00, state.prim.bits), put(0x01, state.rgbaq.bits), put(0x02, state.st.bits), put(0x03, state.uv.bits);
+                put(0x0A, state.fog.bits), put(0x1A, state.prmodecont.bits), put(0x1C, state.texclut.bits), put(0x22, state.scanmsk.bits);
+                put(0x3B, state.texa.bits), put(0x3D, state.fogcol.bits), put(0x44, state.dimx.bits), put(0x45, state.dthe.bits);
+                put(0x46, state.colclamp.bits), put(0x49, state.pabe.bits), put(0x50, state.bitbltbuf.bits);
+                put(0x51, state.trxpos.bits), put(0x52, state.trxreg.bits);
+                for (uint32_t i = 0; i < 2; ++i)
+                {
+                    const ParallelGS::ContextState &ctx = state.ctx[i];
+                    put(0x06 + i, ctx.tex0.bits), put(0x08 + i, ctx.clamp.bits), put(0x14 + i, ctx.tex1.bits), put(0x18 + i, ctx.xyoffset.bits);
+                    put(0x34 + i, ctx.miptbl_1_3.bits), put(0x36 + i, ctx.miptbl_4_6.bits), put(0x40 + i, ctx.scissor.bits);
+                    put(0x42 + i, ctx.alpha.bits), put(0x47 + i, ctx.test.bits), put(0x4A + i, ctx.fba.bits);
+                    put(0x4C + i, ctx.frame.bits), put(0x4E + i, ctx.zbuf.bits);
+                }
             }
             std::fwrite(&kind, 1, 1, record);
             std::fwrite(&id, 4, 1, record);
