@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The sun's glare follows how much of the sun is visible (December 22, 2026)
+
+- `ps2xRuntime/src/lib/gs/parallel-gs/gs_interface.cpp` (`drawing_kick_update_texture`): Burnout measures how much of the sun is visible on the GS. It draws three depth-tested squares over the sun into the frame's alpha, halves that corner onto itself three times (14x14 pixels to 8x8, 4x4 and 2x2), writes the average into the alpha of the glare's CLUT, and draws the glare with it. paraLLEl-GS takes small sprites that read the wide buffer they draw into for a full-screen warp, which it lets read a texture made before the pass: the last halving read the corner as it was before the one before it, so the glare got the visibility of a corner of the sun, often 0 or 100 %. A sprite that reads at least twice as many texels as it draws pixels, each way, is no longer taken for a warp.
+- On a recording of a race with the sun in front (30 frames), the CLUT's alpha now matches a software renderer's to within 4 of 128 at 1 sample (it was up to 64 off), and the sky's mean brightness to within 4 of 255 (it was up to 28 off). A recording without the sun is drawn the same bit for bit. GPU and CPU time do not change (RTX 5090 at 1 and 16 samples, 2-CU Radeon at 1).
+- `ps2xTest/src/ps2_gs_tests.cpp`: a test halves a corner the same way; it fails without the change.
+
 ## The compiled VU1 routines build in half the memory and half the time (December 21, 2026)
 
 - `ps2xRuntime/src/lib/vu/ps2_vu1_program.h`: each pair of a routine is decoded once (`kDecoded`, `kDecodedAt`) and what it writes is a table per block (`Writes`, `kBlockWrites`). The analysis used to decode a pair again for each of the pairs, lanes, registers and entries that look back at it, all in the compiler's constant evaluation. VI registers are only analysed when the pair reads them. With MSVC 14.52, the front end's time on one routine file goes from 24.2 to 4.4 s; the routines' machine code has about 9 % fewer instructions, and a race runs at the same speed.

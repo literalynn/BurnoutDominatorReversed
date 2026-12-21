@@ -1424,7 +1424,14 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 			// Very strange not to use triangles here, but this heuristic should pick up these cases.
 			// For geniune mip-mapping scenarios, FBW will likely not be large (>= 256 pixels),
 			// and tiny primitives are likely not used.
-			if (long_term_cache_texture &&
+			// [Burnout] A warp reads as many texels as it draws pixels. Burnout measures how much of the sun is
+			// visible by halving a 16x16 corner of its 640 pixel wide frame onto itself down to 2x2, and
+			// draws the sun's glare that strongly: taken for a warp, the last halving read the corner as it
+			// was before the one before it.
+			// (A linear filter's UV box is 2 texels larger.)
+			bool halves = bb.z > bb.x && uv_bb.z - uv_bb.x - 2 >= 2 * (bb.z - bb.x) &&
+			              bb.w > bb.y && uv_bb.w - uv_bb.y - 2 >= 2 * (bb.w - bb.y);
+			if (long_term_cache_texture && !halves &&
 			    ctx.frame.desc.FBW >= 4 &&
 			    uv_bb.z - uv_bb.x < 16 && uv_bb.w - uv_bb.y < 16 &&
 			    bb.z - bb.x < 16 && bb.w - bb.y < 16)

@@ -1769,6 +1769,65 @@ void register_ps2_gs_tests()
             t.IsTrue(green > 0u, "the uploaded square appears in the scanout");
         });
 
+        tc.Run("paraLLEl-GS halves a corner of the frame onto itself, each step from the one before", [](TestCase &t)
+        {
+            GSRegisters regs{};
+            std::unique_ptr<GSRasterBackend> backend;
+            try
+            {
+                backend = CreateParallelGSBackend(regs);
+            }
+            catch (const std::exception &)
+            {
+                return; // No Vulkan device on this machine.
+            }
+            // Burnout Dominator's test of the sun's visibility: 16x16 pixels of the 640 pixel wide frame
+            // drawn as 8x8 in its corner, then that as 4x4 and as 2x2. Here the top left quarter is black.
+            std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+            for (uint32_t y = 0; y < 16; ++y)
+                for (uint32_t x = 0; x < 16; ++x)
+                    GSMem::WriteCT32(vram.data(), 0, 10, 400 + x, 64 + y, x < 8 && y < 8 ? 0u : 0x80808080u);
+            backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+
+            std::vector<std::pair<uint8_t, uint64_t>> writes = {
+                {GS_REG_FRAME_1, (10ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24)},
+                {GS_REG_ZBUF_1, (100ull << 0) | (1ull << 32)},
+                {GS_REG_SCISSOR_1, (639ull << 16) | (447ull << 48)},
+                {GS_REG_XYOFFSET_1, 0ull},
+                {GS_REG_TEST_1, 0x30000ull},
+                {GS_REG_CLAMP_1, 5ull},
+                {GS_REG_TEX0_1, (10ull << 14) | (10ull << 26) | (9ull << 30) | (1ull << 34) | (1ull << 35)},
+                {GS_REG_TEX1_1, 1ull | (1ull << 5) | (1ull << 6)}, // linear
+                {GS_REG_PRMODECONT, 1ull},
+                {GS_REG_PRIM, static_cast<uint64_t>(GS_PRIM_SPRITE) | (1ull << 4) | (1ull << 8)},
+                {GS_REG_RGBAQ, 0x80808080ull},
+            };
+            const auto halve = [&](uint64_t u, uint64_t v, uint64_t size)
+            {
+                writes.push_back({GS_REG_TEXFLUSH, 0ull});
+                writes.push_back({GS_REG_UV, (u * 16u) | ((v * 16u) << 16)});
+                writes.push_back({GS_REG_XYZ2, 0ull});
+                writes.push_back({GS_REG_UV, ((u + size) * 16u) | (((v + size) * 16u) << 16)});
+                writes.push_back({GS_REG_XYZ2, (size * 8u) | ((size * 8u) << 16)});
+            };
+            halve(400, 64, 16);
+            halve(1, 1, 8);
+            halve(1, 1, 4);
+            std::vector<uint64_t> packet = {writes.size() | (1ull << 15) | (1ull << 60), 0xEull}; // PACKED A+D
+            for (const auto &write : writes)
+            {
+                packet.push_back(write.second);
+                packet.push_back(write.first);
+            }
+            backend->ProcessGIF(2, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+            backend->Flush();
+            // Pixel (1, 1) is texels 2 and 3 each way: lit in the 4x4 picture, still black in the 8x8 one.
+            const uint32_t black = backend->ReadVram(GS_PSM_CT32, 0, 10, 0, 0) & 0xFFu;
+            const uint32_t lit = backend->ReadVram(GS_PSM_CT32, 0, 10, 1, 1) & 0xFFu;
+            t.Equals(black, 0u, "the black quarter stays black");
+            t.IsTrue(lit >= 0x60u && lit <= 0x80u, "the last step reads what the second drew: " + std::to_string(lit));
+        });
+
         tc.Run("paraLLEl-GS follows a transfer set up behind PACKED and REGLIST data", [](TestCase &t)
         {
             GSRegisters regs{};
