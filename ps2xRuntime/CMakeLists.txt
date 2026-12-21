@@ -515,15 +515,47 @@ if(PS2X_VU_AOT_IMAGES OR PS2X_VU_AOT_PAIR_IMAGES OR PS2X_VU_AOT_LOOP_IMAGES)
     endif()
 endif()
 
-# Whole VU1 routines, compiled from PS2_VU_PROGRAM_PROFILE recordings.
+# MSVC takes up to 7.6 GB to compile a file of translated VU programs and 4 GB for one of compiled
+# routines; eight at once ran out of memory (GitHub issues 11 and 19). At most one of each kind per
+# 8 GB of memory, 4 GB left to the system.
+cmake_host_system_information(RESULT PS2X_MEMORY_MIB QUERY TOTAL_PHYSICAL_MEMORY)
+math(EXPR PS2X_VU_JOBS_FOR_MEMORY "(${PS2X_MEMORY_MIB} - 4096) / 8192")
+if(PS2X_VU_JOBS_FOR_MEMORY LESS 1)
+    set(PS2X_VU_JOBS_FOR_MEMORY 1)
+endif()
+set(PS2X_VU_NATIVE_COMPILE_JOBS "${PS2X_VU_JOBS_FOR_MEMORY}" CACHE STRING
+    "Files of translated VU programs, and of compiled VU1 routines, compiled at once (default: one per 8 GB of memory)")
+if(NOT PS2X_VU_NATIVE_COMPILE_JOBS MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "PS2X_VU_NATIVE_COMPILE_JOBS must be a positive integer")
+endif()
+# Compiles the given sources at most PS2X_VU_NATIVE_COMPILE_JOBS at once. NAME is theirs alone.
+function(ps2x_limit_compile_jobs NAME)
+    if(CMAKE_GENERATOR MATCHES "Ninja")
+        # A source file's pool needs CMake 4.2; older versions ignore it.
+        set_property(GLOBAL APPEND PROPERTY JOB_POOLS ${NAME}=${PS2X_VU_NATIVE_COMPILE_JOBS})
+        set_property(SOURCE ${ARGN} PROPERTY JOB_POOL_COMPILE ${NAME})
+    elseif(CMAKE_GENERATOR MATCHES "Visual Studio")
+        # MSBuild compiles files whose settings differ in separate batches, one after another.
+        set(INDEX 0)
+        foreach(SOURCE ${ARGN})
+            math(EXPR GROUP "${INDEX} / ${PS2X_VU_NATIVE_COMPILE_JOBS}")
+            set_property(SOURCE "${SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS ${NAME}=${GROUP})
+            math(EXPR INDEX "${INDEX} + 1")
+        endforeach()
+    endif()
+endfunction()
+
+# Whole VU1 routines, compiled from PS2_VU_PROGRAM_PROFILE recordings. MSVC's memory grows with the
+# routines in a file: 16 files keep each one near what its longest routine takes.
+# (Not PS2X_VU_PROGRAM_SHARDS, which the CMake caches of versions up to 1.6.1 hold at 8.)
 set(PS2X_VU_PROGRAM_PROFILES "" CACHE STRING "Local VU1 program profile directories to compile; never distributed")
-set(PS2X_VU_PROGRAM_SHARDS "8" CACHE STRING "Number of compilation units for compiled VU1 routines")
+set(PS2X_VU_PROGRAM_FILES "16" CACHE STRING "Number of compilation units for compiled VU1 routines")
 set(PS2X_VU_PROGRAM_MAX_PAIRS "256" CACHE STRING
     "Pairs of a compiled VU1 routine built as one function; longer routines are split, as optimizers slow down sharply on long functions")
 if(PS2X_VU_PROGRAM_PROFILES)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
-    if(NOT PS2X_VU_PROGRAM_SHARDS MATCHES "^[1-9][0-9]*$")
-        message(FATAL_ERROR "PS2X_VU_PROGRAM_SHARDS must be a positive integer")
+    if(NOT PS2X_VU_PROGRAM_FILES MATCHES "^[1-9][0-9]*$")
+        message(FATAL_ERROR "PS2X_VU_PROGRAM_FILES must be a positive integer")
     endif()
     if(NOT PS2X_VU_PROGRAM_MAX_PAIRS MATCHES "^[0-9]+$" OR PS2X_VU_PROGRAM_MAX_PAIRS LESS 128)
         message(FATAL_ERROR "PS2X_VU_PROGRAM_MAX_PAIRS must be at least 128, the longest block")
@@ -531,8 +563,8 @@ if(PS2X_VU_PROGRAM_PROFILES)
     set(PS2X_VU_PROGRAM_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/generated/vu_programs.inc")
     set(PS2X_VU_PROGRAM_EXTERN_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/generated/vu_programs_extern.inc")
     set(PS2X_VU_PROGRAM_SOURCES)
-    math(EXPR PS2X_VU_PROGRAM_LAST_SHARD "${PS2X_VU_PROGRAM_SHARDS} - 1")
-    foreach(SHARD RANGE ${PS2X_VU_PROGRAM_LAST_SHARD})
+    math(EXPR PS2X_VU_PROGRAM_LAST_FILE "${PS2X_VU_PROGRAM_FILES} - 1")
+    foreach(SHARD RANGE ${PS2X_VU_PROGRAM_LAST_FILE})
         list(APPEND PS2X_VU_PROGRAM_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/generated/vu_programs_${SHARD}.cpp")
     endforeach()
     set(PS2X_VU_PROGRAM_LISTS)
@@ -552,7 +584,7 @@ if(PS2X_VU_PROGRAM_PROFILES)
     add_custom_command(
         OUTPUT "${PS2X_VU_PROGRAM_INCLUDE}" "${PS2X_VU_PROGRAM_EXTERN_INCLUDE}" ${PS2X_VU_PROGRAM_SOURCES}
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/compile_vu_programs.py"
-                --output "${PS2X_VU_PROGRAM_INCLUDE}" --shards ${PS2X_VU_PROGRAM_SHARDS}
+                --output "${PS2X_VU_PROGRAM_INCLUDE}" --shards ${PS2X_VU_PROGRAM_FILES}
                 --max-routine-pairs ${PS2X_VU_PROGRAM_MAX_PAIRS} ${PS2X_VU_PROGRAM_NATIVE_ARGS}
                 ${PS2X_VU_PROGRAM_PROFILES}
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/compile_vu_programs.py" ${PS2X_VU_PROGRAM_LISTS}
@@ -594,30 +626,7 @@ if(PS2X_VU_PROGRAM_PROFILES)
         target_sources(ps2_runtime PRIVATE ${PS2X_VU_NATIVE_SOURCES})
         set_source_files_properties(${PS2X_VU_NATIVE_SOURCES} PROPERTIES
             SKIP_UNITY_BUILD_INCLUSION ON COMPILE_OPTIONS "${PS2X_VU_NATIVE_FP_OPTIONS}")
-        # MSVC takes up to 7.6 GB to compile one of these files; eight at once ran out of memory
-        # (GitHub issue 11). At most one per 8 GB of memory, 4 GB left to the system.
-        cmake_host_system_information(RESULT PS2X_MEMORY_MIB QUERY TOTAL_PHYSICAL_MEMORY)
-        math(EXPR PS2X_VU_NATIVE_JOBS_FOR_MEMORY "(${PS2X_MEMORY_MIB} - 4096) / 8192")
-        if(PS2X_VU_NATIVE_JOBS_FOR_MEMORY LESS 1)
-            set(PS2X_VU_NATIVE_JOBS_FOR_MEMORY 1)
-        endif()
-        set(PS2X_VU_NATIVE_COMPILE_JOBS "${PS2X_VU_NATIVE_JOBS_FOR_MEMORY}" CACHE STRING
-            "Translated VU programs compiled at once (default: one per 8 GB of memory)")
-        if(NOT PS2X_VU_NATIVE_COMPILE_JOBS MATCHES "^[1-9][0-9]*$")
-            message(FATAL_ERROR "PS2X_VU_NATIVE_COMPILE_JOBS must be a positive integer")
-        endif()
-        if(CMAKE_GENERATOR MATCHES "Ninja")
-            # A source file's pool needs CMake 4.2; older versions ignore it.
-            set_property(GLOBAL APPEND PROPERTY JOB_POOLS ps2_vu_native_compile=${PS2X_VU_NATIVE_COMPILE_JOBS})
-            set_property(SOURCE ${PS2X_VU_NATIVE_SOURCES} PROPERTY JOB_POOL_COMPILE ps2_vu_native_compile)
-        elseif(CMAKE_GENERATOR MATCHES "Visual Studio")
-            # MSBuild compiles files whose settings differ in separate batches, one after another.
-            foreach(SHARD RANGE ${PS2X_VU_NATIVE_LAST_SHARD})
-                math(EXPR PS2X_VU_NATIVE_GROUP "${SHARD} / ${PS2X_VU_NATIVE_COMPILE_JOBS}")
-                set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/vu_native_programs_${SHARD}.cpp" APPEND PROPERTY
-                    COMPILE_DEFINITIONS PS2X_VU_NATIVE_GROUP=${PS2X_VU_NATIVE_GROUP})
-            endforeach()
-        endif()
+        ps2x_limit_compile_jobs(PS2X_VU_NATIVE_GROUP ${PS2X_VU_NATIVE_SOURCES})
     endif()
     add_custom_target(ps2_vu_programs DEPENDS "${PS2X_VU_PROGRAM_INCLUDE}"
                       "${PS2X_VU_PROGRAM_EXTERN_INCLUDE}" ${PS2X_VU_PROGRAM_SOURCES} ${PS2X_VU_NATIVE_SOURCES})
@@ -661,6 +670,7 @@ if(PS2X_VU_PROGRAM_PROFILES)
         cmake_policy(POP)
     else()
         target_sources(ps2_runtime PRIVATE ${PS2X_VU_PROGRAM_SOURCES})
+        ps2x_limit_compile_jobs(PS2X_VU_PROGRAM_GROUP ${PS2X_VU_PROGRAM_SOURCES})
     endif()
     set_source_files_properties(src/lib/vu/ps2_vu1_program.cpp PROPERTIES COMPILE_DEFINITIONS
         "PS2X_VU_PROGRAM_INCLUDE=\"${PS2X_VU_PROGRAM_INCLUDE}\";PS2X_VU_PROGRAM_EXTERN_INCLUDE=\"${PS2X_VU_PROGRAM_EXTERN_INCLUDE}\"")

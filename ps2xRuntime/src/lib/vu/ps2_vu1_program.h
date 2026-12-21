@@ -214,19 +214,66 @@ constexpr uint8_t viWritten(const Access::Usage &usage)
     return writes != 0u ? static_cast<uint8_t>(std::countr_zero(writes)) : 0u;
 }
 
+// A pair decoded, once for everything that asks: decoding is most of what a
+// routine's analysis costs to compile.
+template <uint32_t Lower, uint32_t Upper>
+inline constexpr Access::Decoded kDecoded = Access::decode(Lower, Upper);
+template <const auto &Code, uint32_t Index>
+inline constexpr const Access::Decoded &kDecodedAt =
+    kDecoded<static_cast<uint32_t>(Code.words[Index]), static_cast<uint32_t>(Code.words[Index] >> 32u)>;
+
+// What a pair writes and after how long, for the pairs that read it. The lower half
+// has no lanes when its write is dropped: the upper half writes the same register.
+struct Writes
+{
+    uint8_t upperVf = 0u, upperLanes = 0u, upperLatency = 0u;
+    uint8_t lowerVf = 0u, lowerLanes = 0u, lowerLatency = 0u;
+    uint8_t vi = 0u, viLatency = 0u;
+};
+
+constexpr Writes writesOf(uint64_t word)
+{
+    const Access::Decoded d = Access::decode(static_cast<uint32_t>(word), static_cast<uint32_t>(word >> 32u));
+    const auto &upper = d.upperUsage, &lower = d.lowerUsage;
+    Writes writes;
+    writes.upperVf = upper.vfWrite.reg;
+    writes.upperLanes = upper.vfWrite.lanes;
+    writes.upperLatency = static_cast<uint8_t>(vfWriteLatency(upper));
+    writes.lowerVf = lower.vfWrite.reg;
+    writes.lowerLanes = lower.vfWrite.reg != upper.vfWrite.reg ? lower.vfWrite.lanes : uint8_t{0u};
+    writes.lowerLatency = static_cast<uint8_t>(vfWriteLatency(lower));
+    writes.vi = viWritten(lower);
+    writes.viLatency = static_cast<uint8_t>(viWriteLatency(lower));
+    return writes;
+}
+
+// Every pair of a block, then the entries' three each, decoded once for all the
+// pairs that look back at them.
+template <const auto &Code>
+constexpr auto blockWrites()
+{
+    constexpr size_t pairs = std::size(Code.words);
+    std::array<Writes, pairs + 3u * Code.kEntries> writes{};
+    for (size_t index = 0u; index < pairs; ++index)
+        writes[index] = writesOf(Code.words[index]);
+    for (size_t index = pairs; index < writes.size(); ++index)
+        writes[index] = writesOf(Code.entries[(index - pairs) / 3u][(index - pairs) % 3u]);
+    return writes;
+}
+
+template <const auto &Code>
+inline constexpr auto kBlockWrites = blockWrites<Code>();
+
 // Reads of pair Index that cannot stall: last written in the block at least its
 // latency ago, or unwritten and past any write pending on entry. Bits 0-1 are
-// upper VF reads, 2-3 lower VF reads, and 4 + n VI register n.
+// upper VF reads, 2-3 lower VF reads, and 4 + n VI register n, if the pair reads it.
 template <const auto &Code, uint32_t Index>
 constexpr uint32_t settledReads()
 {
-    const auto decode = [](uint64_t word) {
-        return Access::decode(static_cast<uint32_t>(word), static_cast<uint32_t>(word >> 32u));
-    };
-    // The pair issued `back` pairs before pair Index, through entry way `way` once
-    // past the block's start; and how far back pairs are known on that way.
-    const auto decodeBack = [&](uint32_t way, uint32_t back) {
-        return back <= Index ? decode(Code.words[Index - back]) : decode(Code.entries[way][3u - (back - Index)]);
+    // What the pair issued `back` pairs before pair Index writes, through entry way
+    // `way` once past the block's start; and how far back pairs are known on that way.
+    const auto writesBack = [&](uint32_t way, uint32_t back) {
+        return kBlockWrites<Code>[back <= Index ? Index - back : std::size(Code.words) + 3u * way + 3u - (back - Index)];
     };
     constexpr uint32_t known = Code.kEntries > 0u ? Index + 3u : Index;
     constexpr uint32_t window = std::min(known, kMaxWriteLatency - 1u);
@@ -234,14 +281,11 @@ constexpr uint32_t settledReads()
     const auto vfLaneSettledOn = [&](uint32_t way, uint8_t reg, uint8_t laneBit) {
         for (uint32_t back = 1u; back <= window; ++back)
         {
-            const auto earlier = decodeBack(way, back);
-            const auto &upper = earlier.upperUsage, &lower = earlier.lowerUsage;
-            // A lower write to the register the upper half also writes is dropped.
-            if (upper.vfWrite.reg == reg && (upper.vfWrite.lanes & laneBit) != 0u)
-                return back >= vfWriteLatency(upper);
-            if (lower.vfWrite.reg == reg && lower.vfWrite.reg != upper.vfWrite.reg &&
-                (lower.vfWrite.lanes & laneBit) != 0u)
-                return back >= vfWriteLatency(lower);
+            const Writes earlier = writesBack(way, back);
+            if (earlier.upperVf == reg && (earlier.upperLanes & laneBit) != 0u)
+                return back >= earlier.upperLatency;
+            if (earlier.lowerVf == reg && (earlier.lowerLanes & laneBit) != 0u)
+                return back >= earlier.lowerLatency;
         }
         return known >= kMaxWriteLatency - 1u;
     };
@@ -255,9 +299,9 @@ constexpr uint32_t settledReads()
     const auto viSettledOn = [&](uint32_t way, uint8_t reg) {
         for (uint32_t back = 1u; back <= window; ++back)
         {
-            const auto earlier = decodeBack(way, back);
-            if (viWritten(earlier.lowerUsage) == reg)
-                return back >= viWriteLatency(earlier.lowerUsage);
+            const Writes earlier = writesBack(way, back);
+            if (earlier.vi == reg)
+                return back >= earlier.viLatency;
         }
         return known >= kMaxWriteLatency - 1u;
     };
@@ -267,9 +311,7 @@ constexpr uint32_t settledReads()
                 return false;
         return true;
     };
-    const auto decodeAt = [&](uint32_t index) { return decode(Code.words[index]); };
-
-    const auto current = decodeAt(Index);
+    constexpr const Access::Decoded &current = kDecodedAt<Code, Index>;
     uint32_t settled = 0u;
     for (uint32_t read = 0u; read < 2u; ++read)
     {
@@ -281,7 +323,7 @@ constexpr uint32_t settledReads()
             settled |= 4u << read;
     }
     for (uint8_t reg = 1u; reg < 16u; ++reg)
-        if (viSettled(reg))
+        if (((current.upperUsage.viRead | current.lowerUsage.viRead) & (1u << reg)) != 0u && viSettled(reg))
             settled |= 16u << reg;
     return settled;
 }
@@ -294,8 +336,7 @@ inline constexpr uint32_t kSettled = settledReads<Code, Index>();
 template <const auto &Code, uint32_t Index>
 constexpr bool mayStall()
 {
-    constexpr uint64_t word = Code.words[Index];
-    constexpr Access::Decoded d = Access::decode(static_cast<uint32_t>(word), static_cast<uint32_t>(word >> 32u));
+    constexpr const Access::Decoded &d = kDecodedAt<Code, Index>;
     constexpr uint32_t settled = kSettled<Code, Index>;
     for (uint32_t read = 0u; read < 2u; ++read)
         if ((read < d.upperUsage.vfReadCount && d.upperUsage.vfRead[read].reg != 0u && (settled & (1u << read)) == 0u) ||
@@ -306,7 +347,7 @@ constexpr bool mayStall()
     const auto &lower = d.lowerUsage;
     if (lower.pipeline == Access::kFdiv || lower.waitQ || lower.waitP || lower.pipeline == Access::kEfu)
         return true;
-    return (word >> 63u) == 0u && lower.pipeline == Access::kXgkick;
+    return (Code.words[Index] >> 63u) == 0u && lower.pipeline == Access::kXgkick;
 }
 
 // The ready cycles a pair need not store (kHiddenReadies): its lower VF, upper VF
@@ -331,11 +372,8 @@ constexpr uint32_t hiddenReadiesOf()
         return 0u;
     else
     {
-        const auto decode = [](uint64_t word) {
-            return Access::decode(static_cast<uint32_t>(word), static_cast<uint32_t>(word >> 32u));
-        };
-        const auto current = decode(Code.words[Index]);
-        const auto third = decode(Code.words[Index + 3u]);
+        constexpr const Access::Decoded &current = kDecodedAt<Code, Index>;
+        constexpr const Access::Decoded &third = kDecodedAt<Code, Index + 3u>;
         constexpr uint32_t settled = kSettled<Code, Index + 3u>;
         const auto checked = [&](uint8_t reg, uint8_t lanes) {
             for (uint32_t read = 0u; read < 2u; ++read)
@@ -369,11 +407,11 @@ constexpr uint8_t vfRewritten(uint8_t reg)
     uint8_t lanes = 0u;
     for (uint32_t index = After + 1u; index <= Last; ++index)
     {
-        const auto d = Access::decode(static_cast<uint32_t>(Code.words[index]), static_cast<uint32_t>(Code.words[index] >> 32u));
-        if (d.upperUsage.vfWrite.reg == reg)
-            lanes |= d.upperUsage.vfWrite.lanes;
-        if (d.lowerUsage.vfWrite.reg == reg && d.lowerUsage.vfWrite.reg != d.upperUsage.vfWrite.reg)
-            lanes |= d.lowerUsage.vfWrite.lanes;
+        const Writes writes = kBlockWrites<Code>[index];
+        if (writes.upperVf == reg)
+            lanes |= writes.upperLanes;
+        if (writes.lowerVf == reg)
+            lanes |= writes.lowerLanes;
     }
     return lanes;
 }
@@ -382,7 +420,7 @@ template <const auto &Code, uint32_t After, uint32_t Last>
 constexpr bool viRewritten(uint8_t reg)
 {
     for (uint32_t index = After + 1u; index <= Last; ++index)
-        if (viWritten(Access::decode(static_cast<uint32_t>(Code.words[index]), static_cast<uint32_t>(Code.words[index] >> 32u)).lowerUsage) == reg)
+        if (kBlockWrites<Code>[index].vi == reg)
             return true;
     return false;
 }
@@ -1025,8 +1063,7 @@ private:
         constexpr uint32_t hidden = kHiddenReadies<Code, J>;
         if constexpr (hidden != 0u)
         {
-            constexpr Access::Decoded d =
-                Access::decode(static_cast<uint32_t>(Code.words[J]), static_cast<uint32_t>(Code.words[J] >> 32u));
+            constexpr const Access::Decoded &d = kDecodedAt<Code, J>;
             const uint32_t issued = m_cycle - 1u - (Index - J);
             if constexpr ((hidden & kLowerReadyHidden) != 0u)
             {
@@ -1244,7 +1281,7 @@ private:
 template <uint32_t Lower, uint32_t Upper, uint32_t Settled>
 PS2_VU_FORCE_INLINE uint32_t Frame::pairReady() const
 {
-    static constexpr Access::Decoded d = Access::decode(Lower, Upper);
+    constexpr const Access::Decoded &d = kDecoded<Lower, Upper>;
     const auto &vfReady = m_run.m_vfReady;
     uint32_t ready = 0u;
     if constexpr (d.upperUsage.vfReadCount > 0u && d.upperUsage.vfRead[0].reg != 0u && (Settled & 1u) == 0u)
@@ -1280,7 +1317,7 @@ PS2_VU_FORCE_INLINE uint32_t Frame::pairReady() const
 template <uint32_t Pc, uint32_t Lower, uint32_t Upper, uint32_t Settled, uint32_t Hint, uint32_t Hidden>
 PS2_VU_FORCE_INLINE bool Frame::issue(uint32_t nextPc)
 {
-    static constexpr Access::Decoded decoded = Access::decode(Lower, Upper);
+    constexpr const Access::Decoded &decoded = kDecoded<Lower, Upper>;
     static_assert(!decoded.upperUsage.reserved && !decoded.lowerUsage.reserved,
                   "reserved instruction in a compiled VU program");
     static_assert(vfWriteLatency(decoded.upperUsage) <= kMaxWriteLatency &&
@@ -1394,7 +1431,7 @@ template <uint32_t Pc, uint32_t Lower, uint32_t Upper>
 PS2_VU_FORCE_INLINE bool Frame::stale(uint32_t nextPc)
 {
     // Resume exactly where the interpreter would fetch the next pair.
-    static constexpr Access::Decoded decoded = Access::decode(Lower, Upper);
+    constexpr const Access::Decoded &decoded = kDecoded<Lower, Upper>;
     constexpr bool immediate = (Upper & 0x80000000u) != 0u;
     constexpr uint32_t op = Lower >> 25u;
     constexpr bool branch = !immediate && decoded.lowerUsage.pipeline == Access::kBranch;

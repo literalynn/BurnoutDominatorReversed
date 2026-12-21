@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The compiled VU1 routines build in half the memory and half the time (December 21, 2026)
+
+- `ps2xRuntime/src/lib/vu/ps2_vu1_program.h`: each pair of a routine is decoded once (`kDecoded`, `kDecodedAt`) and what it writes is a table per block (`Writes`, `kBlockWrites`). The analysis used to decode a pair again for each of the pairs, lanes, registers and entries that look back at it, all in the compiler's constant evaluation. VI registers are only analysed when the pair reads them. With MSVC 14.52, the front end's time on one routine file goes from 24.2 to 4.4 s; the routines' machine code has about 9 % fewer instructions, and a race runs at the same speed.
+- `ps2xRuntime/CMakeLists.txt`: the routines go to 16 files (`PS2X_VU_PROGRAM_FILES`, instead of `PS2X_VU_PROGRAM_SHARDS`, which the CMake caches of installed versions hold at 8), and `PS2X_VU_NATIVE_COMPILE_JOBS` now limits them as it does the translated programs, each kind apart (`ps2x_limit_compile_jobs`). A routine file took 9.2 GB to compile and none of them waited for another: a 16 GB PC with Ninja ran out of memory (C1002, issue 19). It now takes 3.0 to 3.8 GB. All the routine files took 2,654 s of processor time in a player's build, and take 1,189 s in 8 files or 1,496 s in 16 with 12 at once.
+- Checked on seven scenes (1.6.1's routines against these, every frame's picture): the only differences are in each run's last frames, as between two runs of the same program.
+
 ## The Studio's libraries are pinned (December 21, 2026)
 
 - `ps2xStudio/CMakeLists.txt`: Dear ImGui, ImGuiColorTextEdit, imgui_club and ImGuiFileDialog followed their main branches. ImGuiFileDialog changed its interface at the end of November (`Display` and `IsOk` went), and `ps2xStudio/src/GUI.cpp` stopped compiling on every system without a change here. Each is now a fixed commit; ImGuiFileDialog's is the last one before that change. `GIT_SHALLOW` goes with it: a commit cannot be fetched that way.
