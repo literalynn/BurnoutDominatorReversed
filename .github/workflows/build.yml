@@ -50,6 +50,7 @@ jobs:
           if [ "${{ matrix.compiler }}" = "gcc" ]; then export CC=gcc CXX=g++; else export CC=clang CXX=clang++; fi
           cmake -S tools/launcher -B build/launcher -G Ninja -DFETCHCONTENT_SOURCE_DIR_RAYLIB=$PWD/build/_deps/raylib-src
           cmake --build build/launcher
+          ./build/launcher/bdr_launcher --check
 
   windows-msvc:
     strategy:

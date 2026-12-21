@@ -20,7 +20,8 @@ FetchContent_Declare(raylib GIT_REPOSITORY https://github.com/raysan5/raylib.git
 FetchContent_MakeAvailable(raylib)
 
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
-set(SOURCES launcher.cpp system.cpp ${ROOT}/ps2xRuntime/src/lib/host_settings.cpp) # the key names of settings.ini
+set(SOURCES launcher.cpp json.cpp link.cpp system.cpp draw.cpp widgets.cpp window.cpp page_play.cpp page_console.cpp page_settings.cpp page_updates.cpp
+    ${ROOT}/ps2xRuntime/src/lib/host_settings.cpp) # the key names of settings.ini
 if(WIN32)
     enable_language(RC)
     add_executable(launcher WIN32 ${SOURCES} ../portable/BurnoutDominator.cpp ../portable/BurnoutDominator.rc)
