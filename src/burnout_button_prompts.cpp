@@ -518,8 +518,11 @@ ButtonPrompts::Art ButtonPrompts::draw(PromptTexture which, const PromptStyle &s
     const int button = texture.button;
     const bool face = texture.family == Family::MenuFace || texture.family == Family::HudFace;
     static const char *const kXbox[] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT"};
+    static const char *const kPlayStation[] = {"", "", "", "", "L1", "R1", "L2", "R2"};
+    const char *const *const gamepad = style.device == ps2x::InputDevice::PlayStation ? kPlayStation : kXbox;
     const bool keyboard = style.device == ps2x::InputDevice::Keyboard;
-    const std::string label = keyboard ? promptLabel(style.keys[size_t(button - 4)], face) : kXbox[button - 4];
+    const std::string label = keyboard ? promptLabel(style.keys[size_t(button - 4)], face)
+                                       : gamepad[(button - 4) ^ (style.swapTriggers && !face ? 2 : 0)];
     // Short labels shrink the keycap's letters; one character stays large.
     const float capHeight = label.size() <= 1 ? 14.0f : label.size() == 2 ? 11.0f : 9.0f;
 
@@ -702,7 +705,7 @@ void ButtonPrompts::match(const uint8_t *image, uint32_t bytes, size_t offset)
         if (first < 0)
             return;
         Resident resident{m_transfer, uint32_t(first / 256), uint32_t(last / 256), i, {image, image + bytes}};
-        if (m_style.device != ps2x::InputDevice::PlayStation)
+        if (!gamesOwn(m_uploads[i].texture))
             m_patches.emplace_back(offset, styled(resident));
         if (traceEnabled())
             std::cerr << "[prompts] " << kTextureNames[size_t(m_uploads[i].texture)] << " level "
@@ -739,12 +742,20 @@ uint64_t ButtonPrompts::rememberedHash(const uint8_t *image, uint32_t bytes)
     return slot.hash;
 }
 
+// Whether the game's own symbol shows the button: a PlayStation gamepad's, unless its triggers and shoulders swap.
+bool ButtonPrompts::gamesOwn(PromptTexture which) const
+{
+    const Family family = textureOf(which).family;
+    return m_style.device == ps2x::InputDevice::PlayStation &&
+           !(m_style.swapTriggers && (family == Family::MenuShoulder || family == Family::HudShoulder));
+}
+
 std::vector<uint8_t> ButtonPrompts::styled(const Resident &resident)
 {
     std::vector<uint8_t> bytes = resident.original;
-    if (m_style.device == ps2x::InputDevice::PlayStation)
-        return bytes;
     const KnownUpload &upload = m_uploads[resident.upload];
+    if (gamesOwn(upload.texture))
+        return bytes;
     std::optional<Art> &art = m_art[size_t(upload.texture)];
     if (!art)
         art = draw(upload.texture, m_style);
@@ -784,6 +795,8 @@ void installButtonPrompts()
         if (style.device == ps2x::InputDevice::Keyboard)
             for (size_t i = 0; i < style.keys.size(); ++i)
                 style.keys[i] = ps2x::hostSettings().keys[4 + i][0];
+        else
+            style.swapTriggers = ps2x::hostSettings().swapTriggers;
         return prompts.filter(path, data, size, style);
     });
 }

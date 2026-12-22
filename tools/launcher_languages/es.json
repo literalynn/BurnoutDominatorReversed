@@ -149,6 +149,8 @@
     "The buttons the game shows. Auto: those of the gamepad or keyboard you used last.": "Los botones que muestra el juego. Auto: los del mando o el teclado que haya usado por última vez.",
     "Keyboard": "Teclado",
     "Vibration": "Vibración",
+    "Drive with the triggers": "Conducir con los gatillos",
+    "The triggers act as R1 and L1, and the shoulder buttons as R2 and L2. Also choose Type B in the game's Driver Details > Settings > Controls: the right trigger then accelerates and the left one brakes.": "Los gatillos hacen de R1 y L1, y los botones superiores de R2 y L2. Elija también Tipo B en el juego, en Detalles del conductor > Ajustes > Controles: el gatillo derecho acelera y el izquierdo frena.",
     "Stick dead zone": "Zona muerta de los sticks",
     "How far a stick moves before it counts.": "Cuánto se mueve un stick antes de que cuente.",
     "Extra mappings file": "Archivo de asignaciones adicionales",

@@ -836,6 +836,7 @@ void register_ps2_runtime_io_tests()
             settings.carLights = 150;
             settings.adaptiveResolution = true;
             settings.renderer = "fast";
+            settings.swapTriggers = true;
             settings.keepSpeed = false;
             settings.videoSkip = false;
             settings.aspect = "4:3";
@@ -858,6 +859,7 @@ void register_ps2_runtime_io_tests()
             t.Equals(settings.carLights, 150, "car_lights round-trips");
             t.IsTrue(settings.adaptiveResolution, "adaptive_resolution round-trips");
             t.Equals(settings.renderer, std::string("fast"), "renderer round-trips");
+            t.IsTrue(settings.swapTriggers, "swap_triggers round-trips");
             t.IsTrue(!settings.keepSpeed, "keep_speed round-trips");
             t.IsTrue(!settings.videoSkip, "video_skip round-trips");
             t.Equals(settings.aspect, std::string("4:3"), "aspect round-trips");

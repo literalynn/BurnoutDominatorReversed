@@ -149,6 +149,8 @@
     "The buttons the game shows. Auto: those of the gamepad or keyboard you used last.": "I pulsanti che il gioco mostra. Auto: quelli del controller o della tastiera usati per ultimi.",
     "Keyboard": "Tastiera",
     "Vibration": "Vibrazione",
+    "Drive with the triggers": "Guidare con i grilletti",
+    "The triggers act as R1 and L1, and the shoulder buttons as R2 and L2. Also choose Type B in the game's Driver Details > Settings > Controls: the right trigger then accelerates and the left one brakes.": "I grilletti fanno da R1 e L1, e i pulsanti dorsali da R2 e L2. Scegli anche Tipo B nel gioco, in Dettagli pilota > Impostazioni > Comandi: il grilletto destro accelera e il sinistro frena.",
     "Stick dead zone": "Zona morta degli stick",
     "How far a stick moves before it counts.": "Quanto deve muoversi uno stick prima che conti.",
     "Extra mappings file": "File di mappature aggiuntive",

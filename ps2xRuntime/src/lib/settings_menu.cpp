@@ -46,6 +46,7 @@ namespace
         RowSmooth,
         RowCarLights,
         RowVibration,
+        RowSwapTriggers,
         RowFastLoading,
         RowVideoSkip,
         RowKeepSpeed,
@@ -346,6 +347,7 @@ namespace
         case RowSmooth: return "Smooth scaling";
         case RowCarLights: return "Car lights";
         case RowVibration: return "Gamepad vibration";
+        case RowSwapTriggers: return "Drive with the triggers";
         case RowFastLoading: return "Fast loading";
         case RowVideoSkip: return "Skip videos (hold Start)";
         case RowKeepSpeed: return "Keep speed when slow (next race)";
@@ -398,6 +400,7 @@ namespace
         case RowSmooth: return onOff(s.smoothScaling);
         case RowCarLights: return s.carLights == 100 ? "Original" : std::to_string(s.carLights) + "%";
         case RowVibration: return onOff(s.vibration);
+        case RowSwapTriggers: return onOff(s.swapTriggers);
         case RowFastLoading: return onOff(s.fastLoading);
         case RowVideoSkip: return onOff(s.videoSkip);
         case RowKeepSpeed: return onOff(s.keepSpeed);
@@ -427,6 +430,8 @@ namespace
             return "Lowers the resolution while the graphics card cannot keep up";
         if (row == RowRenderer)
             return "Fast asks less of the graphics card; from the game's next start";
+        if (row == RowSwapTriggers)
+            return "Choose Type B too, in the game's Driver Details > Settings > Controls";
         if (row == RowLanguage)
             return "The game reads it when it starts; a save state keeps its own";
         if (row != RowAspect)
@@ -511,6 +516,9 @@ namespace
         }
         case RowVibration:
             s.vibration = !s.vibration;
+            break;
+        case RowSwapTriggers:
+            s.swapTriggers = !s.swapTriggers;
             break;
         case RowFastLoading:
             s.fastLoading = !s.fastLoading;

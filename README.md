@@ -178,6 +178,7 @@ The launcher's Settings tab, the game's **F1** menu and `settings.ini` (in the i
 | `refresh_rate` | 60 | `50` or `60` as on a console; `120`, `144`, `240`... up to `500` runs the whole game that many frames a second at the same speed, with more processor work |
 | `stick_deadzone` | 12 | percent |
 | `vibration` | true | the game's pad vibration on your gamepad |
+| `swap_triggers` | false | the triggers act as R1 and L1, and the shoulder buttons as R2 and L2: with Type B in the game's Driver Details > Settings > Controls, the right trigger accelerates and the left one brakes, as on an Xbox |
 | `gamepad_mappings` | — | an extra `gamecontrollerdb.txt` |
 | `button_prompts` | auto | the game's button symbols: `playstation`, `xbox` (A, B, X, Y, LB, RB, LT, RT), `keyboard` (the first key bound to each button) or `auto`, the device you pressed something on last, switching as you play |
 | `volume` | 100 | percent |

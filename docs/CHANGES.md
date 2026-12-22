@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The triggers can drive (December 22, 2026)
+
+- `swap_triggers` (settings.ini, launcher, F1 menu; off by default; issue 16): a gamepad's triggers are the console's R1 and L1, and its shoulder buttons R2 and L2 (`ps2_pad.cpp`). The game's controls Type B (Driver Details > Settings > Controls) use R1 to accelerate, L1 to brake, cross to boost and square to look back: with both, a gamepad has the layout of the Xbox versions. The triggers stay on or off, as the game reads them.
+- `src/burnout_button_prompts.cpp`: the button symbols follow. The game's R1 shows RT, or R2 on a PlayStation gamepad, whose other symbols stay the game's.
+- `tests/native/burnout_overrides_tests.cpp`, `ps2xTest/src/ps2_runtime_io_tests.cpp`: tests of both. The game's Controls page, run headless with an Xbox gamepad's symbols, lists RT, LT, X and A for Type B.
+
 ## The hardware renderer draws trees in batches (December 22, 2026)
 
 - `ps2xRuntime/src/lib/gs/hardware/gs_renderer.cpp` (`DrawTriangles`, `EdgeParts`): triangles whose alpha test lets failing pixels write their colour alone take two draws, the passing pixels then the failing ones, so one that covers another of its batch starts a new batch. Upstream compared the box of the triangle with the box around the whole batch, and the trees' triangles share edges and boxes: nearly each was a batch of its own, 10,700 draws a frame on the results' replay. The triangles themselves are now compared, with up to 32 of the batch. Triangles that share an edge have no pixel in common.

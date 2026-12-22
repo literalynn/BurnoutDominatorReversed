@@ -149,6 +149,8 @@
     "The buttons the game shows. Auto: those of the gamepad or keyboard you used last.": "Die Tasten, die das Spiel anzeigt. Auto: die des Controllers oder der Tastatur, den bzw. die Sie zuletzt benutzt haben.",
     "Keyboard": "Tastatur",
     "Vibration": "Vibration",
+    "Drive with the triggers": "Mit den Triggern fahren",
+    "The triggers act as R1 and L1, and the shoulder buttons as R2 and L2. Also choose Type B in the game's Driver Details > Settings > Controls: the right trigger then accelerates and the left one brakes.": "Die Trigger dienen als R1 und L1, die Schultertasten als R2 und L2. Wählen Sie im Spiel außerdem Typ B unter Fahrerinfo > Einstellungen > Steuerung: Der rechte Trigger gibt dann Gas, der linke bremst.",
     "Stick dead zone": "Totzone der Sticks",
     "How far a stick moves before it counts.": "Wie weit sich ein Stick bewegen muss, bevor die Bewegung zählt.",
     "Extra mappings file": "Zusätzliche Zuordnungsdatei",

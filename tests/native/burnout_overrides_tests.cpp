@@ -461,6 +461,22 @@ void testButtonPrompts() {
     }
     check(alphas && art.palette[0] == 0, "the palette is uploaded in CSM1 order, transparent first, alpha up to 0x80");
 
+    // With the triggers as R1 and L1, the game's R1 shows the trigger's name, on a PlayStation pad too.
+    burnout::PromptStyle xboxTriggers = xbox, playStationTriggers = playStation;
+    xboxTriggers.swapTriggers = playStationTriggers.swapTriggers = true;
+    const auto drawn = [](burnout::PromptTexture texture, const burnout::PromptStyle& style) {
+        return burnout::ButtonPrompts::draw(texture, style).levels[0];
+    };
+    check(drawn(burnout::PromptTexture::HudR1, xboxTriggers) == drawn(burnout::PromptTexture::HudR2, xbox) &&
+              drawn(burnout::PromptTexture::HudR1, xboxTriggers) != drawn(burnout::PromptTexture::HudR1, xbox) &&
+              drawn(burnout::PromptTexture::HudL2, playStationTriggers) == drawn(burnout::PromptTexture::HudL1, playStation) &&
+              drawn(burnout::PromptTexture::MenuCross, xboxTriggers) == drawn(burnout::PromptTexture::MenuCross, xbox),
+          "swapped triggers swap the shoulder symbols and leave the others");
+    burnout::ButtonPrompts swappedPad(known);
+    size = uint32_t(texelPacket.size());
+    check(swappedPad.filter(1, texelPacket.data(), size, playStationTriggers) == texelPacket.data(),
+          "a PlayStation pad with swapped triggers keeps the game's cross");
+
     // A device change uploads the symbols in GS memory again before the next packet, then
     // restores the transfer registers.
     const uint64_t texflush[] = {1 | 1ull << 15 | 1ull << 60, 0xe, 0, 0x3f};

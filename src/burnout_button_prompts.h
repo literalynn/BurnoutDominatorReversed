@@ -54,8 +54,10 @@ struct PromptStyle
     ps2x::InputDevice device = ps2x::InputDevice::PlayStation;
     // Keyboard: the first input bound to cross, circle, square, triangle, L1, R1, L2 and R2.
     std::array<int, 8> keys{};
+    // A gamepad whose triggers are L1 and R1 (settings.ini swap_triggers).
+    bool swapTriggers = false;
 
-    bool operator==(const PromptStyle &other) const { return device == other.device && keys == other.keys; }
+    bool operator==(const PromptStyle &) const = default;
 };
 
 // A keyboard or mouse input (HostSettings::keys) as a prompt shows it: "W", "SHIFT", "LMB"...
@@ -105,6 +107,7 @@ private:
     void writeRegister(uint8_t address, uint64_t value);
     void match(const uint8_t *image, uint32_t bytes, size_t offset);
     uint64_t rememberedHash(const uint8_t *image, uint32_t bytes);
+    bool gamesOwn(PromptTexture which) const;
     std::vector<uint8_t> styled(const Resident &resident);
     void appendUpload(const Transfer &transfer, const std::vector<uint8_t> &bytes);
     void appendRegisters(const std::vector<std::pair<uint8_t, uint64_t>> &registers);

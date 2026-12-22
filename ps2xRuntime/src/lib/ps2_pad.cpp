@@ -45,6 +45,15 @@ namespace
                                         PAD_SQUARE, PAD_TRIANGLE, PAD_L1, PAD_R1, PAD_L2, PAD_R2,
                                         PAD_START, PAD_SELECT, PAD_L3, PAD_R3};
 
+    // HostSettings::swapTriggers: L1 and R1 change places with L2 and R2 (PAD_L1 = PAD_L2 << 2).
+    constexpr uint16_t swapTriggers(uint16_t pressed)
+    {
+        return uint16_t((pressed & ~(PAD_L1 | PAD_R1 | PAD_L2 | PAD_R2)) | (pressed & (PAD_L2 | PAD_R2)) << 2 |
+                        (pressed & (PAD_L1 | PAD_R1)) >> 2);
+    }
+    static_assert(swapTriggers(PAD_R2 | PAD_CROSS) == (PAD_R1 | PAD_CROSS) && swapTriggers(PAD_L2) == PAD_L1 &&
+                  swapTriggers(PAD_R1 | PAD_L1) == (PAD_R2 | PAD_L2));
+
     // Sticks in -1..1 and the D-pad, face, shoulder and stick buttons as PAD_* bits.
     struct GamepadInput
     {
@@ -191,6 +200,8 @@ namespace
     {
         std::lock_guard<std::mutex> lock(g_padMutex);
         g_lastConnected = readGamepad(input);
+        if (ps2x::hostSettings().swapTriggers)
+            input.pressed = swapTriggers(input.pressed);
         g_lastPad = input;
         g_lastRead = std::chrono::steady_clock::now();
         return g_lastConnected;

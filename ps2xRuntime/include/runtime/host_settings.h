@@ -35,6 +35,7 @@ namespace ps2x
         bool keepSpeed = true;       // COP0 Count runs: the game steps more when frames come late
         float stickDeadzone = 0.12f;
         bool vibration = true;       // the game's pad vibration on the host gamepad
+        bool swapTriggers = false;   // the host gamepad's triggers are R1 and L1, its shoulder buttons R2 and L2
         std::string gamepadMappings; // extra SDL_GameControllerDB mappings file
         // The game's button symbols: auto (the last device used), playstation, xbox or keyboard.
         std::string buttonPrompts = "auto";

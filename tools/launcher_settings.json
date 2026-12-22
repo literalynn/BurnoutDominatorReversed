@@ -18,6 +18,7 @@
       {"title": "Gamepad", "rows": [
         {"key": "button_prompts", "label": "Button prompts", "help": "The buttons the game shows. Auto: those of the gamepad or keyboard you used last.", "choice": ["auto", "playstation", "xbox", "keyboard"]},
         {"key": "vibration", "label": "Vibration"},
+        {"key": "swap_triggers", "label": "Drive with the triggers", "help": "The triggers act as R1 and L1, and the shoulder buttons as R2 and L2. Also choose Type B in the game's Driver Details > Settings > Controls: the right trigger then accelerates and the left one brakes."},
         {"key": "stick_deadzone", "label": "Stick dead zone", "help": "How far a stick moves before it counts.", "range": [0, 90], "unit": "%"},
         {"key": "gamepad_mappings", "label": "Extra mappings file", "help": "A gamecontrollerdb.txt for a pad the game does not recognise. Usually empty.", "text": true}]}
     ],
