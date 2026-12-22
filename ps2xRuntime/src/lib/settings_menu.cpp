@@ -339,7 +339,7 @@ namespace
         case RowResolution: return "Resolution";
         case RowAntiAliasing: return "Anti-aliasing";
         case RowAdaptive: return "Adaptive resolution";
-        case RowRenderer: return "Graphics engine";
+        case RowRenderer: return "Graphics engine (next start)";
         case RowAspect: return "Picture shape";
         case RowFps: return "Show FPS";
         case RowFullscreen: return "Full screen (F11)";
