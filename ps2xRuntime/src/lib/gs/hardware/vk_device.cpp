@@ -130,6 +130,19 @@ void VkDeviceSetup::Fill(VkPhysicalDevice gpu, VkPath path, bool baked) {
     if (path == kVk13) {
         v13.dynamicRendering = VK_TRUE;
         features.pNext = &v13;
+        const char* const wanted = std::getenv("PS2HOST_READ_IN_PLACE");
+        if (!(wanted && wanted[0] == '0') && Offers(offered, VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME) &&
+            Offers(offered, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME)) {
+            VkPhysicalDeviceFeatures2 has{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &feedback_loop};
+            feedback_loop.pNext = &local_read;
+            vkGetPhysicalDeviceFeatures2(gpu, &has);
+            g_read_in_place = feedback_loop.attachmentFeedbackLoopLayout && local_read.dynamicRenderingLocalRead;
+        }
+        if (g_read_in_place) {
+            extensions.push_back(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
+            extensions.push_back(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
+            v13.pNext = &feedback_loop;
+        }
     } else {
         void** chain = &features.pNext;
         if (!baked) {

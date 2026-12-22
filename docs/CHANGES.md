@@ -2,6 +2,13 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The hardware renderer reads its target in place (December 22, 2026)
+
+- `ps2xRuntime/src/lib/gs/hardware/` (`gs_renderer.cpp`, `vk_device.cpp`, `gpu_internal.h`): a batch the shader blends itself (the target's alpha as the factor: the cars' reflections) read a copy of its target, made outside the rendering pass, so the pass ended for each: 144 of a race's 186 copies a frame. Where the driver has `VK_EXT_attachment_feedback_loop_layout` and `VK_KHR_dynamic_rendering_local_read`, the batch now reads the target's own pixel, after a barrier inside the pass. Without them, on the older Vulkan paths and with `PS2HOST_READ_IN_PLACE=0`, it copies as before. A target used as its own texture is still copied: it reads other pixels than the one it draws.
+- Milliseconds a VBlank, unpaced, copies and in place (two runs each). 2-CU Radeon iGPU at the PS2's resolution: race 7.5 and 6.4, race start 8.8 and 8.1, results 10.0 and 9.5, crash 9.7 and 9.0; race at 2x 19.5 and 17.7. RTX 5090: race 3.16 and 3.20, race start 4.10 and 3.90, crash 3.06 and 2.80.
+- The pictures of nine recordings are the same bit for bit, at 1 and 4 samples, on both cards. No validation layer was at hand: the barrier follows the specification's rules for `vkCmdPipelineBarrier` inside dynamic rendering. Only AMD's and NVIDIA's Windows drivers were tried.
+- `ps2xTest/src/ps2_gs_tests.cpp`: a test on both engines stacks sprites, each blended by the alpha the last one left.
+
 ## The world program of the crashes runs natively (December 22, 2026)
 
 - `data/vu_native_programs.txt`, `data/vu_programs.manifest`: `im9a3_1398` and `im9a3_0020`, the two starts of the largest program still run as microcode (image `9a34d78959f3f2eb`, whose first packet draws with ST, RGBAQ and XYZF2 like the world programs'). It took 12% of the VU1 time of a crash replay, 11% of the results screen's and 9% of the glacier's. The GS worker takes 1.46 s instead of 1.56 s over VSyncs 17,800 to 19,000 of the crash replay (four runs each) and 1.74 s instead of 1.82 s in the glacier (three runs each).

@@ -1905,6 +1905,42 @@ void register_ps2_gs_tests()
             });
         }
 
+        for (const auto &[name, create] : kGpuBackends)
+        {
+            tc.Run(std::string(name) + " blends each sprite over the ones before it by their alpha", [create](TestCase &t)
+            {
+                GSRegisters regs{};
+                const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                if (!backend)
+                    return;
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+                backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                std::vector<uint64_t> packet = {
+                    0ull, 0xEull, // the tag, below
+                    (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_FRAME_1,
+                    100ull, GS_REG_ZBUF_1,
+                    (63ull << 16) | (63ull << 48), GS_REG_SCISSOR_1,
+                    (1ull << 16) | (1ull << 17), GS_REG_TEST_1, // Z always passes
+                    1ull, GS_REG_PRMODECONT, // the attributes are PRIM's
+                    0ull | (2ull << 2) | (1ull << 4) | (1ull << 6), GS_REG_ALPHA_1, // (Cs - 0) * Ad + Cd
+                };
+                const auto sprite = [&](uint32_t colour, bool blended)
+                {
+                    packet.insert(packet.end(), {static_cast<uint64_t>(GS_PRIM_SPRITE) | (blended ? 1ull << 6 : 0ull), GS_REG_PRIM,
+                                                 colour, GS_REG_RGBAQ, 0ull, GS_REG_XYZ2, (32ull << 4) | (32ull << 20), GS_REG_XYZ2});
+                };
+                sprite(0x40000000u, false);
+                sprite(0x20000040u, true); // 64 * 64 / 128 = 32
+                sprite(0x80000040u, true); // 64 * 32 / 128 + 32 = 48
+                sprite(0x10000040u, true); // 64 * 128 / 128 + 48 = 112
+                packet[0] = (packet.size() / 2u - 1u) | (1ull << 15) | (1ull << 60);
+                backend->ProcessGIF(3, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 8, 8), 0x10000070u, "each sprite reads what the last one left");
+                t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 31, 31), 0x10000070u, "to the last pixel");
+                t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 40, 40), 0u, "and nothing beside them");
+            });
+        }
+
         tc.Run("each GPU engine goes on from a save state of the other", [](TestCase &t)
         {
             for (int from = 0; from < 2; ++from)

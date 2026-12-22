@@ -194,6 +194,8 @@ struct Image {
     VkImageUsageFlags usage = 0;                 /* as made (MakeImage) */
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     VkDescriptorSet sampled = VK_NULL_HANDLE;   /* a target read by the DATE setup pass */
+    VkDescriptorSet in_place = VK_NULL_HANDLE;  /* a target read by the draws into it (InPlaceSet), and so drawn into
+                                                   in the layout for it from then on */
     VkDescriptorSet storage = VK_NULL_HANDLE;   /* a target as the swizzle's storage image */
     VkImageView depth_view = VK_NULL_HANDLE;    /* a depth buffer's depth alone, to sample */
     VkDescriptorSet depth_sampled = VK_NULL_HANDLE;     /* ...for the swizzle */
@@ -230,6 +232,16 @@ void Transition(VkCommandBuffer cmd, Image& t, VkImageLayout to, VkAccessFlags d
     b.subresourceRange = {t.aspect, 0, 1, 0, 1};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
     t.layout = to;
+}
+
+/* [Burnout] What the open pass has drawn, visible to the draws after it that read their own target in place. */
+void ReadInPlaceBarrier(VkCommandBuffer cmd) {
+    ++g_barriers;
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_DEPENDENCY_BY_REGION_BIT | VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT, 1, &b, 0, nullptr, 0, nullptr);
 }
 
 /* Everything written so far, visible to everything after. */
@@ -650,6 +662,7 @@ private:
     void DateSetup(VkCommandBuffer cmd, Image& target, Image& depth, std::uint32_t datm);
     /* A target's descriptor for sampling it. */
     VkDescriptorSet SampledSet(Image& image);
+    VkDescriptorSet InPlaceSet(Image& target);
     /* Copies of the target being drawn, when it is also the texture: one a
        size, kept (one image resized in turn - the race alternates targets of
        several sizes - waited for the GPU each time: 32 s of a race script). */
@@ -804,7 +817,8 @@ private:
     VkPipeline date_pipeline_ = VK_NULL_HANDLE;
     VkDescriptorSet SetFor(Texture& texture);
     void RetireTexture(Texture texture);
-    void WriteTextureSet(VkDescriptorSet set, const Image& image);
+    void WriteTextureSet(VkDescriptorSet set, const Image& image,
+                         VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     bool Buffer(VkDeviceSize bytes, VkBufferUsageFlags usage, VkBuffer* buffer, VkDeviceMemory* memory, void** mapped);
 
     VulkanGpu& g_;
@@ -2334,6 +2348,7 @@ void VulkanGsRenderer::DropImages() {
     feedback_ = nullptr;
     auto drop = [&](Image& image) {
         if (image.sampled) vkFreeDescriptorSets(g_.device, pool_, 1, &image.sampled);
+        if (image.in_place) vkFreeDescriptorSets(g_.device, pool_, 1, &image.in_place);
         if (image.storage) vkFreeDescriptorSets(g_.device, storage_pool_, 1, &image.storage);
         if (image.depth_sampled) vkFreeDescriptorSets(g_.device, pool_, 1, &image.depth_sampled);
         DestroyImage(image);
@@ -2631,6 +2646,7 @@ VkPipeline VulkanGsRenderer::MakePipeline(std::uint32_t key, std::uint32_t baked
     rendering.depthAttachmentFormat = kDepthFormat;
     rendering.stencilAttachmentFormat = kDepthFormat;
     VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    if (g_read_in_place && (key & kShaderBlend)) pci.flags = VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     pci.renderPass = CompatiblePass(true);
     if (!pci.renderPass) pci.pNext = &rendering;
     pci.stageCount = 2;
@@ -2725,11 +2741,23 @@ VkDescriptorSet VulkanGsRenderer::SampledSet(Image& image) {
     return image.sampled;
 }
 
+/* [Burnout] The target as the draws into it read it, their own pixel (g_read_in_place). */
+VkDescriptorSet VulkanGsRenderer::InPlaceSet(Image& target) {
+    if (target.in_place) return target.in_place;
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = pool_;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &set_layout_;
+    if (vkAllocateDescriptorSets(g_.device, &ai, &target.in_place) != VK_SUCCESS) return VK_NULL_HANDLE;
+    WriteTextureSet(target.in_place, target, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
+    return target.in_place;
+}
+
 /* A set of set_layout_: the image, and its words (the blank texture's for
    an image without). */
-void VulkanGsRenderer::WriteTextureSet(VkDescriptorSet set, const Image& image) {
+void VulkanGsRenderer::WriteTextureSet(VkDescriptorSet set, const Image& image, VkImageLayout layout) {
     const VkImageView words = image.words ? image.words : blank_.image.words;
-    VkDescriptorImageInfo info[2] = {{sampler_, image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+    VkDescriptorImageInfo info[2] = {{sampler_, image.view, layout},
                                      {sampler_, words, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
     VkWriteDescriptorSet writes[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
     for (int i = 0; i < 2; ++i) {
@@ -3005,7 +3033,8 @@ Image* VulkanGsRenderer::TargetFor(const GsDrawState& state) {
     if (t.image) return &t;
     if (!MakeImage(t, state.width, state.height,
                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                       VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
+                       VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+                       (g_read_in_place ? VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT : 0u),
                    VK_FORMAT_R8G8B8A8_UNORM, ScaleOf(state.width))) {
         // (None: what asked goes without - a draw dropped, not one into an image half made. Asked again next time.)
         targets_.erase(Key{state.fbp, state.fbw, state.psm});
@@ -3486,9 +3515,14 @@ void VulkanGsRenderer::Flush() {
             }
         }
     }
-    // Blending in the shader reads the target as the batch began: the copy.
+    // Blending in the shader reads the target as the batch began: in place
+    // (its triangles share no pixel, or leave one alone to the depth test:
+    // DrawTriangles), or the copy.
     VkDescriptorSet destination_set = VK_NULL_HANDLE;
-    if (shader_blend) {
+    const bool in_place = shader_blend && g_read_in_place && source != t && set && InPlaceSet(*t);
+    if (in_place) {
+        destination_set = t->in_place;
+    } else if (shader_blend) {
         if (!copy_first && set) {
             feedback_ = FeedbackFor(*t);
             copy_first = feedback_ != nullptr;
@@ -3584,7 +3618,9 @@ void VulkanGsRenderer::Flush() {
         g_.RecordInPass([&](VkCommandBuffer cmd) {
             // Barriers and copies cannot go inside a rendering pass: a batch
             // needing one, or drawing elsewhere, ends the open pass first.
-            const bool outside = state_.date || copy_first ||
+            const VkImageLayout drawn_in = t->in_place ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                                                       : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            const bool outside = state_.date || copy_first || (in_place && open_target_ == t && t->layout != drawn_in) ||
                                  (source && source->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             if (outside || open_target_ != t || open_depth_ != depth)
                 EndPass(cmd, state_.date ? kEndDate : copy_first ? kEndFeedback : outside ? kEndSource
@@ -3635,12 +3671,14 @@ void VulkanGsRenderer::Flush() {
                 Transition(cmd, *source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
             if (!open_target_) {
-            Transition(cmd, *t, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
-                       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+            Transition(cmd, *t, drawn_in,
+                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                           (t->in_place ? VK_ACCESS_SHADER_READ_BIT : 0u),
+                       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           (t->in_place ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : 0u));
             VkRenderingAttachmentInfo colour{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
             colour.imageView = t->view;
-            colour.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            colour.imageLayout = drawn_in;
             colour.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             colour.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             Transition(cmd, *depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -3663,6 +3701,7 @@ void VulkanGsRenderer::Flush() {
             open_target_ = t;
             open_depth_ = depth;
             }
+            if (in_place) ReadInPlaceBarrier(cmd);
             // ZTST: NEVER, ALWAYS, GEQUAL, GREATER - the larger Z is nearer.
             static const VkCompareOp kCompare[4] = {VK_COMPARE_OP_NEVER, VK_COMPARE_OP_ALWAYS,
                                                     VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_GREATER};

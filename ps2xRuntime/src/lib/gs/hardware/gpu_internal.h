@@ -104,6 +104,10 @@ inline void VkLabelEnd(VkCommandBuffer cmd) {
 /* VK_ATTACHMENT_STORE_OP_NONE can be used (1.3, dynamic rendering, or the
    load_store_op_none extensions). */
 inline bool g_store_op_none = true;
+/* [Burnout] A draw can read the target it draws into, once a barrier inside the pass has shown it what is there
+   (VK_EXT_attachment_feedback_loop_layout, and VK_KHR_dynamic_rendering_local_read for the barrier: both enabled).
+   PS2HOST_READ_IN_PLACE=0: copies, as without them. */
+inline bool g_read_in_place = false;
 const char* VkPathName(VkPath path, bool baked = false);
 int VkLegacyForced();                       // PS2HOST_VK_LEGACY: 0, 1 or 2
 std::uint32_t VkInstanceVersion();          // 1.2 when the legacy path is forced, else 1.3
@@ -126,6 +130,10 @@ struct VkDeviceSetup {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT dynamic_state{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+    VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT feedback_loop{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT};
+    VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR local_read{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
     std::vector<const char*> extensions;
     const char* load_none = nullptr;        // a load_store_op_none extension, if offered
 };
