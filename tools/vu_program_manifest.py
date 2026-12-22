@@ -19,6 +19,10 @@ A recording only holds the programs that ran while it was made. With
 MPG commands in the game files. A program no recording holds is described in a
 recorded image in place of one loaded at the same address, entered where that
 one was.
+
+The native translations (translate_vu_programs.py) follow register jumps the
+routines leave to the interpreter: --native-programs adds the code its list names
+to the runs of the images that hold it.
 """
 
 import argparse
@@ -152,11 +156,21 @@ def unrecorded_uploads(images, by_image, files):
         yield [compiler.Pair(*struct.unpack_from("<II", code, i)) for i in range(0, CODE_SIZE, 8)], entries
 
 
-def place(image, entries, files):
+def native_ranges(path):
+    """(unit, first byte, end, fnv64 of the code) of each program translate_vu_programs.py translates."""
+    lines = [line.split() for line in path.read_text().splitlines() if line.strip() and line[0] != "#"]
+    return {("vu0" if fields[5:] else "vu1", int(fields[2], 16), int(fields[3], 16), int(fields[4], 16)) for fields in lines}
+
+
+def place(image, entries, files, native=()):
     """The image's footprint runs as they sit in the files, or None if some pair is not there."""
     raw = raw_code(image)
     placed = []
-    for first, count in runs_of(footprint_union(image, sorted(entries))):
+    pairs = set(footprint_union(image, sorted(entries)))
+    for unit, begin, end, checksum in native:
+        if unit == ("vu0" if image[0].vu0 else "vu1") and fnv(raw[begin:end]) == checksum:
+            pairs.update(range(begin // 8, end // 8))
+    for first, count in runs_of(sorted(pairs)):
         # A run the files do not hold whole may still be there in pieces.
         pending = [(first, count)]
         while pending:
@@ -209,9 +223,10 @@ def make(args, parser):
     extra = list(unrecorded_uploads(images, by_image, files)) if args.uploads else []
     lines = ["# VU microcode compiled into the runtime, located in the game's files.",
              "# image <entries> <fnv64 of its runs> <vu0|vu1>; run <first pair> <pairs> <file> <offset>"]
+    native = native_ranges(args.native_programs) if args.native_programs else ()
     written, unplaced, seen = 0, 0, set()
     for image, image_entries in work + extra:
-        placed = place(image, image_entries, files)
+        placed = place(image, image_entries, files, native)
         if placed is None:
             unplaced += 1
             continue
@@ -284,6 +299,8 @@ def main():
                         help="disc root; game files are then named by their path below it")
     p_make.add_argument("--uploads", action="store_true",
                         help="also describe microcode the game files upload but no recording holds")
+    p_make.add_argument("--native-programs", type=Path,
+                        help="data/vu_native_programs.txt: also hold all the code of the programs it names")
     p_make.add_argument("profiles", type=Path, nargs="+")
     p_expand = sub.add_parser("expand", help="rebuild a profile directory from a manifest")
     p_expand.add_argument("--manifest", type=Path, required=True)

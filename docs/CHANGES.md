@@ -2,6 +2,10 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Installations get every native VU program (December 22, 2026)
+
+- `data/vu_programs.manifest`, `tools/vu_program_manifest.py` (`--native-programs`): installations without recordings lacked nine of the 50 native programs, among them the three that draw most of a race (`g3_bfc_adc`, `g3_gen_adc`, `g3_gen_adc_s`). The manifest held the code the compiled routines read, a translation is found by the checksum of its whole range, and a few pairs in it are reached only by a register jump: the build said "no code image has it" and ran those programs as routines. The manifest now holds all the code of the programs `data/vu_native_programs.txt` names, and the C++ generated from it is again byte for byte the C++ generated from the recordings. In the deterministic race (VSyncs 60,300 to 61,800, three runs each), a player's build spends 2.86 s instead of 3.70 s on the GS worker and takes 3.65 s instead of 4.13 s.
+
 ## Compiled VU1 routines round a multiply-add once with MSVC (December 22, 2026)
 
 - `ps2xRuntime/src/lib/vu/ps2_vu1_program.h`: `productSum` uses the FMA instructions under `__FMA__`, which MSVC never defines: its multiplication and addition were left to `/fp:fast` to fuse, and in `exactLanes`, where sums that nearly cancel go, they were not. About 5% of the starts of the world programs then ended with other values than the interpreter's, and one picture in a hundred had other pixels. MSVC's `/arch:AVX2` has FMA3, so it now takes the same path.

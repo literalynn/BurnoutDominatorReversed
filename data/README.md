@@ -16,9 +16,9 @@ Where the game's VU0 and VU1 microprograms sit in `SLES_546.27`, for `tools/comp
 
 `project.py configure` uses it when the work directory has no recordings (`local/vu-programs/`): it rebuilds the code images from the extracted ELF into `local/vu-programs-shipped/`, and the runtime compiles them. Without them the VU interpreter runs everything, about 20 times slower in a race.
 
-Provenance: 29 code images recorded with `project.py run --vu-capture` in the menus and in races (24 once identical ones are merged), then `python tools/vu_program_manifest.py make --output data/vu_programs.manifest --game-root <work>/local/disc --game <work>/local/disc/SLES_546.27 <work>/local/vu-programs`. The C++ compiled from its expansion is byte for byte the C++ compiled from the recordings.
+Provenance: 29 code images recorded with `project.py run --vu-capture` in the menus and in races (25 once identical ones are merged), then `python tools/vu_program_manifest.py make --output data/vu_programs.manifest --game-root <work>/local/disc --game <work>/local/disc/SLES_546.27 --native-programs data/vu_native_programs.txt <work>/local/vu-programs`. `--native-programs` adds the code that only a register jump reaches, which the native translations below also need. The C++ compiled from its expansion is byte for byte the C++ compiled from the recordings.
 
-SHA256 (LF line endings, as committed): `09f767b91040e67b5bdd005cea870329d5a81bc44e45bd9f7b957c6910a2646d`
+SHA256 (LF line endings, as committed): `c806857400796e168eb98aafa14a9979dd0a3d0e9e37d0a24cea5a0d37fb830f`
 
 ## vu_native_programs.txt
 

@@ -36,6 +36,26 @@ class ManifestRoundTrip(unittest.TestCase):
             self.assertEqual(images[0].read_bytes()[:len(code)], code)
             self.assertEqual((expanded / "entries.txt").read_text().split(), [images[0].stem[4:], "0"])
 
+    def test_native_programs_keep_all_their_code(self):
+        # The routine ends at its E bit; the native program goes on for two pairs, as after a register jump.
+        code = struct.pack("<8I", NOP_LOWER, NOP_UPPER | E_BIT, NOP_LOWER, NOP_UPPER, 1, 2, 3, 4)
+        checksum = 14695981039346656037
+        for byte in code:
+            checksum = ((checksum ^ byte) * 1099511628211) & (2**64 - 1)
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            recording, native = temp / "rec", temp / "native.txt"
+            recording.mkdir()
+            (recording / "vu0-a.code").write_bytes(code + bytes(4096 - len(code)))
+            (recording / "entries.txt").write_text("a 0\n")
+            (temp / "GAME.BIN").write_bytes(code)
+            native.write_text(f"# a comment\nprogram 0000 0000 0020 {checksum:016x} vu0\n")
+            for arguments, pairs in ([], 2), (["--native-programs", native], 4):
+                manifest = temp / f"vu{pairs}.manifest"
+                subprocess.run([sys.executable, str(TOOL), "make", "--output", str(manifest), "--game",
+                                str(temp / "GAME.BIN"), *map(str, arguments), str(recording)], check=True, capture_output=True)
+                self.assertIn(f"\nrun 0 {pairs} GAME.BIN 0\n", manifest.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
