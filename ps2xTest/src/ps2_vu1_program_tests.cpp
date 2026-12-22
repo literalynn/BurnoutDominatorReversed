@@ -81,7 +81,8 @@ namespace
         case 13u:
             return 3.0e38f;
         default:
-            return (static_cast<float>(n % 29u) - 14.0f) * 0.625f + static_cast<float>(n / 16u);
+            // Full mantissas: a product that has to be rounded shows a multiply-add rounded twice.
+            return (static_cast<float>(n % 29u) - 14.0f) * 0.6283185f + static_cast<float>(n / 16u);
         }
     }
 
@@ -407,6 +408,33 @@ void register_ps2_vu1_program_tests()
             for (const auto &entry : entries)
                 checkEntry(t, entry, require);
         });
+
+#if PS2_VU_PROGRAM_SSE
+        tc.Run("a compiled multiply-add out of the quick range rounds as the interpreter's", [](TestCase &t)
+        {
+            // (1 + 2^-12)^2 - 1 is 2^-11 + 2^-24; with the product rounded first, 2^-11.
+            VU1State state{};
+            for (uint32_t lane = 0u; lane < 4u; ++lane)
+            {
+                state.acc[lane] = -1.0f;
+                state.vf[1][lane] = state.vf[2][lane] = 1.0f + 1.0f / 4096.0f;
+            }
+            std::vector<uint8_t> code(PS2_VU1_CODE_SIZE, 0u);
+            const uint32_t pairs[4] = {0x8000033Cu, 0x41E208E9u, // MADD vf3, vf1, vf2, with the E bit
+                                       0x8000033Cu, 0x000002FFu};
+            std::memcpy(code.data(), pairs, sizeof(pairs));
+            Side side;
+            t.IsTrue(side.initialize(code, false), "memory initializes");
+            side.reset(state, initialData());
+            side.start(0u, kWideBudget);
+
+            using namespace ps2_vu_program::fast;
+            float sum[4];
+            exactLanes<Exact::ProductAdd>(_mm_loadu_ps(state.vf[1]), _mm_loadu_ps(state.vf[2]), _mm_loadu_ps(state.acc), sum);
+            t.IsTrue(sum[0] > 0.0f, "the sum is not zero");
+            t.Equals(sum[0], side.vu.state().vf[3][0], "acc + a * b");
+        });
+#endif
 
         tc.Run("a recording notes where register jumps land", [](TestCase &t)
         {

@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Compiled VU1 routines round a multiply-add once with MSVC (December 22, 2026)
+
+- `ps2xRuntime/src/lib/vu/ps2_vu1_program.h`: `productSum` uses the FMA instructions under `__FMA__`, which MSVC never defines: its multiplication and addition were left to `/fp:fast` to fuse, and in `exactLanes`, where sums that nearly cancel go, they were not. About 5% of the starts of the world programs then ended with other values than the interpreter's, and one picture in a hundred had other pixels. MSVC's `/arch:AVX2` has FMA3, so it now takes the same path.
+- `ps2xTest/src/ps2_vu1_program_tests.cpp`: a test of that function against the interpreter (it fails without the change), and full mantissas in the authored programs' registers and memory, whose products were all exact.
+- Checked with the routines and the translations of the world programs in one executable: `PS2_VU_NATIVE=shadow` finds no difference in 402,000 starts of the race's start, and the pictures of six scenes are those of the interpreter (`PS2_VU_EXECUTION=interpreter`), with and without the translations.
+
 ## The triggers can drive (December 22, 2026)
 
 - `swap_triggers` (settings.ini, launcher, F1 menu; off by default; issue 16): a gamepad's triggers are the console's R1 and L1, and its shoulder buttons R2 and L2 (`ps2_pad.cpp`). The game's controls Type B (Driver Details > Settings > Controls) use R1 to accelerate, L1 to brake, cross to boost and square to look back: with both, a gamepad has the layout of the Xbox versions. The triggers stay on or off, as the game reads them.
