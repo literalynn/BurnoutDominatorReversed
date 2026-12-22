@@ -3,10 +3,13 @@
 The C++ it writes is checked against the microcode on recorded starts by vu1_native_tests."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import re
 import struct
+import tempfile
 import unittest
 from unittest import mock
 
@@ -26,6 +29,7 @@ BAL_TO_20 = 0x420F0003   # BAL vi15, 0x20 from 0x00
 JR_VI15 = 0x48007800     # JR vi15
 JR_VI12 = 0x48006000     # JR vi12
 IADDIU_VI15_4 = 0x100F0004  # IADDIU vi15, vi0, 4
+IADDIU_VI15_0 = 0x100F0000  # IADDIU vi15, vi0, 0
 IADDIU_VI13_5 = 0x100D0005  # IADDIU vi13, vi0, 5
 ILW_Y_VI12 = 0x088C03F5  # ILW.y vi12, 1013(vi0)
 ISW_Y_VI13 = 0x0A8D03F5  # ISW.y vi13, 1013(vi0)
@@ -136,6 +140,22 @@ class Translate(unittest.TestCase):
         # WAITP issues at 12, MFP at 13; the end waits for MFP's vf2 at 17, not for the EFU.
         self.assertIn("cycle += 17;", text)
 
+
+    def test_starts_of_the_same_code_share_one_function(self):
+        # The code at 0x00, also reached from the stub at 0x20, which jumps where vi15 says.
+        code = program((ISUBIU_1, NOP_UPPER), NOP, (IADDIU_VI15_0, NOP_UPPER | E_BIT), NOP, (JR_VI15, NOP_UPPER), NOP)
+        starts = [(name, entry, 0, end, tvp.fnv(code[:end]), 1) for name, entry, end in (("inner", 0, 0x20), ("whole", 0x20, 0x30))]
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "vu1-0.code").write_bytes(code)
+            with contextlib.redirect_stderr(io.StringIO()):
+                table, text = tvp.generate(starts, [temp])
+        self.assertEqual(text.count("vi1 = vi16(vi1 - 1);"), 1)
+        self.assertIn("static bool run_shared_whole(Context &c, uint32_t start)", text)
+        self.assertIn("bool run_whole(Context &c) { return run_shared_whole(c, 0u); }", text)
+        self.assertIn("bool run_inner(Context &c) { return run_shared_whole(c, 1u); }", text)
+        self.assertIn("    if (start == 0u && vi15 != 0)\n        return false;", text)  # the stub's check, not the other's
+        self.assertRegex(text, r"if \(start == 0u\) goto L0020_\d+;\n    goto L0000_\d+;")
+        self.assertIn("&generated::run_inner, 1u}", table)
 
     def test_vu0_programs_address_4_kib(self):
         code = program((LQ_VF1_5, NOP_UPPER), (SQ_VF1_6, NOP_UPPER), END, NOP)[:4096]

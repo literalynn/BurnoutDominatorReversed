@@ -2,6 +2,11 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## One translation for every start of a VU program (December 22, 2026)
+
+- `tools/translate_vu_programs.py`: the world, vehicle, `gt_im3d`, `im312` and `im707` programs start at two or three addresses, and each start had its own copy of the whole program. Starts whose code lies in another program's, and that run mostly the same pairs, are now entries of one function: each is analysed apart and keeps its own checks of the values it jumps through. 209,000 generated lines become 121,000; the 16 files compile in 643 s of processor time instead of 2,049 s (some of the latter shared with another build), and the GS worker takes 2.69 s instead of 2.77 s over the reference race (four runs each).
+- Checked with `PS2_VU_NATIVE=shadow` in six scenes (race, glacier, crash replay, race start, results, car select): 9.9 million starts, all identical to the microcode's; the pictures are the interpreter's.
+
 ## Installations get every native VU program (December 22, 2026)
 
 - `data/vu_programs.manifest`, `tools/vu_program_manifest.py` (`--native-programs`): installations without recordings lacked nine of the 50 native programs, among them the three that draw most of a race (`g3_bfc_adc`, `g3_gen_adc`, `g3_gen_adc_s`). The manifest held the code the compiled routines read, a translation is found by the checksum of its whole range, and a few pairs in it are reached only by a register jump: the build said "no code image has it" and ran those programs as routines. The manifest now holds all the code of the programs `data/vu_native_programs.txt` names, and the C++ generated from it is again byte for byte the C++ generated from the recordings. In the deterministic race (VSyncs 60,300 to 61,800, three runs each), a player's build spends 2.86 s instead of 3.70 s on the GS worker and takes 3.65 s instead of 4.13 s.

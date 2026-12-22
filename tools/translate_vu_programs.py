@@ -11,7 +11,8 @@ that wrote its register reads the old value. A register jump goes to the targets
 values and the program's own stores allow; the C++ checks those start values first. A block of code is
 translated once per pipeline state it can be entered with. The one timing the translation
 cannot know is how long an XGKICK waits for the previous packet: the C++ counts cycles and
-picks the block for the wait it finds.
+picks the block for the wait it finds. Starts of the same code become one function with an
+entry each: the compiler sees the code once.
 
 VU0 programs translate the same way: their data memory is 4 KiB, their code addresses wrap at
 4 KiB, and the VU1-only instructions (XGKICK, MFP, the EFU) are reserved there.
@@ -552,7 +553,9 @@ class Translator:
         self.blocks = []
         self.leaders = {entry}
         self.jr_targets = {}  # JR or JALR address -> the addresses it can jump to
-        self.entry_checks = {}  # (start token, facts) -> values the start must hold when the facts are true
+        # The starts of this function, (address, checks): (start token, facts) -> values the start
+        # must hold when the facts are true. One, unless others join.
+        self.starts = []
         self.delay_slot_of = {}
         self.ends = set()
         self.clip_producers = set()
@@ -572,9 +575,19 @@ class Translator:
             self.walk()
             targets, checks = self.register_jumps()
             if targets == self.jr_targets:
-                self.entry_checks = checks
+                self.starts = [(self.entry, checks)]
                 return
             self.jr_targets = targets
+
+    def join(self, other):
+        """Another start of the same code, analysed apart: what each start checks stays its own."""
+        self.starts += other.starts
+        self.pairs.update(other.pairs)
+        self.leaders |= other.leaders
+        self.ends |= other.ends
+        self.delay_slot_of.update(other.delay_slot_of)
+        for pc, targets in other.jr_targets.items():
+            self.jr_targets[pc] = self.jr_targets.get(pc, set()) | targets
 
     def walk(self):
         self.seen = set()
@@ -1062,8 +1075,9 @@ class Translator:
         self.blocks.append(block)
 
     def translate(self):
-        self.discover()
-        self.entry_label = self.label(self.entry, State())
+        if not self.starts:
+            self.discover()
+        self.entry_labels = [self.label(entry, State()) for entry, _ in self.starts]
         while self.work:
             if len(self.labels) > 20000:
                 raise TranslationError("too many pipeline states")
@@ -1074,9 +1088,9 @@ class Translator:
         """The MAC producers whose flags an FMxxx or the end of the program can see."""
         by_label = {b.label: b for b in self.blocks}
         entering = {b.label: set() for b in self.blocks}
-        entering[self.entry_label] = {"init"}
+        entering.update((label, {"init"}) for label in self.entry_labels)
         needed = set()
-        work = [self.entry_label]
+        work = list(self.entry_labels)
         while work:
             block = by_label[work.pop()]
             current = set(entering[block.label])
@@ -1093,7 +1107,8 @@ class Translator:
         self.needed = needed - {"init"}
 
     def function(self):
-        """The C++ function, run_<name>, after the parts it calls when the translation is long."""
+        """The C++ function, run_<name>, after the parts it calls when the translation is long.
+        With several starts it takes the start's index; generate() writes what calls it."""
         head = ["    uint8_t *const mem = c.data;", "    VU1State &s = *c.state;",
                 "    const V f0 = opaque(_mm_setr_ps(0.0f, 0.0f, 0.0f, 1.0f));"]
         out = []
@@ -1116,11 +1131,13 @@ class Translator:
         # What the program finds at its start and jumps through: other values, the microcode runs.
         def start_value(token):
             return vi(token[1]) if token[0] == "vi" else f"ilw{self.lq_args}(mem, {token[1]}, {token[2]})"
-        for (token, facts), numbers in sorted(self.entry_checks.items(), key=lambda item: (item[0][0], sorted(item[0][1]))):
-            test = [f"{start_value(t)} {'==' if kind == 'eq0' else '!='} 0" for t, kind in sorted(facts)]
-            test += [f"{start_value(token)} != {number}" for number in sorted(numbers)]
-            out.append(f"    if ({' && '.join(test)})")
-            out.append("        return false;")
+        for index, (_, checks) in enumerate(self.starts):
+            for (token, facts), numbers in sorted(checks.items(), key=lambda item: (item[0][0], sorted(item[0][1]))):
+                test = [f"start == {index}u"] if len(self.starts) > 1 else []
+                test += [f"{start_value(t)} {'==' if kind == 'eq0' else '!='} 0" for t, kind in sorted(facts)]
+                test += [f"{start_value(token)} != {number}" for number in sorted(numbers)]
+                out.append(f"    if ({' && '.join(test)})")
+                out.append("        return false;")
         blocks = []
         for block in sorted(self.blocks, key=lambda b: b.label):
             lines = []
@@ -1139,8 +1156,12 @@ class Translator:
                    "    s.p = p;", "    s.mac = mac;", "    s.clip = clip;", "    s.pc = endPc;", "    c.cycles = cycle;", "    return true;"]
         if sum(len(lines) for _, lines in blocks) > SPLIT_LINES:
             return self.parts(head, out, blocks, finish)
-        return ([f"bool run_{self.name}(Context &c)", "{"] + head + out + [f"    goto {self.entry_label};"] +
+        out += [f"    if (start == {index}u) goto {label};" for index, label in enumerate(self.entry_labels[:-1])]
+        return ([self.signature(), "{"] + head + out + [f"    goto {self.entry_labels[-1]};"] +
                 [line for _, lines in blocks for line in lines] + ["finish:"] + finish + ["}"])
+
+    def signature(self):
+        return f"bool run_{self.name}(Context &c)" if len(self.starts) == 1 else f"static bool run_{self.name}(Context &c, uint32_t start)"
 
     def loops(self):
         """Each block's loop: the strongly connected component of the block graph it is in (Tarjan)."""
@@ -1205,7 +1226,8 @@ class Translator:
         group_of = {label: index for index, group in enumerate(groups) for label, _ in group}
         finish_id, abort_id = len(blocks), len(blocks) + 1
         entered = [set() for _ in groups]
-        entered[group_of[self.entry_label]].add(self.entry_label)
+        for label in self.entry_labels:
+            entered[group_of[label]].add(label)
         bodies = []
         for index, group in enumerate(groups):
             def leave(match, index=index):
@@ -1231,9 +1253,11 @@ class Translator:
             out += [f"    case {ids[label]}u: goto {label};" for label in sorted(entered[index], key=ids.get)]
             out += [f"    default: return {abort_id}u; // never: each part is only sent the labels it is entered at", "    }"]
             out += bodies[index] + ["leave:"] + [f"    r.{n} = {n};" for _, n in used] + ["    return at;", "}", ""]
-        out += [f"bool run_{name}(Context &c)", "{"] + head + start + [f"    Regs_{name} r;"]
+        out += [self.signature(), "{"] + head + start + [f"    Regs_{name} r;"]
         out += [f"    r.{n} = {n};" for _, n in variables]
-        out += [f"    uint32_t at = {ids[self.entry_label]}u;", f"    while (at < {finish_id}u)", "    {"]
+        out += [f"    uint32_t at = {ids[self.entry_labels[-1]]}u;"]
+        out += [f"    if (start == {index}u) at = {ids[label]}u;" for index, label in enumerate(self.entry_labels[:-1])]
+        out += [f"    while (at < {finish_id}u)", "    {"]
         for index, group in enumerate(groups):
             bound = ids[groups[index + 1][0][0]] if index + 1 < len(groups) else None
             test = f"if (at < {bound}u) " if bound is not None else ""
@@ -1278,6 +1302,25 @@ def images(profiles):
                     yield unit, data
 
 
+def share(groups):
+    """The translators (discovered, in lists of one) with the starts of the same code together: a program
+    joins the longest one whose code holds its own bytes and which runs most of its pairs."""
+    shared = []
+    for group in sorted(groups, key=lambda group: -len(group[0].pairs)):
+        small = group[0]
+        begin, end = small.footprint()
+        for others in shared:
+            large = others[0]
+            if (large.unit == small.unit and large.footprint()[0] <= begin and end <= large.footprint()[1] and
+                    large.code[begin:end] == small.code[begin:end] and
+                    len(large.pairs.keys() & small.pairs.keys()) * 2 > len(small.pairs)):
+                others.append(small)
+                break
+        else:
+            shared.append(group)
+    return shared
+
+
 def generate(programs, profiles, shards=1):
     """The C++ files: the table, then the translations spread over shards files, the longest
     programs first, each into the file with the fewest pairs so far, compiled in parallel."""
@@ -1290,26 +1333,42 @@ def generate(programs, profiles, shards=1):
             "// Built locally and never distributed.",
             '#include "runtime/ps2_vu1_native_ops.h"', "", "#include <cstring>", "",
             "namespace ps2_vu_native", "{", "#if PS2_VU_NATIVE_AVAILABLE", "namespace generated", "{"]
-    table, declarations, translated = [], [], []
+    table, declarations, groups = [], [], []
     for name, entry, begin, end, checksum, unit in programs:
         if name not in found:
             print(f"translate_vu_programs: {name}: no code image has it", file=sys.stderr)
             continue
         translator = Translator(found[name], entry, name, unit)
-        translator.translate()
+        translator.discover()
         if translator.footprint() != (begin, end):
             raise TranslationError(f"{name} spans {translator.footprint()}, the list says {(begin, end)}")
-        lines = translator.function() + [""]
-        # find() compares the uploaded microcode with these bytes.
-        code = found[name][begin:end]
-        lines.append(f"extern const uint8_t code_{name}[] = {{")
-        lines += ["    " + ", ".join(f"0x{byte:02x}" for byte in code[i:i + 16]) + "," for i in range(0, len(code), 16)]
-        lines += ["};", ""]
-        translated.append((len(translator.pairs), name, lines))
         declarations += [f"bool run_{name}(Context &c);", f"extern const uint8_t code_{name}[];"]
         table.append(f'    {{"{name}", 0x{entry:04x}u, 0x{begin:04x}u, 0x{end:04x}u, 0x{checksum:016x}ull, '
                      f'generated::code_{name}, &generated::run_{name}, {unit}u}},')
-        print(f"translate_vu_programs: {name}: {len(translator.pairs)} pairs, {len(translator.blocks)} blocks, "
+        groups.append([translator])
+    groups = share(groups)
+    translated = []
+    for group in groups:
+        translator = group[0]
+        names = [member.name for member in group]
+        if len(group) > 1:
+            translator = Translator(group[0].code, group[0].entry, "shared_" + names[0], group[0].unit)
+            for member in group:
+                translator.join(member)
+        translator.translate()
+        lines = translator.function() + [""]
+        if len(group) > 1:
+            for index, name in enumerate(names):
+                lines += [f"bool run_{name}(Context &c) {{ return run_{translator.name}(c, {index}u); }}"]
+        for member in group:
+            # find() compares the uploaded microcode with these bytes.
+            begin, end = member.footprint()
+            code = member.code[begin:end]
+            lines.append(f"extern const uint8_t code_{member.name}[] = {{")
+            lines += ["    " + ", ".join(f"0x{byte:02x}" for byte in code[i:i + 16]) + "," for i in range(0, len(code), 16)]
+            lines += ["};", ""]
+        translated.append((len(translator.pairs), names[0], lines))
+        print(f"translate_vu_programs: {', '.join(names)}: {len(translator.pairs)} pairs, {len(translator.blocks)} blocks, "
               f"MAC flags of {len(translator.needed)} of {len(translator.mac_producers)} instructions read",
               file=sys.stderr)
     bodies, load = [[] for _ in range(shards)], [0] * shards
