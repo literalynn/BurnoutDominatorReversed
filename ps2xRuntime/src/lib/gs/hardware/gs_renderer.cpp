@@ -496,6 +496,21 @@ bool SameBatch(const GsDrawState& x, const GsDrawState& y) {
            x.sprite == y.sprite && x.sprite_prim == y.sprite_prim && x.reduces == y.reduces;
 }
 
+/* [Burnout] Whether an edge of triangle a has all of triangle b beyond it, or on it: the two then have no pixel in
+   common. (Coordinates are sixteenths of a pixel: exact in doubles.) */
+template <class A, class B>
+bool EdgeParts(const A* a, const B* b) {
+    for (int i = 0; i < 3; ++i) {
+        const A &p = a[i], &q = a[(i + 1) % 3], &inner = a[(i + 2) % 3];
+        const auto side = [&](const auto& at) {
+            return (double(q.x) - p.x) * (double(at.y) - p.y) - (double(q.y) - p.y) * (double(at.x) - p.x);
+        };
+        const double in = side(inner);
+        if (in * side(b[0]) <= 0 && in * side(b[1]) <= 0 && in * side(b[2]) <= 0) return true;
+    }
+    return false;
+}
+
 /* [Burnout] What a picture is copied into (ReadTarget): pictures hold it, longer than the renderer sometimes, and it
    the device. */
 struct PictureBuffer {
@@ -3099,7 +3114,23 @@ void VulkanGsRenderer::DrawTriangles(const GsDrawState& state, const GsVertex* v
         const auto overlaps = [&](int l, int t, int r, int bottom) {
             return drawn_any_ && r >= drawn_x0_ && l <= drawn_x1_ && bottom >= drawn_y0_ && t <= drawn_y1_;
         };
-        if ((feedback && overlaps(tu0, tv0, tu1, tv1)) || (((shader_blend && !OneCopy(state)) || two_pass) && overlaps(x0, y0, x1, y1)))
+        // [Burnout] Over a triangle of the batch, not just in the box around them all: trees are meshes and quads, whose
+        // triangles share edges and boxes but no pixel.
+        const auto covers = [&] {
+            if (!overlaps(x0, y0, x1, y1)) return false;
+            if (pending_.size() > 32 * 3) return true;      // (more to look through costs more than a batch)
+            const PackedVertex* const drawn = pending_.data();
+            for (std::size_t n = 0; n + 2 < pending_.size(); n += 3) {
+                const PackedVertex* const o = drawn + n;
+                if (std::max({o[0].x, o[1].x, o[2].x}) <= fx0 || std::min({o[0].x, o[1].x, o[2].x}) >= fx1 ||
+                    std::max({o[0].y, o[1].y, o[2].y}) <= fy0 || std::min({o[0].y, o[1].y, o[2].y}) >= fy1)
+                    continue;
+                for (std::size_t i = 0; i + 2 < count; i += 3)
+                    if (!EdgeParts(o, v + i) && !EdgeParts(v + i, o)) return true;
+            }
+            return false;
+        };
+        if ((feedback && overlaps(tu0, tv0, tu1, tv1)) || (((shader_blend && !OneCopy(state)) || two_pass) && covers()))
             Flush();
         // What the copy must hold: the texels as CLAMP leaves them.
         if (feedback) {

@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The hardware renderer draws trees in batches (December 22, 2026)
+
+- `ps2xRuntime/src/lib/gs/hardware/gs_renderer.cpp` (`DrawTriangles`, `EdgeParts`): triangles whose alpha test lets failing pixels write their colour alone take two draws, the passing pixels then the failing ones, so one that covers another of its batch starts a new batch. Upstream compared the box of the triangle with the box around the whole batch, and the trees' triangles share edges and boxes: nearly each was a batch of its own, 10,700 draws a frame on the results' replay. The triangles themselves are now compared, with up to 32 of the batch. Triangles that share an edge have no pixel in common.
+- On a 2-CU Radeon iGPU at the PS2's resolution, recordings replayed: results 23.7 ms a frame to 17.6, race start 21.1 to 18.6, crash 15.5 to 14.3, race 14.7 to 14.2. The pictures are the same bit for bit at 1 sample. At 4, letters differ along their edges: their quads now reach the renderer whole, so its clamp of a glyph to its own texels applies; with that clamp off on both sides, pictures at 4 and 16 samples are the same bit for bit.
+- `ps2xTest/src/ps2_gs_tests.cpp`: a test on both engines draws triangles over each other whose order shows.
+
 ## A second GS engine for weak graphics cards: the hardware renderer (December 22, 2026)
 
 - `ps2xRuntime/src/lib/gs/hardware/` (new, from ps2-port-engine, MIT, see its README): the GPU's rasterizer draws the GS's primitives, where paraLLEl-GS computes each pixel. `gs_hardware_backend.cpp` (new) puts it behind `GSRasterBackend`: raw GIF packets, the picture the two CRTC circuits show, readbacks finished outside the lock, and save states in paraLLEl-GS's format, so that a state loads in either engine. `renderer = accurate` (paraLLEl-GS, the default) or `fast` in `settings.ini`, the launcher and the F1 menu chooses at the game's start; `PS2X_GS_BACKEND=parallel|hardware|cpu` goes before it. When one engine cannot run, the other is tried, then the CPU rasterizer (`ps2_runtime.cpp`).

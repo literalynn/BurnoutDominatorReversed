@@ -1866,6 +1866,45 @@ void register_ps2_gs_tests()
             });
         }
 
+        for (const auto &[name, create] : kGpuBackends)
+        {
+            tc.Run(std::string(name) + " keeps the order of triangles whose failing pixels write colour alone", [create](TestCase &t)
+            {
+                GSRegisters regs{};
+                const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                if (!backend)
+                    return;
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+                backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                std::vector<uint64_t> packet = {
+                    0ull, 0xEull, // the tag, below
+                    (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_FRAME_1,
+                    100ull, GS_REG_ZBUF_1,
+                    (63ull << 16) | (63ull << 48), GS_REG_SCISSOR_1,
+                    // Alpha at least 64, else colour alone (FB_ONLY); Z at least the buffer's.
+                    1ull | (5ull << 1) | (64ull << 4) | (1ull << 12) | (1ull << 16) | (2ull << 17), GS_REG_TEST_1,
+                    static_cast<uint64_t>(GS_PRIM_TRIANGLE), GS_REG_PRIM,
+                };
+                const auto triangle = [&](uint32_t colour, uint32_t z, const std::array<std::pair<uint32_t, uint32_t>, 3> &corners)
+                {
+                    packet.insert(packet.end(), {colour, GS_REG_RGBAQ});
+                    for (const auto &[x, y] : corners)
+                        packet.insert(packet.end(), {(x * 16u) | (uint64_t(y * 16u) << 16) | (uint64_t(z) << 32), GS_REG_XYZ2});
+                };
+                triangle(0x200000FFu, 10u, {{{0, 0}, {32, 0}, {0, 32}}});    // red, fails: no Z
+                triangle(0x8000FF00u, 10u, {{{32, 0}, {32, 32}, {0, 32}}});  // green, the square's other half
+                triangle(0x80FF0000u, 5u, {{{0, 0}, {16, 0}, {0, 16}}});     // blue, over the red
+                triangle(0x80FFFFFFu, 5u, {{{0, 20}, {8, 20}, {0, 28}}});    // white, over the red
+                triangle(0x80FFFFFFu, 5u, {{{32, 32}, {20, 32}, {32, 20}}}); // white, behind the green
+                packet[0] = (packet.size() / 2u - 1u) | (1ull << 15) | (1ull << 60);
+                backend->ProcessGIF(3, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 12, 12), 0x200000FFu, "a failing pixel writes its colour");
+                t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 2, 2), 0x80FF0000u, "a later triangle covers it");
+                t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 1, 22), 0x80FFFFFFu, "it left no depth");
+                t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 30, 30), 0x8000FF00u, "a passing one did");
+            });
+        }
+
         tc.Run("each GPU engine goes on from a save state of the other", [](TestCase &t)
         {
             for (int from = 0; from < 2; ++from)
