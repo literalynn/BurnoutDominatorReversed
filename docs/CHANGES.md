@@ -2,6 +2,11 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The world program of the crashes runs natively (December 22, 2026)
+
+- `data/vu_native_programs.txt`, `data/vu_programs.manifest`: `im9a3_1398` and `im9a3_0020`, the two starts of the largest program still run as microcode (image `9a34d78959f3f2eb`, whose first packet draws with ST, RGBAQ and XYZF2 like the world programs'). It took 12% of the VU1 time of a crash replay, 11% of the results screen's and 9% of the glacier's. The GS worker takes 1.46 s instead of 1.56 s over VSyncs 17,800 to 19,000 of the crash replay (four runs each) and 1.74 s instead of 1.82 s in the glacier (three runs each).
+- Checked with `PS2_VU_NATIVE=shadow` in those three scenes: 58,697 starts of the two, all identical to the microcode's; the pictures are the interpreter's.
+
 ## One translation for every start of a VU program (December 22, 2026)
 
 - `tools/translate_vu_programs.py`: the world, vehicle, `gt_im3d`, `im312` and `im707` programs start at two or three addresses, and each start had its own copy of the whole program. Starts whose code lies in another program's, and that run mostly the same pairs, are now entries of one function: each is analysed apart and keeps its own checks of the values it jumps through. 209,000 generated lines become 121,000; the 16 files compile in 643 s of processor time instead of 2,049 s (some of the latter shared with another build), and the GS worker takes 2.69 s instead of 2.77 s over the reference race (four runs each).
