@@ -39,6 +39,7 @@ namespace
         RowResolution,
         RowAntiAliasing,
         RowAdaptive,
+        RowRenderer,
         RowAspect,
         RowFps,
         RowFullscreen,
@@ -338,6 +339,7 @@ namespace
         case RowResolution: return "Resolution";
         case RowAntiAliasing: return "Anti-aliasing";
         case RowAdaptive: return "Adaptive resolution";
+        case RowRenderer: return "Graphics engine";
         case RowAspect: return "Picture shape";
         case RowFps: return "Show FPS";
         case RowFullscreen: return "Full screen (F11)";
@@ -389,6 +391,7 @@ namespace
         }
         case RowAdaptive:
             return !s.adaptiveResolution ? "Off" : ps2x::g_adaptiveResolutionStep.load() ? "On - lowered now" : "On";
+        case RowRenderer: return s.renderer == "fast" ? "Fast" : "Accurate";
         case RowAspect: return s.aspect == "stretch" ? "Stretch" : s.aspect;
         case RowFps: return onOff(s.showFps);
         case RowFullscreen: return onOff(IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE));
@@ -422,6 +425,8 @@ namespace
             return "Closes the game and goes back to the desktop";
         if (row == RowAdaptive)
             return "Lowers the resolution while the graphics card cannot keep up";
+        if (row == RowRenderer)
+            return "Fast asks less of the graphics card; from the game's next start";
         if (row == RowLanguage)
             return "The game reads it when it starts; a save state keeps its own";
         if (row != RowAspect)
@@ -470,6 +475,10 @@ namespace
 
         case RowAdaptive:
             s.adaptiveResolution = !s.adaptiveResolution;
+            break;
+
+        case RowRenderer:
+            s.renderer = s.renderer == "fast" ? "accurate" : "fast";
             break;
 
         case RowAspect:

@@ -119,6 +119,8 @@ namespace ps2x
                 return (value == "4:3" || value == "16:9" || value == "stretch") && (s.aspect = value, true);
             if (key == "smooth_scaling")
                 return parseBool(value, s.smoothScaling);
+            if (key == "renderer")
+                return (value == "accurate" || value == "fast") && (s.renderer = value, true);
             if (key == "super_sampling")
             {
                 int n = 0;
@@ -284,6 +286,9 @@ namespace ps2x
                 "# Smooth (bilinear) enlargement instead of sharp pixels.\n"
                 "smooth_scaling = " << (s.smoothScaling ? "true" : "false") << "\n"
                 "\n"
+                "# renderer draws the PS2's graphics: accurate (the console's picture) or fast (close to it, for a\n"
+                "# graphics card the first is too much for). A change applies from the game's next start.\n"
+                "renderer = " << s.renderer << "\n"
                 "# Rendering quality. super_sampling renders 1, 2, 4, 8 or 16 samples per pixel: smoother edges,\n"
                 "# more GPU work. progressive_scan shows whole frames instead of interlaced fields (no line combing).\n"
                 "super_sampling = " << s.superSampling << "\n"

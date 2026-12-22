@@ -13,6 +13,7 @@
 #include "runtime/ps2_memory.h"
 #include "runtime/vblank_rate.h"
 #include "ps2_log.h"
+#include "gs_vulkan_common.h"
 #include "gs_interface.hpp"
 #include "context.hpp"
 #include "device.hpp"
@@ -115,21 +116,7 @@ namespace
         VulkanDevice()
         {
             Util::register_thread_index(0);
-            // [Burnout] This device presents nothing (the window draws with OpenGL), so the overlay and capture
-            // layers installed for every program (OBS, Medal, Steam, ReShade...) have nothing to show here, and one
-            // of them crashed in the first render pass (issue #19). The loader leaves them out of this process, but
-            // for the GPU drivers' own (NVIDIA's and AMD's choose the GPU on laptops), unless the player set these.
-            if (!std::getenv("VK_LOADER_LAYERS_DISABLE") && !std::getenv("VK_LOADER_LAYERS_ALLOW"))
-            {
-                static const char *const kAllowed = "VK_LAYER_NV_*,VK_LAYER_AMD_*,VK_LAYER_MESA_device_select";
-#ifdef _WIN32
-                _putenv_s("VK_LOADER_LAYERS_DISABLE", "~implicit~");
-                _putenv_s("VK_LOADER_LAYERS_ALLOW", kAllowed);
-#else
-                setenv("VK_LOADER_LAYERS_DISABLE", "~implicit~", 0);
-                setenv("VK_LOADER_LAYERS_ALLOW", kAllowed, 0);
-#endif
-            }
+            gs_vulkan::leaveOutOverlayLayers();
             if (!Vulkan::Context::init_loader(nullptr))
                 throw std::runtime_error("Vulkan loader unavailable");
             // Two recording threads: GsSubmit (index 0) and paraLLEl-GS's render thread (index 1).
@@ -373,25 +360,20 @@ namespace
 
         bool on_signal(uint64_t value) override
         {
-            auto mask = uint32_t(value >> 32);
-            auto id = (uint32_t(priv.siglblid) & ~mask) | (uint32_t(value) & mask);
-            priv.siglblid = (priv.siglblid & 0xffffffff00000000ull) | id;
-            priv.csr.fetch_or(1);
+            gs_vulkan::signal(priv, value);
             return false;
         }
 
         bool on_finish(uint64_t) override
         {
             // FINISH: everything before it is submitted; later readbacks wait for the GPU themselves.
-            priv.csr.fetch_or(2);
+            gs_vulkan::finish(priv);
             return true;
         }
 
         bool on_label(uint64_t value) override
         {
-            auto mask = uint32_t(value >> 32);
-            auto id = (uint32_t(priv.siglblid >> 32) & ~mask) | (uint32_t(value) & mask);
-            priv.siglblid = (uint64_t(id) << 32) | uint32_t(priv.siglblid);
+            gs_vulkan::label(priv, value);
             return false;
         }
 
@@ -827,22 +809,9 @@ namespace
             PresentationFrame frame;
             frame.width = ready.width;
             frame.height = ready.height;
-            const size_t readyBytes = size_t(ready.width) * ready.height * 4;
             const auto *mapped = static_cast<const uint8_t *>(device.map_host_buffer(**ready.buffer, Vulkan::MEMORY_ACCESS_READ_BIT));
             frame.view = std::shared_ptr<const uint8_t>(ready.buffer, mapped);
-            // BDR_FRAME_HASH=1 prints a hash of every frame read back: two builds' lists check a
-            // renderer change pixel for pixel (which frames a run presents varies, their pictures not).
-            static const bool hashFrames = std::getenv("BDR_FRAME_HASH") != nullptr;
-            if (hashFrames)
-            {
-                uint64_t hash = 1469598103934665603ull, word = 0;
-                for (size_t i = 0; i + 8 <= readyBytes; i += 8)
-                {
-                    std::memcpy(&word, mapped + i, 8);
-                    hash = (hash ^ word) * 1099511628211ull;
-                }
-                std::printf("[frame-hash] %ux%u %016llx\n", ready.width, ready.height, static_cast<unsigned long long>(hash));
-            }
+            gs_vulkan::printFrameHash(frame);
             return frame;
         }
 

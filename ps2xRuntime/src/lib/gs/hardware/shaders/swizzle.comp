@@ -1,0 +1,152 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// GS local memory on the GPU: pixels moved between an image's rows (linear,
+// one 32-bit value a pixel) and the GS's swizzled layout (GS User's Manual,
+// chapter 8; the tables are engine/host/src/gs_memory.cpp's). One invocation
+// a pixel. Colour is RGBA8 as the targets hold it; depth is the depth image's
+// float (gs_depth.glsl's).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) buffer Memory { uint mem[]; };     // 4 MB
+layout(std430, binding = 1) buffer Linear { uint lin[]; };
+#ifdef IMAGE
+// Compiled a second time with IMAGE: a colour target's pixels straight from
+// and to the image (no copy of it through Linear - at 3x those copies were
+// most of the GPU's time).
+#ifdef WORD_IMAGE
+// (Direct3D 11's: the RGBA8 target viewed as 32-bit words - feature level
+// 11_0 loads no RGBA8 from an unordered-access view - packed as
+// packUnorm4x8 packs.)
+layout(set = 1, binding = 0, r32ui) uniform uimage2D target;
+uint LoadPixel(ivec2 at) { return imageLoad(target, at).x; }
+void StorePixel(ivec2 at, vec4 c) { imageStore(target, at, uvec4(packUnorm4x8(c))); }
+#else
+layout(set = 1, binding = 0, rgba8) uniform image2D target;
+uint LoadPixel(ivec2 at) { return packUnorm4x8(imageLoad(target, at)); }
+void StorePixel(ivec2 at, vec4 c) { imageStore(target, at, c); }
+#endif
+#endif
+#ifdef DEPTH_IMAGE
+// ...and with DEPTH_IMAGE: a depth buffer's Z sampled straight from it, to
+// memory (depth_load.frag brings it back).
+layout(set = 1, binding = 0) uniform sampler2D depth_image;
+#endif
+
+layout(push_constant) uniform Params {
+    uint bp;            // base, in 256-byte blocks
+    uint bw;            // width, in 64-pixel units
+    uint psm;
+    uint cols, rows;    // the rectangle moved: columns [col0, cols), rows from row0
+    uint stride;        // the linear rows' length, in pixels
+    uint to_memory;     // 1: linear -> memory; 0: memory -> linear
+    uint depth;         // the linear side is depth (float)
+    uint row0;          // the image's row that linear row 0 holds
+    uint scale;         // the image's pixels to a GS pixel, each way (the internal resolution)
+    uint keep_colour;   // memory -> image, 32-bit: the square's colour kept where memory differs in alpha alone
+    uint col0;          // the rectangle's first column (cols its end)
+} p;
+
+#include "gs_address.glsl"
+#include "gs_depth.glsl"
+layout(constant_id = 1) const uint specialized_direction = 0xFFFFFFFFu;
+layout(constant_id = 2) const uint specialized_scale = 0u;
+layout(constant_id = 3) const uint specialized_depth = 0xFFFFFFFFu;
+
+uint To16(uint c) {
+    return ((c >> 3) & 31u) | (((c >> 11) & 31u) << 5) | (((c >> 19) & 31u) << 10) | ((c >> 31) << 15);
+}
+
+uint From16(uint c) {
+    return ((c & 31u) << 3) | (((c >> 5) & 31u) << 11) | (((c >> 10) & 31u) << 19) |
+           ((c & 0x8000u) != 0u ? 0x80000000u : 0u);
+}
+
+void main() {
+    const uint direction = specialized_direction == 0xFFFFFFFFu ? p.to_memory : specialized_direction;
+    const uint depth = specialized_depth == 0xFFFFFFFFu ? p.depth : specialized_depth;
+    const uint x = gl_GlobalInvocationID.x + p.col0, y = gl_GlobalInvocationID.y;
+    if (x >= p.cols || y >= p.rows) return;
+    // In each GS 16-pixel column, x and x+8 occupy the low/high half
+    // of one word. Complete columns can be packed by one invocation,
+    // without four contending atomic operations per word. Partial columns
+    // retain the masked atomic path so pixels outside the rectangle survive.
+    const bool paired=direction==1u && Is16() && p.bw<=32u && p.cols<=max(p.bw,1u)*64u &&
+                      p.row0+p.rows<=1024u && (x&~15u)+16u<=p.cols;
+    if(paired && (x&8u)!=0u) return;
+    const uint a = Address(x, y + p.row0);
+    const uint word = a >> 2;
+    // The image's pixels for GS pixel (x, y): a square of scale x scale,
+    // all of it filled from memory; the one at its middle (k/2, k/2) taken to
+    // memory - the one a primitive covers when the GS pixel's centre is
+    // covered (a sprite's edge at a half pixel - Burnout 3's channel shuffle
+    // - left the square's first one out, and its column stale).
+    const uint k = specialized_scale == 0u ? max(p.scale, 1u) : specialized_scale;
+    const uint li = (y * k) * p.stride + x * k;
+    const uint mid = li + (k / 2u) * p.stride + k / 2u;
+#if defined(IMAGE) || defined(DEPTH_IMAGE)
+    const ivec2 at = ivec2(x * k, (y + p.row0) * k);
+#endif
+    const bool z24 = Format() == PSMCT24 || Format() == PSMZ24;
+    if (direction == 1u) {
+#ifdef IMAGE
+        uint v = LoadPixel(at + ivec2(k / 2u));
+#elif defined(DEPTH_IMAGE)
+        uint v = floatBitsToUint(texelFetch(depth_image, at + ivec2(k / 2u), 0).r);
+#else
+        uint v = lin[mid];
+#endif
+        if (depth == 1u) v = ZOfDepth(uintBitsToFloat(v));
+        if (Is16()) {
+            if(paired) {
+#ifdef IMAGE
+                uint other=LoadPixel(at+ivec2(8u*k+k/2u,k/2u));
+#elif defined(DEPTH_IMAGE)
+                uint other=floatBitsToUint(texelFetch(depth_image,at+ivec2(8u*k+k/2u,k/2u),0).r);
+#else
+                uint other=lin[mid+8u*k];
+#endif
+                if(depth==1u) other=ZOfDepth(uintBitsToFloat(other));
+                const uint low=depth==1u?(v&0xFFFFu):To16(v);
+                const uint high=depth==1u?(other&0xFFFFu):To16(other);
+                mem[word]=low|(high<<16);
+                return;
+            }
+            const uint shift = (a & 2u) * 8u;
+            const uint h = depth == 1u ? (v & 0xFFFFu) : To16(v);
+            // Two pixels share the word: each changes only its own half.
+            atomicAnd(mem[word], ~(0xFFFFu << shift));
+            atomicOr(mem[word], h << shift);
+        } else if (z24) {
+            mem[word] = (mem[word] & 0xFF000000u) | (v & 0xFFFFFFu);    // the top byte is not the pixel's
+        } else {
+            mem[word] = v;
+        }
+    } else {
+        const uint w = mem[word];
+        uint v;
+        if (Is16()) {
+            const uint h = (w >> ((a & 2u) * 8u)) & 0xFFFFu;
+            v = depth == 1u ? h : From16(h);
+        } else {
+            v = z24 ? (w & 0xFFFFFFu) : w;
+        }
+        const uint value = depth == 1u ? floatBitsToUint(DepthOfZ(v)) : v;
+#ifdef IMAGE
+        // Memory differing from the square's middle (what went to memory) in
+        // alpha alone: each pixel keeps its colour, takes memory's alpha.
+        const bool keep = p.keep_colour == 1u && k > 1u && !Is16() && !z24 &&
+                          ((LoadPixel(at + ivec2(k / 2u)) ^ value) & 0xFFFFFFu) == 0u;
+        for (uint dy = 0u; dy < k; ++dy)
+            for (uint dx = 0u; dx < k; ++dx) {
+                const ivec2 xy = at + ivec2(dx, dy);
+                vec4 c = unpackUnorm4x8(value);
+                if (keep) c = vec4(unpackUnorm4x8(LoadPixel(xy)).rgb, c.a);
+                StorePixel(xy, c);
+            }
+#else
+        for (uint dy = 0u; dy < k; ++dy)
+            for (uint dx = 0u; dx < k; ++dx) lin[li + dy * p.stride + dx] = value;
+#endif
+    }
+}

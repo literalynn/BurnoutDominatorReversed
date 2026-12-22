@@ -14,6 +14,7 @@
 #include "runtime/gs/ps2_gs_psmt8.h"
 #include "Stubs/Helpers/Support.h"
 #include "Stubs/GS.h"
+#include "ps2x/state_archive.h"
 
 #include <atomic>
 #include <chrono>
@@ -1684,181 +1685,224 @@ void register_ps2_gs_tests()
             std::printf("[replay] %llu records, %u presentations\n", static_cast<unsigned long long>(records), presents);
         });
 
-        tc.Run("paraLLEl-GS draws a PACKED A+D sprite into VRAM", [](TestCase &t)
+        // The engines that draw on the GPU: the same tests for each. No engine on a machine without Vulkan.
+        using CreateBackend = std::unique_ptr<GSRasterBackend> (*)(GSRegisters &);
+        static constexpr std::pair<const char *, CreateBackend> kGpuBackends[] = {
+            {"paraLLEl-GS", CreateParallelGSBackend}, {"hardware renderer", CreateHardwareGSBackend}};
+        static constexpr auto orNoGpu = [](CreateBackend create, GSRegisters &regs) -> std::unique_ptr<GSRasterBackend>
         {
-            GSRegisters regs{};
-            std::unique_ptr<GSRasterBackend> backend;
             try
             {
-                backend = CreateParallelGSBackend(regs);
+                return create(regs);
             }
             catch (const std::exception &)
             {
-                return; // No Vulkan device on this machine.
+                return nullptr;
             }
-            std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
-            backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
-
-            const std::pair<uint8_t, uint64_t> writes[] = {
-                {GS_REG_FRAME_1, (0ull << 0) | (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24)},
-                {GS_REG_ZBUF_1, (100ull << 0) | (1ull << 32)},
-                {GS_REG_SCISSOR_1, (63ull << 16) | (63ull << 48)},
-                {GS_REG_XYOFFSET_1, 0ull},
-                {GS_REG_TEST_1, 0x30000ull},
-                {GS_REG_PRIM, static_cast<uint64_t>(GS_PRIM_SPRITE)},
-                {GS_REG_RGBAQ, 0x800000FFull},
-                {GS_REG_XYZ2, 0ull},
-                {GS_REG_XYZ2, (16ull * 16ull) | ((16ull * 16ull) << 16)},
-            };
-            std::vector<uint64_t> packet;
-            const uint64_t count = sizeof(writes) / sizeof(writes[0]);
-            packet.push_back(count | (1ull << 15) | (1ull << 60)); // NLOOP, EOP, PACKED, NREG = 1
-            packet.push_back(0xEull);                              // A+D
-            for (const auto &write : writes)
-            {
-                packet.push_back(write.second);
-                packet.push_back(write.first);
-            }
-            backend->ProcessGIF(3, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
-            backend->Flush();
-            t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 5, 5) & 0x00FFFFFFu, 0x0000FFu, "sprite pixel is red");
-            t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 20, 20), 0u, "pixel outside the sprite is untouched");
-
-            // Scan the buffer out as PAL 640x512 (CRTC values of Burnout Dominator).
-            regs.smode1 = (32ull << 3) | (3ull << 13);
-            GSPresentationRequest request{};
-            request.pmode = 0x8001ull; // EN1, ALP = 0x80
-            request.smode2 = 1ull;
-            request.dispfb1 = (1ull << 9);
-            request.display1 = 0x290ull | (0x48ull << 12) | (3ull << 23) | (0x9FFull << 32) | (0x1FFull << 44);
-            const PresentationFrame frame = backend->Present(request);
-            // The frame refers to the readback buffer (PresentationFrame::view).
-            t.IsTrue(frame.width != 0u && frame.height != 0u && frame.view, "scanout produces pixels");
-            if (!frame.view)
-                return;
-            const uint8_t *pixels = frame.view.get();
-            uint32_t red = 0, lit = 0;
-            for (size_t i = 0; i + 3 < size_t(frame.width) * frame.height * 4u; i += 4)
-            {
-                // PMODE ALP = 0x80 blends circuit 1 at half intensity over the black background.
-                red += pixels[i] >= 0x70 && pixels[i + 1] < 0x10 && pixels[i + 2] < 0x10 ? 1u : 0u;
-                lit += (pixels[i] | pixels[i + 1] | pixels[i + 2]) != 0 ? 1u : 0u;
-            }
-            if (red == 0u)
-                std::printf("[pgs-test] scanout %ux%u lit=%u first=%02x%02x%02x\n", frame.width, frame.height, lit,
-                            pixels[0], pixels[1], pixels[2]);
-            t.IsTrue(red > 0u, "the red sprite appears in the scanout");
-
-            // A host-to-local IMAGE transfer on PATH2 (how VIF1 DIRECT uploads video frames).
-            std::vector<uint64_t> upload = {
-                4ull | (1ull << 60), 0xEull, // A+D x4, no EOP
-                (0ull << 32) | (1ull << 48) | (static_cast<uint64_t>(GS_PSM_CT32) << 56), GS_REG_BITBLTBUF,
-                (32ull << 32) | (32ull << 48), GS_REG_TRXPOS,
-                16ull | (16ull << 32), GS_REG_TRXREG,
-                0ull, GS_REG_TRXDIR,
-                64ull | (1ull << 15) | (2ull << 58), 0ull, // IMAGE, 64 qwords
-            };
-            for (uint32_t i = 0; i < 16u * 16u / 2u; ++i)
-                upload.push_back(0x8000FF008000FF00ull);
-            backend->ProcessGIF(2, reinterpret_cast<const uint8_t *>(upload.data()), static_cast<uint32_t>(upload.size() * 8u));
-            t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 40, 40) & 0x00FFFFFFu, 0x00FF00u, "uploaded pixel is green");
-            const PresentationFrame frame2 = backend->Present(request);
-            uint32_t green = 0;
-            for (size_t i = 0; frame2.view && i + 3 < size_t(frame2.width) * frame2.height * 4u; i += 4)
-                green += frame2.view.get()[i + 1] >= 0x70 && frame2.view.get()[i] < 0x10 ? 1u : 0u;
-            t.IsTrue(green > 0u, "the uploaded square appears in the scanout");
-        });
-
-        tc.Run("paraLLEl-GS halves a corner of the frame onto itself, each step from the one before", [](TestCase &t)
+        };
+        for (const auto &[name, create] : kGpuBackends)
         {
-            GSRegisters regs{};
-            std::unique_ptr<GSRasterBackend> backend;
-            try
+            tc.Run(std::string(name) + " draws a PACKED A+D sprite into VRAM", [create = create](TestCase &t)
             {
-                backend = CreateParallelGSBackend(regs);
-            }
-            catch (const std::exception &)
-            {
-                return; // No Vulkan device on this machine.
-            }
-            // Burnout Dominator's test of the sun's visibility: 16x16 pixels of the 640 pixel wide frame
-            // drawn as 8x8 in its corner, then that as 4x4 and as 2x2. Here the top left quarter is black.
-            std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
-            for (uint32_t y = 0; y < 16; ++y)
-                for (uint32_t x = 0; x < 16; ++x)
-                    GSMem::WriteCT32(vram.data(), 0, 10, 400 + x, 64 + y, x < 8 && y < 8 ? 0u : 0x80808080u);
-            backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                GSRegisters regs{};
+                const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                if (!backend)
+                    return;
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+                backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
 
-            std::vector<std::pair<uint8_t, uint64_t>> writes = {
-                {GS_REG_FRAME_1, (10ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24)},
-                {GS_REG_ZBUF_1, (100ull << 0) | (1ull << 32)},
-                {GS_REG_SCISSOR_1, (639ull << 16) | (447ull << 48)},
-                {GS_REG_XYOFFSET_1, 0ull},
-                {GS_REG_TEST_1, 0x30000ull},
-                {GS_REG_CLAMP_1, 5ull},
-                {GS_REG_TEX0_1, (10ull << 14) | (10ull << 26) | (9ull << 30) | (1ull << 34) | (1ull << 35)},
-                {GS_REG_TEX1_1, 1ull | (1ull << 5) | (1ull << 6)}, // linear
-                {GS_REG_PRMODECONT, 1ull},
-                {GS_REG_PRIM, static_cast<uint64_t>(GS_PRIM_SPRITE) | (1ull << 4) | (1ull << 8)},
-                {GS_REG_RGBAQ, 0x80808080ull},
-            };
-            const auto halve = [&](uint64_t u, uint64_t v, uint64_t size)
-            {
-                writes.push_back({GS_REG_TEXFLUSH, 0ull});
-                writes.push_back({GS_REG_UV, (u * 16u) | ((v * 16u) << 16)});
-                writes.push_back({GS_REG_XYZ2, 0ull});
-                writes.push_back({GS_REG_UV, ((u + size) * 16u) | (((v + size) * 16u) << 16)});
-                writes.push_back({GS_REG_XYZ2, (size * 8u) | ((size * 8u) << 16)});
-            };
-            halve(400, 64, 16);
-            halve(1, 1, 8);
-            halve(1, 1, 4);
-            std::vector<uint64_t> packet = {writes.size() | (1ull << 15) | (1ull << 60), 0xEull}; // PACKED A+D
-            for (const auto &write : writes)
-            {
-                packet.push_back(write.second);
-                packet.push_back(write.first);
-            }
-            backend->ProcessGIF(2, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
-            backend->Flush();
-            // Pixel (1, 1) is texels 2 and 3 each way: lit in the 4x4 picture, still black in the 8x8 one.
-            const uint32_t black = backend->ReadVram(GS_PSM_CT32, 0, 10, 0, 0) & 0xFFu;
-            const uint32_t lit = backend->ReadVram(GS_PSM_CT32, 0, 10, 1, 1) & 0xFFu;
-            t.Equals(black, 0u, "the black quarter stays black");
-            t.IsTrue(lit >= 0x60u && lit <= 0x80u, "the last step reads what the second drew: " + std::to_string(lit));
-        });
+                const std::pair<uint8_t, uint64_t> writes[] = {
+                    {GS_REG_FRAME_1, (0ull << 0) | (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24)},
+                    {GS_REG_ZBUF_1, (100ull << 0) | (1ull << 32)},
+                    {GS_REG_SCISSOR_1, (63ull << 16) | (63ull << 48)},
+                    {GS_REG_XYOFFSET_1, 0ull},
+                    {GS_REG_TEST_1, 0x30000ull},
+                    {GS_REG_PRIM, static_cast<uint64_t>(GS_PRIM_SPRITE)},
+                    {GS_REG_RGBAQ, 0x800000FFull},
+                    {GS_REG_XYZ2, 0ull},
+                    {GS_REG_XYZ2, (16ull * 16ull) | ((16ull * 16ull) << 16)},
+                };
+                std::vector<uint64_t> packet;
+                const uint64_t count = sizeof(writes) / sizeof(writes[0]);
+                packet.push_back(count | (1ull << 15) | (1ull << 60)); // NLOOP, EOP, PACKED, NREG = 1
+                packet.push_back(0xEull);                              // A+D
+                for (const auto &write : writes)
+                {
+                    packet.push_back(write.second);
+                    packet.push_back(write.first);
+                }
+                backend->ProcessGIF(3, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                backend->Flush();
+                t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 5, 5) & 0x00FFFFFFu, 0x0000FFu, "sprite pixel is red");
+                t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 20, 20), 0u, "pixel outside the sprite is untouched");
 
-        tc.Run("paraLLEl-GS follows a transfer set up behind PACKED and REGLIST data", [](TestCase &t)
+                // Scan the buffer out as PAL 640x512 (CRTC values of Burnout Dominator).
+                regs.smode1 = (32ull << 3) | (3ull << 13);
+                GSPresentationRequest request{};
+                request.pmode = 0x8001ull; // EN1, ALP = 0x80
+                request.smode2 = 1ull;
+                request.dispfb1 = (1ull << 9);
+                request.display1 = 0x290ull | (0x48ull << 12) | (3ull << 23) | (0x9FFull << 32) | (0x1FFull << 44);
+                const PresentationFrame frame = backend->Present(request);
+                // The frame refers to the readback buffer (PresentationFrame::view) or holds the pixels.
+                const auto pixelsOf = [](const PresentationFrame &shown)
+                { return shown.view ? shown.view.get() : shown.pixels.empty() ? nullptr : shown.pixels.data(); };
+                const uint8_t *pixels = pixelsOf(frame);
+                t.IsTrue(frame.width != 0u && frame.height != 0u && pixels, "scanout produces pixels");
+                if (!pixels)
+                    return;
+                uint32_t red = 0, lit = 0;
+                for (size_t i = 0; i + 3 < size_t(frame.width) * frame.height * 4u; i += 4)
+                {
+                    // PMODE ALP = 0x80 blends circuit 1 at half intensity over the black background.
+                    red += pixels[i] >= 0x70 && pixels[i + 1] < 0x10 && pixels[i + 2] < 0x10 ? 1u : 0u;
+                    lit += (pixels[i] | pixels[i + 1] | pixels[i + 2]) != 0 ? 1u : 0u;
+                }
+                if (red == 0u)
+                    std::printf("[pgs-test] scanout %ux%u lit=%u first=%02x%02x%02x\n", frame.width, frame.height, lit,
+                                pixels[0], pixels[1], pixels[2]);
+                t.IsTrue(red > 0u, "the red sprite appears in the scanout");
+
+                // A host-to-local IMAGE transfer on PATH2 (how VIF1 DIRECT uploads video frames).
+                std::vector<uint64_t> upload = {
+                    4ull | (1ull << 60), 0xEull, // A+D x4, no EOP
+                    (0ull << 32) | (1ull << 48) | (static_cast<uint64_t>(GS_PSM_CT32) << 56), GS_REG_BITBLTBUF,
+                    (32ull << 32) | (32ull << 48), GS_REG_TRXPOS,
+                    16ull | (16ull << 32), GS_REG_TRXREG,
+                    0ull, GS_REG_TRXDIR,
+                    64ull | (1ull << 15) | (2ull << 58), 0ull, // IMAGE, 64 qwords
+                };
+                for (uint32_t i = 0; i < 16u * 16u / 2u; ++i)
+                    upload.push_back(0x8000FF008000FF00ull);
+                backend->ProcessGIF(2, reinterpret_cast<const uint8_t *>(upload.data()), static_cast<uint32_t>(upload.size() * 8u));
+                t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 40, 40) & 0x00FFFFFFu, 0x00FF00u, "uploaded pixel is green");
+                const PresentationFrame frame2 = backend->Present(request);
+                uint32_t green = 0;
+                pixels = pixelsOf(frame2);
+                for (size_t i = 0; pixels && i + 3 < size_t(frame2.width) * frame2.height * 4u; i += 4)
+                    green += pixels[i + 1] >= 0x70 && pixels[i] < 0x10 ? 1u : 0u;
+                t.IsTrue(green > 0u, "the uploaded square appears in the scanout");
+            });
+
+            tc.Run(std::string(name) + " halves a corner of the frame onto itself, each step from the one before", [create = create](TestCase &t)
+            {
+                GSRegisters regs{};
+                const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                if (!backend)
+                    return;
+                backend->Present({}); // the player's resolution (2x) from here on
+                // Burnout Dominator's test of the sun's visibility: 16x16 pixels of the 640 pixel wide frame
+                // drawn as 8x8 in its corner, then that as 4x4 and as 2x2. Here the top left quarter is black.
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+                for (uint32_t y = 0; y < 16; ++y)
+                    for (uint32_t x = 0; x < 16; ++x)
+                        GSMem::WriteCT32(vram.data(), 0, 10, 400 + x, 64 + y, x < 8 && y < 8 ? 0u : 0x80808080u);
+                backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+
+                std::vector<std::pair<uint8_t, uint64_t>> writes = {
+                    {GS_REG_FRAME_1, (10ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24)},
+                    {GS_REG_ZBUF_1, (100ull << 0) | (1ull << 32)},
+                    {GS_REG_SCISSOR_1, (639ull << 16) | (447ull << 48)},
+                    {GS_REG_XYOFFSET_1, 0ull},
+                    {GS_REG_TEST_1, 0x30000ull},
+                    {GS_REG_CLAMP_1, 5ull},
+                    {GS_REG_TEX0_1, (10ull << 14) | (10ull << 26) | (9ull << 30) | (1ull << 34) | (1ull << 35)},
+                    {GS_REG_TEX1_1, 1ull | (1ull << 5) | (1ull << 6)}, // linear
+                    {GS_REG_PRMODECONT, 1ull},
+                    {GS_REG_PRIM, static_cast<uint64_t>(GS_PRIM_SPRITE) | (1ull << 4) | (1ull << 8)},
+                    {GS_REG_RGBAQ, 0x80808080ull},
+                };
+                const auto halve = [&](uint64_t u, uint64_t v, uint64_t size)
+                {
+                    writes.push_back({GS_REG_TEXFLUSH, 0ull});
+                    writes.push_back({GS_REG_UV, (u * 16u) | ((v * 16u) << 16)});
+                    writes.push_back({GS_REG_XYZ2, 0ull});
+                    writes.push_back({GS_REG_UV, ((u + size) * 16u) | (((v + size) * 16u) << 16)});
+                    writes.push_back({GS_REG_XYZ2, (size * 8u) | ((size * 8u) << 16)});
+                };
+                halve(400, 64, 16);
+                halve(1, 1, 8);
+                halve(1, 1, 4);
+                std::vector<uint64_t> packet = {writes.size() | (1ull << 15) | (1ull << 60), 0xEull}; // PACKED A+D
+                for (const auto &write : writes)
+                {
+                    packet.push_back(write.second);
+                    packet.push_back(write.first);
+                }
+                backend->ProcessGIF(2, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                backend->Flush();
+                // Pixel (1, 1) is texels 2 and 3 each way: lit in the 4x4 picture, still black in the 8x8 one.
+                const uint32_t black = backend->ReadVram(GS_PSM_CT32, 0, 10, 0, 0) & 0xFFu;
+                const uint32_t lit = backend->ReadVram(GS_PSM_CT32, 0, 10, 1, 1) & 0xFFu;
+                t.Equals(black, 0u, "the black quarter stays black");
+                t.IsTrue(lit >= 0x60u && lit <= 0x80u, "the last step reads what the second drew: " + std::to_string(lit));
+            });
+
+            tc.Run(std::string(name) + " follows a transfer set up behind PACKED and REGLIST data", [create = create](TestCase &t)
+            {
+                GSRegisters regs{};
+                const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                if (!backend)
+                    return;
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+                backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                // The backend skips data without A+D whole: the transfer registers after it must
+                // still be found, also behind a REGLIST of odd length (half its last quadword unused).
+                const std::vector<uint64_t> packet = {
+                    3ull | (2ull << 60), 0x51ull, // PACKED RGBAQ, XYZ2 (ADC: no drawing) x3
+                    0x80ull, 0ull, 0ull, 1ull << 47, 0x80ull, 0ull, 0ull, 1ull << 47, 0x80ull, 0ull, 0ull, 1ull << 47,
+                    3ull | (1ull << 58) | (1ull << 60), 0x1ull, // REGLIST RGBAQ x3
+                    0x80ull, 0x80ull, 0x80ull, 0ull,
+                    3ull | (1ull << 15) | (1ull << 60), 0xEull, // A+D x3, EOP
+                    (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_BITBLTBUF,
+                    8ull | (4ull << 32), GS_REG_TRXREG,
+                    1ull, GS_REG_TRXDIR, // local to host
+                };
+                backend->ProcessGIF(2, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                const GSTransferSnapshot transfer = backend->GetTransferSnapshot();
+                t.Equals(transfer.direction, 1u, "TRXDIR found behind the data");
+                t.Equals(transfer.totalPixels, 32u, "TRXREG found: 8 x 4 pixels");
+                t.Equals(transfer.localToHostPendingBytes, size_t(128), "32 CT32 pixels to read back");
+            });
+        }
+
+        tc.Run("each GPU engine goes on from a save state of the other", [](TestCase &t)
         {
-            GSRegisters regs{};
-            std::unique_ptr<GSRasterBackend> backend;
-            try
+            for (int from = 0; from < 2; ++from)
             {
-                backend = CreateParallelGSBackend(regs);
+                GSRegisters regs{};
+                const std::unique_ptr<GSRasterBackend> first = orNoGpu(kGpuBackends[from].second, regs);
+                const std::unique_ptr<GSRasterBackend> second = orNoGpu(kGpuBackends[from ^ 1].second, regs);
+                if (!first || !second)
+                    return;
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0x11u);
+                first->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                const std::vector<uint64_t> packet = {
+                    9ull | (1ull << 15) | (1ull << 60), 0xEull, // A+D x9, EOP: the first corner comes twice
+                    (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_FRAME_1,
+                    100ull | (1ull << 32), GS_REG_ZBUF_1,
+                    (63ull << 16) | (63ull << 48), GS_REG_SCISSOR_1,
+                    0x30000ull, GS_REG_TEST_1,
+                    static_cast<uint64_t>(GS_PRIM_SPRITE), GS_REG_PRIM,
+                    0x80563412ull, GS_REG_RGBAQ,
+                    0ull, GS_REG_XYZ2,
+                    (16ull * 16ull) | ((16ull * 16ull) << 16), GS_REG_XYZ2,
+                };
+                // The state is saved in the middle of the packet, after the sprite's first corner.
+                constexpr size_t kBefore = 16u;
+                first->ProcessGIF(3, reinterpret_cast<const uint8_t *>(packet.data()), kBefore * 8u);
+                ps2x::StateArchive out = ps2x::StateArchive::writer();
+                first->SerializeState(out);
+                ps2x::StateArchive in = ps2x::StateArchive::reader(out.data());
+                second->SerializeState(in);
+                // (A corner is not part of a state: again, and the other.)
+                const std::vector<uint64_t> corners = {packet.end() - 4, packet.end()};
+                second->ProcessGIF(3, reinterpret_cast<const uint8_t *>(corners.data()), static_cast<uint32_t>(corners.size() * 8u));
+                t.IsTrue(in.atEnd(), "the state is read whole");
+                t.Equals(second->ReadVram(GS_PSM_CT32, 0, 1, 5, 5), 0x80563412u,
+                         std::string("the packet and its registers go on, from ") + kGpuBackends[from].first);
+                t.Equals(second->ReadVram(GS_PSM_CT32, 0, 1, 20, 20), 0x11111111u, "the memory came along");
             }
-            catch (const std::exception &)
-            {
-                return; // No Vulkan device on this machine.
-            }
-            std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
-            backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
-            // The backend skips data without A+D whole: the transfer registers after it must
-            // still be found, also behind a REGLIST of odd length (half its last quadword unused).
-            const std::vector<uint64_t> packet = {
-                3ull | (2ull << 60), 0x51ull, // PACKED RGBAQ, XYZ2 (ADC: no drawing) x3
-                0x80ull, 0ull, 0ull, 1ull << 47, 0x80ull, 0ull, 0ull, 1ull << 47, 0x80ull, 0ull, 0ull, 1ull << 47,
-                3ull | (1ull << 58) | (1ull << 60), 0x1ull, // REGLIST RGBAQ x3
-                0x80ull, 0x80ull, 0x80ull, 0ull,
-                3ull | (1ull << 15) | (1ull << 60), 0xEull, // A+D x3, EOP
-                (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_BITBLTBUF,
-                8ull | (4ull << 32), GS_REG_TRXREG,
-                1ull, GS_REG_TRXDIR, // local to host
-            };
-            backend->ProcessGIF(2, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
-            const GSTransferSnapshot transfer = backend->GetTransferSnapshot();
-            t.Equals(transfer.direction, 1u, "TRXDIR found behind the data");
-            t.Equals(transfer.totalPixels, 32u, "TRXREG found: 8 x 4 pixels");
-            t.Equals(transfer.localToHostPendingBytes, size_t(128), "32 CT32 pixels to read back");
         });
 #endif
 

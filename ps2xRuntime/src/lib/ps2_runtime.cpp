@@ -730,25 +730,35 @@ bool PS2Runtime::syncCoreSubsystems()
 
     m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
 #ifdef PS2X_GS_PARALLEL
-    // PS2X_GS_BACKEND=cpu keeps the CPU rasterizer; without a usable Vulkan
-    // device the CPU rasterizer stays in place too.
-    if (const char *requested = std::getenv("PS2X_GS_BACKEND"); !requested || std::string(requested) != "cpu")
+    // PS2X_GS_BACKEND=parallel, hardware or cpu goes before the player's renderer setting. An engine
+    // the GPU cannot run hands over to the next; the CPU rasterizer is the last.
+    const char *requested = std::getenv("PS2X_GS_BACKEND");
+    const std::string engine = requested ? requested : ps2x::hostSettings().renderer == "fast" ? "hardware" : "parallel";
+    std::vector<std::pair<const char *, std::unique_ptr<GSRasterBackend> (*)(GSRegisters &)>> engines;
+    if (engine != "cpu")
+    {
+        engines = {{"paraLLEl-GS", CreateParallelGSBackend}, {"hardware renderer", CreateHardwareGSBackend}};
+        if (engine == "hardware")
+            std::swap(engines[0], engines[1]);
+    }
+    for (const auto &[name, create] : engines)
     {
         try
         {
-            // With the GS worker, paraLLEl-GS decodes GIF packets and presents on a third
+            // With the GS worker, the backend decodes GIF packets and presents on a third
             // thread (BDR_GS_ASYNC=0 keeps it on the worker).
             const char *asyncSetting = std::getenv("BDR_GS_ASYNC");
             const bool async = m_gsThreadEnabled && !(asyncSetting && *asyncSetting == '0');
-            std::unique_ptr<GSRasterBackend> backend = CreateParallelGSBackend(m_memory.gs());
+            std::unique_ptr<GSRasterBackend> backend = create(m_memory.gs());
             if (async)
                 backend = CreateAsyncGSBackend(std::move(backend));
             m_gs.setRasterBackend(std::move(backend));
-            std::cout << "[gs] paraLLEl-GS backend (Vulkan)" << std::endl;
+            std::cout << "[gs] " << name << " backend (Vulkan)" << std::endl;
+            break;
         }
         catch (const std::exception &error)
         {
-            std::cerr << "[gs] paraLLEl-GS unavailable, using the CPU rasterizer: " << error.what() << std::endl;
+            std::cerr << "[gs] " << name << " unavailable: " << error.what() << std::endl;
         }
     }
 #endif

@@ -23,6 +23,7 @@
     ],
     [
       {"title": "Picture quality", "rows": [
+        {"key": "renderer", "label": "Graphics engine", "help": "Fast asks much less of the graphics card, for a picture very close to the PS2's. A change applies from the game's next start.", "choice": ["accurate", "fast"], "default": "accurate"},
         {"key": "high_resolution", "label": "High resolution", "help": "Twice the PS2's resolution with 4 or 8 samples, four times with 16."},
         {"key": "super_sampling", "label": "Samples per pixel", "help": "More samples: smoother edges, more work for the graphics card.", "choice": ["1", "2", "4", "8", "16"]},
         {"key": "adaptive_resolution", "label": "Adaptive resolution", "help": "Lowers the resolution while the graphics card cannot keep up, and raises it again once it can."},

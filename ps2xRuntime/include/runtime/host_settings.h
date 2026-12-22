@@ -17,6 +17,9 @@ namespace ps2x
         int fpsLimit = 0;          // presentation loop limit, 0 = none (monitor refresh with vsync)
         std::string aspect = "16:9"; // 16:9 (in-game widescreen), 4:3 or stretch
         bool smoothScaling = true; // bilinear filtering when the image is enlarged
+        // accurate (paraLLEl-GS, the picture of the console) or fast (the hardware renderer, much less work for
+        // the GPU, a picture that is close to it). Read when the game starts.
+        std::string renderer = "accurate";
         int superSampling = 4;     // paraLLEl-GS SSAA: 1, 2, 4, 8 or 16
         bool progressiveScan = true; // whole frames instead of interlaced fields (no line combing)
         bool highResolution = true;  // 2x the PS2 resolution from 4 or 8 samples a pixel, 4x from 16

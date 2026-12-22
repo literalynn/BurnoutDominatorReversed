@@ -11,6 +11,12 @@ struct GSRegisters;
 // previous frame's (runtime/vblank_rate.h). The backend implements GSDeferredReadback.
 std::unique_ptr<GSRasterBackend> CreateParallelGSBackend(GSRegisters &registers);
 
+// GS backend on the hardware renderer of src/lib/gs/hardware: the GPU's own rasterizer draws the
+// primitives. Far less work for the GPU than paraLLEl-GS and Vulkan 1.1 is enough, for a picture
+// that is close to the console's instead of exact. Throws if no usable Vulkan device is found.
+// Save states made with either backend load in the other. One Vulkan backend at a time.
+std::unique_ptr<GSRasterBackend> CreateHardwareGSBackend(GSRegisters &registers);
+
 // A backend whose Present can leave the wait for the frame's readback, and the copy of its
 // pixels, to the thread that takes the frame: the thread that presents then records the next
 // frame while the GPU draws this one.

@@ -163,7 +163,8 @@ The launcher's Settings tab, the game's **F1** menu and `settings.ini` (in the i
 | `vsync`, `fps_limit` | true, 0 | display sync and cap |
 | `aspect` | 16:9 | `16:9`, `4:3` or `stretch`. With `16:9` the game draws a wider view. A change applies from the game's next start (a save state keeps the view it was saved with); until then the window keeps the shape the game draws. `stretch` fills the window with the picture |
 | `smooth_scaling` | true | bilinear enlargement |
-| `super_sampling` | 4 | samples per pixel: 1, 2, 4, 8 or 16 |
+| `renderer` | accurate | `accurate` draws the console's picture; `fast` asks much less of the graphics card, for a picture very close to it. A change applies from the game's next start |
+| `super_sampling` | 4 | samples per pixel: 1, 2, 4, 8 or 16 (the `fast` renderer takes only the resolution from it) |
 | `high_resolution` | true | a higher resolution built from the samples: 2x (1280 pixels wide) with 4 or 8 samples, 4x (2560) with 16 |
 | `adaptive_resolution` | true (new installations) | lowers the resolution, down to the PS2's, while the graphics card cannot keep up, and raises it again once it can |
 | `fxaa` | false | FXAA on the finished picture |
@@ -211,7 +212,7 @@ Not yet. The game's own debug "Unlock All" is empty in the released game; progre
 |---|---|
 | **EE**, the main MIPS R5900 processor that runs the game's code | translated ahead of time into C++ by [PS2Recomp](https://github.com/ran-j/PS2Recomp) (about 13,500 functions), then compiled |
 | **VU0** and **VU1**, the vector units that transform and light every vertex | their microprograms are translated to C++ as well, with an interpreter for the rest |
-| **GS**, the graphics chip | [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs), on the GPU through Vulkan |
+| **GS**, the graphics chip | [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs), on the GPU through Vulkan; or, for weak graphics cards, the hardware renderer of [ps2-port-engine](https://github.com/danielgomesvieira2000/ps2-port-engine) (`renderer = fast`) |
 | **IOP**, the I/O processor with its sound, disc and pad modules | emulated, running the game's own modules |
 | **SPU2**, **IPU**, DMA, timers | emulated: sound voices, reverb and mixing; the videos' MPEG decoding goes through FFmpeg |
 
@@ -242,6 +243,7 @@ Bug reports and pull requests are welcome; read [CONTRIBUTING.md](CONTRIBUTING.m
 
 - [PS2Recomp](https://github.com/ran-j/PS2Recomp) by ran-j and contributors: the recompiler and the runtime this project builds on (GPLv3).
 - [paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) by Arntzen Software: the GS renderer (LGPLv3).
+- [ps2-port-engine](https://github.com/danielgomesvieira2000/ps2-port-engine) by Daniel Gomes Vieira: the fast GS renderer (MIT).
 - [raylib](https://github.com/raysan5/raylib) (zlib): the game's and the launcher's window, keyboard, mouse and sound output.
 - [SDL2](https://www.libsdl.org/) (zlib): gamepads and vibration.
 - [FFmpeg](https://ffmpeg.org/) (LGPL): the videos' MPEG decoding.
