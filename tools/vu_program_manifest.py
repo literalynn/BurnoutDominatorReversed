@@ -162,14 +162,21 @@ def native_ranges(path):
     return {("vu0" if fields[5:] else "vu1", int(fields[2], 16), int(fields[3], 16), int(fields[4], 16)) for fields in lines}
 
 
-def place(image, entries, files, native=()):
-    """The image's footprint runs as they sit in the files, or None if some pair is not there."""
+def held_programs(image, native):
+    """The programs of native_ranges the image holds."""
+    raw, image_unit = raw_code(image), "vu0" if image[0].vu0 else "vu1"
+    return {(unit, begin, end, checksum) for unit, begin, end, checksum in native
+            if unit == image_unit and fnv(raw[begin:end]) == checksum}
+
+
+def place(image, entries, files, held=()):
+    """The image's footprint runs, and the native programs it holds, as they sit in the files, or
+    None if some pair is not there."""
     raw = raw_code(image)
     placed = []
     pairs = set(footprint_union(image, sorted(entries)))
-    for unit, begin, end, checksum in native:
-        if unit == ("vu0" if image[0].vu0 else "vu1") and fnv(raw[begin:end]) == checksum:
-            pairs.update(range(begin // 8, end // 8))
+    for _, begin, end, _ in held:
+        pairs.update(range(begin // 8, end // 8))
     for first, count in runs_of(sorted(pairs)):
         # A run the files do not hold whole may still be there in pieces.
         pending = [(first, count)]
@@ -223,13 +230,20 @@ def make(args, parser):
     extra = list(unrecorded_uploads(images, by_image, files)) if args.uploads else []
     lines = ["# VU microcode compiled into the runtime, located in the game's files.",
              "# image <entries> <fnv64 of its runs> <vu0|vu1>; run <first pair> <pairs> <file> <offset>"]
-    native = native_ranges(args.native_programs) if args.native_programs else ()
+    native = native_ranges(args.native_programs) if args.native_programs else set()
+    if native:
+        # What the repository's tests can check without the game: an unlisted program is one every
+        # installation would run slower, in silence.
+        lines.append("# native " + " ".join(sorted(f"{checksum:016x}" for _, _, _, checksum in native)))
+    missing = set(native)
     written, unplaced, seen = 0, 0, set()
     for image, image_entries in work + extra:
-        placed = place(image, image_entries, files, native)
+        held = held_programs(image, native)
+        placed = place(image, image_entries, files, held)
         if placed is None:
             unplaced += 1
             continue
+        missing -= held
         placed.sort(key=lambda run: run[0])
         key = (tuple(sorted(image_entries)), tuple(run[:4] for run in placed))
         if key in seen:
@@ -240,6 +254,8 @@ def make(args, parser):
                      + f" {checksum:016x} " + ("vu0" if image[0].vu0 else "vu1"))
         lines += [f"run {start} {length} {file} {offset}" for start, length, file, offset, _ in placed]
         written += 1
+    if missing:
+        parser.error("no image holds the native programs " + ", ".join(f"{program[3]:016x}" for program in sorted(missing)))
     args.output.write_bytes(("\n".join(lines) + "\n").encode())  # LF on every system
     print(f"vu_program_manifest: {written} images from {len(by_image)} recorded"
           + (f" and {len(extra)} unrecorded uploads" if args.uploads else "")

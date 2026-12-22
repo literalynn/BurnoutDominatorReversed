@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 TOOL = Path(__file__).resolve().parents[2] / "tools" / "vu_program_manifest.py"
+DATA = TOOL.parents[1] / "data"
 NOP_LOWER, NOP_UPPER, E_BIT = 0x8000033C, 0x000002FF, 0x40000000
 
 
@@ -55,6 +56,18 @@ class ManifestRoundTrip(unittest.TestCase):
                 subprocess.run([sys.executable, str(TOOL), "make", "--output", str(manifest), "--game",
                                 str(temp / "GAME.BIN"), *map(str, arguments), str(recording)], check=True, capture_output=True)
                 self.assertIn(f"\nrun 0 {pairs} GAME.BIN 0\n", manifest.read_text())
+            native.write_text("program 0000 0000 0020 0123456789abcdef\n")
+            missing = subprocess.run([sys.executable, str(TOOL), "make", "--output", str(manifest), "--game", str(temp / "GAME.BIN"),
+                                      "--native-programs", str(native), str(recording)], capture_output=True, text=True)
+            self.assertIn("no image holds the native programs 0123456789abcdef", missing.stderr)
+
+    def test_the_shipped_manifest_holds_every_native_program(self):
+        # `make` writes the programs it found the code of. One left out would make races slower in every installation.
+        listed = [line.split()[4] for line in (DATA / "vu_native_programs.txt").read_text().splitlines()
+                  if line and line[0] != "#"]
+        held = next(line.split()[2:] for line in (DATA / "vu_programs.manifest").read_text().splitlines()
+                    if line.startswith("# native "))
+        self.assertEqual(sorted(set(listed)), held, "make data/vu_programs.manifest again (data/README.md)")
 
 
 if __name__ == "__main__":

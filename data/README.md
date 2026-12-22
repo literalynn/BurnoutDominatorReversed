@@ -18,7 +18,7 @@ Where the game's VU0 and VU1 microprograms sit in `SLES_546.27`, for `tools/comp
 
 Provenance: 29 code images recorded with `project.py run --vu-capture` in the menus and in races (25 once identical ones are merged), then `python tools/vu_program_manifest.py make --output data/vu_programs.manifest --game-root <work>/local/disc --game <work>/local/disc/SLES_546.27 --native-programs data/vu_native_programs.txt <work>/local/vu-programs`. `--native-programs` adds the code that only a register jump reaches, which the native translations below also need. The C++ compiled from its expansion is byte for byte the C++ compiled from the recordings.
 
-SHA256 (LF line endings, as committed): `c806857400796e168eb98aafa14a9979dd0a3d0e9e37d0a24cea5a0d37fb830f`
+SHA256 (LF line endings, as committed): `d43a7ad17ded366c5b0fa0c7693478d154cf24b47c0c8530c99df72d8d96599e`
 
 ## vu_native_programs.txt
 
