@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The IOP runs from RAM without looking up between instructions (December 26, 2026)
+
+- `ps2xIOP/src/emulator/iop_emulator.cpp`: after each instruction, the IOP looked for an interrupt, a DMA to start or to finish, a callback and a sound sample. `runInRam` finds the first cycle at which one of them is due, then runs up to it the instructions that only touch registers and RAM (`staysInRam`): none of them can change the answer. An access to a device, an import, a system call or COP0 takes the old path.
+- `ps2xIOP/src/emulator/core/iop_memory.{h,cpp}`: writes to RAM are inline, as reads were.
+- `BDR_IOP_PROFILE=1` and `BDR_TRACE_IOPCALLS` look at every instruction and keep the old path. In the same six scenes, that path and the new one give the same EE memory and the same IOP state (RAM, threads, clock and SPU2), byte for byte, but on the results screen, where two runs of the same path already differ by a few bytes.
+- The game thread takes 1% less time (2.92 s against 2.96 s, faster in each of four pairs of runs).
+- `BDR_RDRAM_DUMP` writes the IOP's part of a save state after EE RAM.
+
 ## Guest calls without the dispatcher, and a clock charged in place (December 26, 2026)
 
 The translated code is generated again: every file of it changes.

@@ -106,15 +106,9 @@ namespace ps2x::iop::detail
                (static_cast<uint32_t>(read8(address + 3u)) << 24u);
     }
 
-    void IopMemory::write8(uint32_t address, uint8_t value)
+    void IopMemory::writeSlow8(uint32_t address, uint8_t value)
     {
         const uint32_t phys = physicalAddress(address);
-        if (phys < RamSize)
-        {
-            m_ram[phys] = value;
-            markOwned(phys, sizeof(value));
-            return;
-        }
         if (phys >= ScratchBase && phys < ScratchBase + ScratchSize)
         {
             m_scratch[phys - ScratchBase] = value;
@@ -137,15 +131,9 @@ namespace ps2x::iop::detail
         writeHardware32(aligned, current);
     }
 
-    void IopMemory::write16(uint32_t address, uint16_t value)
+    void IopMemory::writeSlow16(uint32_t address, uint16_t value)
     {
         const uint32_t phys = physicalAddress(address);
-        if (phys + 1u < RamSize)
-        {
-            std::memcpy(m_ram.data() + phys, &value, sizeof(value));
-            markOwned(phys, sizeof(value));
-            return;
-        }
         if (Spu2::owns(phys) && (phys & 1u) == 0u)
         {
             // SPU2 registers are 16-bit and many have side effects: one access, one event.
@@ -158,15 +146,9 @@ namespace ps2x::iop::detail
         write8(address + 1u, static_cast<uint8_t>(value >> 8u));
     }
 
-    void IopMemory::write32(uint32_t address, uint32_t value)
+    void IopMemory::writeSlow32(uint32_t address, uint32_t value)
     {
         const uint32_t phys = physicalAddress(address);
-        if ((phys & 3u) == 0u && phys + 3u < RamSize)
-        {
-            std::memcpy(m_ram.data() + phys, &value, sizeof(value));
-            markOwned(phys, sizeof(value));
-            return;
-        }
         if ((phys & 3u) == 0u && phys >= ScratchBase && phys + 3u < ScratchBase + ScratchSize)
         {
             std::memcpy(m_scratch.data() + (phys - ScratchBase), &value, sizeof(value));

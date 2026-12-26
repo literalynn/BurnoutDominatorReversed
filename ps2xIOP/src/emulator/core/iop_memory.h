@@ -87,9 +87,30 @@ namespace ps2x::iop::detail
             }
             return readSlow32(address);
         }
-        void write8(uint32_t address, uint8_t value);
-        void write16(uint32_t address, uint16_t value);
-        void write32(uint32_t address, uint32_t value);
+        void write8(uint32_t address, uint8_t value)
+        {
+            const uint32_t phys = physicalAddress(address);
+            if (phys < RamSize)
+                writeRamValue(phys, value);
+            else
+                writeSlow8(address, value);
+        }
+        void write16(uint32_t address, uint16_t value)
+        {
+            const uint32_t phys = physicalAddress(address);
+            if (phys + 1u < RamSize)
+                writeRamValue(phys, value);
+            else
+                writeSlow16(address, value);
+        }
+        void write32(uint32_t address, uint32_t value)
+        {
+            const uint32_t phys = physicalAddress(address);
+            if ((phys & 3u) == 0u && phys + 3u < RamSize)
+                writeRamValue(phys, value);
+            else
+                writeSlow32(address, value);
+        }
 
         [[nodiscard]] bool readRam(uint32_t address, void *destination, size_t size) const;
         [[nodiscard]] bool writeRam(uint32_t address, const void *source, size_t size);
@@ -144,6 +165,16 @@ namespace ps2x::iop::detail
         [[nodiscard]] uint8_t readSlow8(uint32_t address) const;
         [[nodiscard]] uint16_t readSlow16(uint32_t address) const;
         [[nodiscard]] uint32_t readSlow32(uint32_t address) const;
+        void writeSlow8(uint32_t address, uint8_t value);
+        void writeSlow16(uint32_t address, uint16_t value);
+        void writeSlow32(uint32_t address, uint32_t value);
+
+        template <typename T>
+        void writeRamValue(uint32_t phys, T value)
+        {
+            std::memcpy(m_ram.data() + phys, &value, sizeof(value));
+            std::memset(m_owned.data() + phys, 1, sizeof(value));
+        }
 
         std::vector<uint8_t> m_ram;
         std::vector<uint8_t> m_owned;

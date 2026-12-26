@@ -38,6 +38,26 @@ namespace ps2x::iop::detail
         return result > std::numeric_limits<int32_t>::max() || result < std::numeric_limits<int32_t>::min();
     }
 
+    // True for an instruction that only touches the registers and RAM: it cannot reach a device,
+    // an import, or anything else that looks at the clock or changes what is due.
+    PS2X_IOP_FORCEINLINE bool staysInRam(const IopCpuState &cpu, uint32_t instruction)
+    {
+        // One bit per opcode: branches, jumps and arithmetic; then loads and stores.
+        constexpr uint64_t kRegisters = 0xFFFEull;
+        constexpr uint64_t kMemory = (0x7Full << 0x20u) | (0xFull << 0x28u) | (1ull << 0x2Eu);
+        const uint64_t bit = 1ull << (instruction >> 26u);
+        if ((bit & kRegisters) != 0u)
+            return true;
+        if ((bit & kMemory) != 0u)
+        {
+            const uint32_t address = cpu.gpr[(instruction >> 21u) & 31u] + static_cast<uint32_t>(static_cast<int16_t>(instruction));
+            return IopMemory::physicalAddress(address) < IopMemory::RamSize - 3u;
+        }
+        // SPECIAL, but for SYSCALL and BREAK.
+        const uint32_t funct = instruction & 63u;
+        return bit == 1u && funct != 0x0Cu && funct != 0x0Du;
+    }
+
     PS2X_IOP_FORCEINLINE bool IopCpuCore::executeInstruction(IopCpuState &cpu, uint32_t instruction)
     {
         const uint32_t pc = cpu.pc;

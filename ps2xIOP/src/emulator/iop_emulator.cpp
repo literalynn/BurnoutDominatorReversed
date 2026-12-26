@@ -364,15 +364,19 @@ namespace ps2x::iop::detail
             host.log(level, text);
         }
 
-        PS2X_IOP_FORCEINLINE bool checkInterrupt(CpuState &cpu)
+        PS2X_IOP_FORCEINLINE bool interruptDue(const CpuState &cpu) const
         {
             const uint32_t status = cpu.cop0[12];
             if ((status & 1u) == 0u)
                 return false;
             if ((status & 0x2u) != 0u)
                 return false;
-            const bool pending = memory.interruptControl() != 0u && (memory.interruptStatus() & memory.interruptMask()) != 0u;
-            if (!pending)
+            return memory.interruptControl() != 0u && (memory.interruptStatus() & memory.interruptMask()) != 0u;
+        }
+
+        PS2X_IOP_FORCEINLINE bool checkInterrupt(CpuState &cpu)
+        {
+            if (!interruptDue(cpu))
                 return false;
             cpu.cop0[13] |= 0x400u;
             cpuCore.raiseException(cpu, 0u, cpu.pc, false);
@@ -669,8 +673,43 @@ namespace ps2x::iop::detail
             return !cpu.stopped;
         }
 
+        // Runs instructions that stay in RAM, at most `budget` and no further than the next thing
+        // due, with the checks of step() and runCpu() made once: nothing here can change their
+        // answers. Stops before any other instruction.
+        void runInRam(CpuState &cpu, uint64_t budget)
+        {
+            uint64_t due = std::min(totalCycles + budget, memory.spu().dueCycle());
+            if (!servicingDmaInterrupts)
+            {
+                for (const auto &[irq, completionCycle] : pendingDmaInterrupts)
+                    due = std::min(due, completionCycle);
+            }
+            if (!servicingGuestCallbacks && !pendingGuestCallbacks.empty())
+                due = std::min(due, pendingGuestCallbacks.begin()->first);
+            // An import can have asked for a DMA transfer: the next instruction starts it.
+            if (due <= totalCycles || memory.dmaStartPending() || interruptDue(cpu))
+                return;
+
+            const uint64_t limit = due - totalCycles;
+            uint64_t done = 0;
+            do
+            {
+                // Both return sentinels are outside RAM.
+                if (physicalAddress(cpu.pc) >= kRamSize || (cpu.pc & 3u) != 0u)
+                    break;
+                const uint32_t instruction = memory.read32(cpu.pc);
+                if (instruction == 0x03E00008u || !staysInRam(cpu, instruction))
+                    break;
+                (void)cpuCore.executeInstruction(cpu, instruction);
+                ++done;
+            } while (done < limit && !cpu.exception);
+            totalInstructions += done;
+            totalCycles += done;
+        }
+
         uint32_t runCpu(CpuState &cpu, uint32_t instructionBudget)
         {
+            const bool observed = profileIop || !tracedPcs.empty();
             CpuState *previous = activeCpu;
             activeCpu = &cpu;
             const uint64_t start = totalInstructions;
@@ -678,7 +717,10 @@ namespace ps2x::iop::detail
             {
                 if (profileIop && (totalInstructions & 0x3Fu) == 0u)
                     ++pcHistogram[cpu.pc & ~0xFu];
-                if (!step(cpu))
+                const uint64_t before = totalInstructions;
+                if (!observed)
+                    runInRam(cpu, instructionBudget - (before - start));
+                if (totalInstructions == before && !step(cpu))
                     break;
                 if (totalCycles >= memory.spu().dueCycle())
                     memory.spu().advanceTo(totalCycles);
