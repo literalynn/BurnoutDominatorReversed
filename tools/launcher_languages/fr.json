@@ -179,7 +179,7 @@
     "High resolution": "Haute résolution",
     "Twice the PS2's resolution with 4 or 8 samples, four times with 16.": "Deux fois la résolution de la PS2 avec 4 ou 8 échantillons, quatre fois avec 16.",
     "Samples per pixel": "Échantillons par pixel",
-    "More samples: smoother edges, more work for the graphics card.": "Plus d'échantillons : des bords plus lisses, plus de travail pour la carte graphique.",
+    "More samples: smoother edges, more work for the graphics card. The Fast engine only takes the resolution from it.": "Plus d'échantillons : des bords plus lisses, plus de travail pour la carte graphique. Le moteur Rapide n'en tire que la résolution.",
     "Adaptive resolution": "Résolution adaptative",
     "Lowers the resolution while the graphics card cannot keep up, and raises it again once it can.": "Baisse la résolution quand la carte graphique n'arrive pas à suivre, et la remonte dès qu'elle peut.",
     "Smooths the edges of the finished picture.": "Lisse les bords de l'image finale.",
