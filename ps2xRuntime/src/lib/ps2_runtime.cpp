@@ -2170,8 +2170,30 @@ uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment
     return top - 0x10u;
 }
 
+namespace
+{
+    // An aligned value in the scratchpad at 0x70000000, where PS2Memory does nothing but copy,
+    // without its region tests: Burnout moves most of its per-object data through it.
+    template <class T>
+    uint8_t *scratchpadValue(PS2Memory &memory, uint32_t vaddr)
+    {
+        const uint32_t offset = vaddr - PS2_SCRATCHPAD_BASE;
+        return offset < PS2_SCRATCHPAD_SIZE && (offset & (sizeof(T) - 1u)) == 0u ? memory.getScratchpad() + offset : nullptr;
+    }
+
+    template <class T>
+    T loadValue(const uint8_t *from)
+    {
+        T value;
+        std::memcpy(&value, from, sizeof(T));
+        return value;
+    }
+}
+
 uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
+    if (const uint8_t *from = scratchpadValue<uint8_t>(m_memory, vaddr))
+        return loadValue<uint8_t>(from);
     try
     {
         return m_memory.read8(vaddr);
@@ -2185,6 +2207,8 @@ uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 
 uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
+    if (const uint8_t *from = scratchpadValue<uint16_t>(m_memory, vaddr))
+        return loadValue<uint16_t>(from);
     try
     {
         return m_memory.read16(vaddr);
@@ -2198,6 +2222,8 @@ uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 
 uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
+    if (const uint8_t *from = scratchpadValue<uint32_t>(m_memory, vaddr))
+        return loadValue<uint32_t>(from);
     try
     {
         return m_memory.read32(vaddr);
@@ -2211,6 +2237,8 @@ uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 
 uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
+    if (const uint8_t *from = scratchpadValue<uint64_t>(m_memory, vaddr))
+        return loadValue<uint64_t>(from);
     try
     {
         return m_memory.read64(vaddr);
@@ -2224,11 +2252,8 @@ uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 
 __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
-    // An aligned quadword in the scratchpad at 0x70000000, where PS2Memory does nothing but
-    // copy, without its region tests: Burnout moves most of its per-object data through the
-    // scratchpad with LQ and SQ.
-    if (vaddr - PS2_SCRATCHPAD_BASE < PS2_SCRATCHPAD_SIZE && (vaddr & 15u) == 0u)
-        return _mm_loadu_si128(reinterpret_cast<const __m128i *>(m_memory.getScratchpad() + (vaddr - PS2_SCRATCHPAD_BASE)));
+    if (const uint8_t *from = scratchpadValue<__m128i>(m_memory, vaddr))
+        return _mm_loadu_si128(reinterpret_cast<const __m128i *>(from));
     try
     {
         return m_memory.read128(vaddr);
@@ -2243,6 +2268,11 @@ __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value)
 {
     ps2TraceGuestWrite(rdram, vaddr, 1u, value, 0u, "WRITE8", ctx);
+    if (uint8_t *to = scratchpadValue<uint8_t>(m_memory, vaddr))
+    {
+        std::memcpy(to, &value, sizeof(value));
+        return;
+    }
     try
     {
         m_memory.write8(vaddr, value);
@@ -2256,6 +2286,11 @@ void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8
 void PS2Runtime::Store16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint16_t value)
 {
     ps2TraceGuestWrite(rdram, vaddr, 2u, value, 0u, "WRITE16", ctx);
+    if (uint8_t *to = scratchpadValue<uint16_t>(m_memory, vaddr))
+    {
+        std::memcpy(to, &value, sizeof(value));
+        return;
+    }
     try
     {
         m_memory.write16(vaddr, value);
@@ -2271,7 +2306,10 @@ void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
     ps2TraceGuestWrite(rdram, vaddr, 4u, value, 0u, "WRITE32", ctx);
     try
     {
-        m_memory.write32(vaddr, value);
+        if (uint8_t *to = scratchpadValue<uint32_t>(m_memory, vaddr))
+            std::memcpy(to, &value, sizeof(value));
+        else
+            m_memory.write32(vaddr, value);
         drainCompletedDmacHandlers(rdram);
     }
     catch (const std::exception &)
@@ -2283,6 +2321,11 @@ void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
 void PS2Runtime::Store64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint64_t value)
 {
     ps2TraceGuestWrite(rdram, vaddr, 8u, value, 0u, "WRITE64", ctx);
+    if (uint8_t *to = scratchpadValue<uint64_t>(m_memory, vaddr))
+    {
+        std::memcpy(to, &value, sizeof(value));
+        return;
+    }
     try
     {
         m_memory.write64(vaddr, value);
@@ -2298,9 +2341,9 @@ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m
     alignas(16) uint64_t _parts[2];
     _mm_storeu_si128(reinterpret_cast<__m128i *>(_parts), value);
     ps2TraceGuestWrite(rdram, vaddr, 16u, _parts[0], _parts[1], "WRITE128", ctx);
-    if (vaddr - PS2_SCRATCHPAD_BASE < PS2_SCRATCHPAD_SIZE && (vaddr & 15u) == 0u)
+    if (uint8_t *to = scratchpadValue<__m128i>(m_memory, vaddr))
     {
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(m_memory.getScratchpad() + (vaddr - PS2_SCRATCHPAD_BASE)), value);
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(to), value);
         return;
     }
     try

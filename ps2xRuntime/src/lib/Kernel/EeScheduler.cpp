@@ -59,6 +59,11 @@ namespace
     // checkpoint its pc is where the code goes next: the target of a backward branch.
     R5900Context *g_runningContext = nullptr;
 
+    // The range that holds every declared polling loop, empty without one: checkpointDue tests it
+    // in place, where a call to idleLoopAt cost it a stack frame at each checkpoint.
+    uint32_t g_firstIdleLoop = 0u;
+    uint32_t g_idleLoopSpan = 0u;
+
     // A declared polling loop (ee_idle_loops.h) at the context's pc: one pass costs the EE
     // cycles to the next event, at most one device batch.
     uint32_t idleLoopCycles(uint8_t *rdram, const R5900Context *context, uint64_t eeCycle, uint64_t next,
@@ -744,7 +749,7 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
             cycle < m_sliceEndCycle && (nextEventCycle == 0u || cycle < nextEventCycle) &&
             (!g_countRuns || (m_currentThreadId != 0 && m_currentThreadId == m_cachedThreadId)) &&
             !m_checkpointPending.load(std::memory_order_acquire) && !m_stopRequested.load(std::memory_order_acquire) &&
-            (!g_runningContext || !ps2x::idleLoopAt(g_runningContext->pc)))
+            (!g_runningContext || g_runningContext->pc - g_firstIdleLoop >= g_idleLoopSpan))
         {
             m_eeCycle = cycle;
             if (g_countRuns) // a cached id always has its thread
@@ -2731,8 +2736,12 @@ namespace ps2x
 
     void registerIdleLoop(uint32_t pc, IdleCheck idle)
     {
-        if (g_idleLoopCount < g_idleLoops.size())
-            g_idleLoops[g_idleLoopCount++] = {pc, idle};
+        if (g_idleLoopCount == g_idleLoops.size())
+            return;
+        g_idleLoops[g_idleLoopCount++] = {pc, idle};
+        const uint32_t end = std::max(g_firstIdleLoop + g_idleLoopSpan, pc + 1u);
+        g_firstIdleLoop = g_idleLoopSpan == 0u ? pc : std::min(g_firstIdleLoop, pc);
+        g_idleLoopSpan = end - g_firstIdleLoop;
     }
 
     IdleCheck idleLoopAt(uint32_t pc)

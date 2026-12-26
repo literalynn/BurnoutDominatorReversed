@@ -658,6 +658,36 @@ void register_ps2_runtime_kernel_tests()
                      "LQ from the uncached mirror reads RAM");
         });
 
+        tc.Run("scalar loads and stores reach the whole scratchpad, and trap when unaligned", [](TestCase &t)
+        {
+            TestEnv env;
+            t.IsTrue(env.runtime.memory().initialize(), "RDRAM should initialize");
+            uint8_t *rdram = env.rdram.data();
+            const uint8_t *scratchpad = env.runtime.memory().getScratchpad();
+            constexpr uint64_t kValue = 0x8877665544332211ull;
+            for (const uint32_t offset : {0u, 0x1238u, PS2_SCRATCHPAD_SIZE - 8u})
+            {
+                const uint32_t address = PS2_SCRATCHPAD_BASE + offset;
+                env.runtime.Store64(rdram, &env.ctx, address, kValue);
+                t.IsTrue(std::memcmp(scratchpad + offset, &kValue, 8u) == 0 &&
+                             env.runtime.Load64(rdram, &env.ctx, address) == kValue &&
+                             env.runtime.Load32(rdram, &env.ctx, address + 4u) == 0x88776655u &&
+                             env.runtime.Load16(rdram, &env.ctx, address + 6u) == 0x8877u &&
+                             env.runtime.Load8(rdram, &env.ctx, address + 7u) == 0x88u,
+                         "a doubleword is stored and read back in each width");
+                env.runtime.Store32(rdram, &env.ctx, address, 0xA1A2A3A4u);
+                env.runtime.Store16(rdram, &env.ctx, address + 4u, 0xB1B2u);
+                env.runtime.Store8(rdram, &env.ctx, address + 7u, 0xC1u);
+                t.Equals(env.runtime.memory().read64(address), 0xC177B1B2A1A2A3A4ull, "each width stores its own bytes only");
+            }
+            t.Equals(env.ctx.cop0_cause, 0u, "none of them traps");
+
+            env.runtime.Store32(rdram, &env.ctx, PS2_SCRATCHPAD_BASE + 2u, 0u);
+            t.Equals((env.ctx.cop0_cause >> 2u) & 31u, static_cast<uint32_t>(EXCEPTION_ADDRESS_ERROR_STORE), "an unaligned store traps");
+            (void)env.runtime.Load64(rdram, &env.ctx, PS2_SCRATCHPAD_BASE + 4u);
+            t.Equals((env.ctx.cop0_cause >> 2u) & 31u, static_cast<uint32_t>(EXCEPTION_ADDRESS_ERROR_LOAD), "an unaligned load traps");
+        });
+
         tc.Run("CreateThread and CreateSema decode the exact PS2SDK EE layouts", [](TestCase &t)
         {
             TestEnv env;

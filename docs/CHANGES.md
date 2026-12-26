@@ -2,6 +2,13 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Cheaper checkpoints and scratchpad accesses (December 26, 2026)
+
+- `ps2xRuntime/src/lib/Kernel/EeScheduler.cpp`: `checkpointDue` runs about 80,000 times a VBlank, and the test for the declared polling loops, added since it was made short, was a call: it gave it a stack frame again. It now compares the pc with the range of the declared loops in place; a pc inside takes the whole path, which looks the loop up as before.
+- `ps2xRuntime/src/lib/ps2_runtime.cpp`: `Load8` to `Load64` and `Store8` to `Store64` copy an aligned value of the scratchpad directly, as `Load128` and `Store128` did. An unaligned address still raises its address error.
+- The game thread takes 3% less time in the deterministic race (4.31 s against 4.45 s, four runs each, alternated on a busy PC). Six scenes give the same GIF packets and EE memory as before.
+- `ps2xTest/src/ps2_runtime_kernel_tests.cpp` checks each width at both ends of the scratchpad, and the unaligned cases.
+
 ## The SPU2 makes its samples in batches, and the IOP skips its idle time (December 26, 2026)
 
 - `ps2xIOP/src/emulator/core/iop_spu2.{h,cpp}`: the sound processor made its samples one by one, 48,000 a second, and the IOP woke up for each. It now makes up to 128 at once, voice by voice, when something is about to notice: an access to a register or to sound RAM that a sample changes, or the first sample that may raise the IRQ, which `dueCycle()` gives to the IOP. `quietSamples()` finds that sample from the position of the memory output buffers, and from the blocks each voice can reach. It asks for one sample at a time, in the hardware's order, whenever a voice or a reverb could read what another one writes. Writes that cannot move the IRQ (volumes, envelopes, transfer modes, and pitches unless a voice is close to IRQA) leave a batch whole: the game's driver writes 210 registers a frame.
