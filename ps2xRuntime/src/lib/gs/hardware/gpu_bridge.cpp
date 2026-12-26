@@ -36,17 +36,20 @@
 #include <bitset>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <list>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+#include <emmintrin.h>
 #if defined(_MSC_VER) && defined(_M_X64)
 #include <intrin.h>
 #endif
@@ -123,13 +126,40 @@ struct Owned {
     // depth buffer, while drawing Z into other pages of it - 200 reloads,
     // each with the depth buffer's write-back, a picture).
     Pages stale_pages, dirty_pages;
-    // The page rectangle last drawn (x0, x1, y0, y1, inclusive), all of it
-    // in dirty_pages while `rect_dirty`: most primitives land inside it.
-    u32 rect[4] = {};
-    bool rect_dirty = false;
     u64 reloads[4] = {};            // reloads, by why
     u64 drawn_serial = 0;           // when the GPU last drew into it (Bridge::serial)
     u64 checked = 0;                // Bridge::newer_epoch when Use last looked at the others
+};
+
+/* The images, in the order of their FBP, FBW, PSM and depth. [Burnout] Upstream keeps
+   them in a std::map: a few dozen, looked up or walked through for most primitives,
+   its nodes were a sixth of the GS thread's time. An image's place never changes. */
+class Images {
+public:
+    static u32 Key(u32 fbp, u32 fbw, u32 psm, bool depth) { return fbp << 16 | fbw << 8 | psm << 1 | u32(depth); }
+    Owned* Find(u32 key) const {
+        const std::size_t at = std::lower_bound(keys_.begin(), keys_.end(), key) - keys_.begin();
+        return at < keys_.size() && keys_[at] == key ? images_[at].get() : nullptr;
+    }
+    Owned& Make(u32 key) {
+        const auto at = std::lower_bound(keys_.begin(), keys_.end(), key) - keys_.begin();
+        keys_.insert(keys_.begin() + at, key);
+        return **images_.insert(images_.begin() + at, std::make_unique<Owned>());
+    }
+    std::size_t size() const { return images_.size(); }
+
+    struct Iterator {
+        const std::unique_ptr<Owned>* at;
+        Owned& operator*() const { return **at; }
+        Iterator& operator++() { ++at; return *this; }
+        bool operator!=(const Iterator& other) const { return at != other.at; }
+    };
+    Iterator begin() const { return {images_.data()}; }
+    Iterator end() const { return {images_.data() + images_.size()}; }
+
+private:
+    std::vector<u32> keys_;                     // sorted; images_[i] is keys_[i]'s
+    std::vector<std::unique_ptr<Owned>> images_;
 };
 
 /* A texture decoded into the renderer. */
@@ -174,7 +204,7 @@ struct Bridge {
     std::unique_ptr<ps2gpu::GsRenderer> renderer;
     gs::Gs model;
 
-    std::map<std::tuple<u32, u32, u32, bool>, Owned> owned;
+    Images owned;
     std::unordered_map<u64, Cached> textures;
     std::list<u64> texture_lru;     // most recent first
     u64 texture_bytes = 0;          // the cached textures' images, in all (Cached::bytes)
@@ -254,8 +284,10 @@ struct Bridge {
     // generations, which key the textures read through them.
     u32 clut_cpu = 0xFFFF, clut_gpu = 0;
     u64 clut_generation[16] = {};
-    // A hash of each CLUT row, as of `clut_hashed` loads (ClutHash).
+    // A hash of each CLUT row, as of `clut_hashed` loads (ClutHash): those of
+    // `clut_hashed_rows`.
     u64 clut_hashed = ~0ull, clut_row_hash[16] = {};
+    u32 clut_hashed_rows = 0;
 
     // Bumped by whatever could change what OnDraw works out for a primitive from
     // its registers alone - an image's staleness, memory synced, a write-back, a
@@ -285,11 +317,19 @@ struct Bridge {
         bool draws_colour = false;
         u32 y_offset = 0, t_offset = 0, th = 1;     // Containing's: the target's rows, the texture's
         u64 last_draw = ~0ull;      // `draws` after the last draw of this state
-        u64 generation = ~0ull;     // the GS's register writes then (DrawCall::generation)
+        u64 generation = ~0ull;     // the GS's register changes then (DrawCall::generation)
+        // What DrawSame needs of it, worked out once: only for a triangle
+        // (not a sprite, a line or a point) of a target of its own.
+        bool triangle = false;
+        alignas(16) float outside[4] = {};      // the scissor: right, bottom, -left, -top
+        alignas(16) float inside[4] = {};       // left, top, -(right + 1), -(bottom + 1)
+        alignas(16) u32 most[4] = {};           // a vertex's first half at most: Z's (`zmax`), the rest anything
+        bool uv = false;                        // UV, not ST
+        alignas(16) float per_texel[4] = {};    // ...times this
     } fast;
     // The image Use was last asked for (`owned`'s elements stay put).
     Owned* last_used = nullptr;
-    std::tuple<u32, u32, u32, bool> last_used_key;
+    u32 last_used_key = 0;
     // Shuffle's verdict on each place a sprite was drawn, and the layouts it reads.
     std::map<std::tuple<u32, u32, u32, u32, u32, u32, int, int, int, int, int, int, u32, u32>, bool> shuffles;
     WordPixels shuffle_target, shuffle_depth;
@@ -393,7 +433,6 @@ void WriteBack(Bridge& b, Owned& o) {
     u32 first_col = 0, end_col = o.x1;
     ColumnsOf(o, o.dirty_pages, o.x1, &first_col, &end_col);
     o.dirty_pages.reset();
-    o.rect_dirty = false;
     if (o.dirty_end <= o.dirty_begin) return;
     // Only the rows drawn into since the last write-back: the image's other
     // rows may be stale - another image drew over them since, and memory has
@@ -420,11 +459,11 @@ void ApplyPatch(Bridge& b);
 void Sync(Bridge& b, u32 begin, u32 end, bool write, const Owned* except = nullptr) {
     ++b.mutations;
     ApplyPatch(b);
-    for (auto& [key, o] : b.owned)
+    for (Owned& o : b.owned)
         if (&o != except && o.gpu_newer && o.dirty_begin < end && begin < o.dirty_end) WriteBack(b, o);
     Coherent(b, begin, end, false);
     if (write) std::fill(b.blocks.begin() + begin, b.blocks.begin() + std::min(end, 16384u), Bridge::kCpuNewer);
-    for (auto& [key, o] : b.owned) {
+    for (Owned& o : b.owned) {
         if (&o == except) continue;
         if (!write || end <= o.begin || o.full_end <= begin) continue;
         if (begin < o.end) {
@@ -453,7 +492,7 @@ void SyncWrite(Bridge& b, u32 begin, u32 end, const u8* cover) {
     if (first >= last) return;
     // What the GPU images drew over them into the GPU's memory first (on the
     // GPU, nothing waiting): written back later, it would land over these.
-    for (auto& [key, o] : b.owned)
+    for (Owned& o : b.owned)
         if (o.gpu_newer && o.dirty_begin < last && first < o.dirty_end) WriteBack(b, o);
     // Blocks written in part where the GPU's are newer: the transfer's pixels
     // patched into the GPU's when it is done, the blocks still the GPU's.
@@ -462,7 +501,7 @@ void SyncWrite(Bridge& b, u32 begin, u32 end, const u8* cover) {
         if (cover[i - begin] == 1 && b.blocks[i] == Bridge::kGpuNewer) b.patch.blocks.push_back(i);
     for (u32 i = first; i < last; ++i)
         if (cover[i - begin] && !(cover[i - begin] == 1 && b.blocks[i] == Bridge::kGpuNewer)) b.blocks[i] = Bridge::kCpuNewer;
-    for (auto& [key, o] : b.owned) {
+    for (Owned& o : b.owned) {
         if (last <= o.begin || o.full_end <= first) continue;
         if (first < o.end) MarkStale(b, o, 1, first, last);
         else o.stale_beyond = true;
@@ -515,9 +554,10 @@ void ApplyPatch(Bridge& b) {
 Owned& Use(Bridge& b, u32 fbp, u32 fbw, u32 psm, bool depth, u32 width, u32 height, u32 rows) {
     // Tens of thousands of draws a frame go to the same target as the one
     // before: that one, without the map (its elements stay put).
-    const auto key = std::make_tuple(fbp, fbw, psm, depth);
+    const u32 key = Images::Key(fbp, fbw, psm, depth);
     if (!b.last_used || key != b.last_used_key) {
-        b.last_used = &b.owned[key];
+        b.last_used = b.owned.Find(key);
+        if (!b.last_used) b.last_used = &b.owned.Make(key);
         b.last_used_key = key;
     }
     Owned& o = *b.last_used;
@@ -543,7 +583,7 @@ Owned& Use(Bridge& b, u32 fbp, u32 fbw, u32 psm, bool depth, u32 width, u32 heig
     if (!o.stale && o.checked == b.newer_epoch) return o;
     ++b.mutations;
     // Another image's drawing over these blocks reaches this one through memory.
-    for (auto& [key, other] : b.owned)
+    for (Owned& other : b.owned)
         if (&other != &o && other.gpu_newer && other.dirty_begin < o.end && o.begin < other.dirty_end) {
             const u32 b0 = other.dirty_begin, b1 = other.dirty_end;
             WriteBack(b, other);
@@ -605,9 +645,33 @@ Pages PagesOf(const Owned& o, u32 x0, u32 x1, u32 y0, u32 y1) {
     return pages;
 }
 
+#if defined(_MSC_VER)
+#define PS2HOST_NOINLINE __declspec(noinline)
+#else
+#define PS2HOST_NOINLINE __attribute__((noinline))
+#endif
+
+PS2HOST_NOINLINE void DrewAnew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0);
+
 /* After the GPU drew into `o`, pixels [x0, x1) x [y0, y1): memory and the
    other images over those blocks are behind. */
-void Drew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0) {
+inline void Drew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0) {
+    // [Burnout] On one page, dirty already (most primitives): newer than memory
+    // there, its blocks dirty, the rows it reaches drawn - only the pixels
+    // drawn so far and the serial move (as in DrewAnew, the rest unchanged; a
+    // write-back clears the pages).
+    const u32 shift = Is16(o.psm) ? 6 : 5, page = o.begin / 32 + (y0 >> shift) * o.fbw + x0 / 64;
+    if (x0 < x1 && y0 < y1 && x0 / 64 == (x1 - 1) / 64 && y0 >> shift == (y1 - 1) >> shift && x1 <= o.width &&
+        x1 <= o.fbw * 64 && y1 <= o.height && page < 512 && o.dirty_pages[page]) {
+        o.x1 = std::max(o.x1, x1);
+        o.y1 = std::max(o.y1, y1);
+        o.drawn_serial = ++b.serial;
+        return;
+    }
+    DrewAnew(b, o, x0, x1, y1, y0);
+}
+
+void DrewAnew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0) {
     const u32 shift = Is16(o.psm) ? 6 : 5, fbw = std::max(1u, o.fbw), row_blocks = fbw * 32;    // a page's rows: 64 or 32
     y1 = std::min(std::max(y1, y0 + 1), o.height);
     y0 = std::min(y0, y1 - 1);
@@ -616,12 +680,11 @@ void Drew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0) {
     const u32 cx1 = std::min(x1, fbw * 64);
     const u32 cx0 = std::min(x0, cx1 ? cx1 - 1 : 0);
     const u32 r[4] = {cx0 / 64, (std::max(cx1, cx0 + 1) - 1) / 64, y0 >> shift, (y1 - 1) >> shift};
-    const bool in_rect = o.rect_dirty && r[0] >= o.rect[0] && r[1] <= o.rect[1] && r[2] >= o.rect[2] && r[3] <= o.rect[3];
-    // Inside the rectangle the last draw outside it marked (most primitives):
-    // newer than memory there already, its blocks and pages dirty, the rows
-    // it reaches drawn - only the pixels drawn so far and the serial move
-    // (as below, the rest unchanged; a write-back clears the rectangle).
-    if (in_rect) {
+    // On pages all dirty: as in Drew.
+    bool dirty = o.begin / 32 + r[3] * fbw + r[1] < 512;
+    for (u32 py = r[2]; dirty && py <= r[3]; ++py)
+        for (u32 px = r[0]; dirty && px <= r[1]; ++px) dirty = o.dirty_pages[o.begin / 32 + py * fbw + px];
+    if (dirty) {
         o.x1 = std::max(o.x1, std::min(x1, o.width));
         o.y1 = std::max(o.y1, y1);
         o.drawn_serial = ++b.serial;
@@ -639,13 +702,11 @@ void Drew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0) {
     o.dirty_begin = std::min(o.dirty_begin, db);
     o.dirty_end = std::max(o.dirty_end, de);
     o.dirty_pages |= pages;
-    std::memcpy(o.rect, r, sizeof r);
-    o.rect_dirty = true;
     o.drawn_serial = ++b.serial;    // textures over it decoded before this are out of date
     if (inside) return;
     ++b.mutations;
     ++b.newer_epoch;
-    for (auto& [key, other] : b.owned) {
+    for (Owned& other : b.owned) {
         if (&other == &o || de <= other.begin || other.full_end <= db) continue;
         if (db < other.end) {
             MarkStale(b, other, 2, db, de, &pages, Is16(o.psm));
@@ -699,7 +760,7 @@ bool SampledPages(const Owned& o, u64 clamp, u32 tw, u32 th, const ps2gpu::GsVer
 void Sample(Bridge& b, Owned& o, const Pages& pages) {
     bool needed = o.stale && (o.stale_pages & pages).any();
     for (auto it = b.owned.begin(); !needed && it != b.owned.end(); ++it)
-        needed = &it->second != &o && it->second.gpu_newer && (it->second.dirty_pages & pages).any();
+        needed = &*it != &o && (*it).gpu_newer && ((*it).dirty_pages & pages).any();
     if (needed) Use(b, o.fbp, o.fbw, o.psm, false, o.width, o.height, 1);   // sampling grows nothing
 }
 
@@ -770,13 +831,11 @@ u64 ClutHash(Bridge& b, u32 psm, u32 csa) {
     // Hashed once a load: hundreds of thousands of palettized draws a frame.
     if (b.clut_hashed != b.model.clut_loads()) {
         b.clut_hashed = b.model.clut_loads();
-        const auto& clut = b.model.Clut();
-        for (u32 r = 0; r < 16; ++r) {
-            u64 hash = 1469598103934665603ull;
-            for (u32 i = 0; i < 16; ++i) hash = (hash ^ clut[r * 16 + i]) * 1099511628211ull;
-            b.clut_row_hash[r] = hash;
-        }
+        b.clut_hashed_rows = 0;
     }
+    for (u32 r = 0, left = rows & ~b.clut_hashed_rows; left; ++r, left >>= 1)
+        if (left & 1) b.clut_row_hash[r] = Hash(reinterpret_cast<const u8*>(b.model.Clut().data() + r * 16), 64);
+    b.clut_hashed_rows |= rows;
     u64 hash = 0x9E3779B97F4A7C15ull;
     for (u32 r = 0; r < 16; ++r) {
         if (!(rows >> r & 1)) continue;
@@ -803,7 +862,7 @@ bool LoadClut(Bridge& b, u64 tex0, u64 texa) {
         b.clut_gpu &= ~rows;
         return false;
     }
-    for (auto& [key, o] : b.owned)
+    for (Owned& o : b.owned)
         if (o.gpu_newer && o.dirty_begin < cbp + 8 && cbp < o.dirty_end) WriteBack(b, o);
     Coherent(b, cbp, cbp + 8, true);
     ps2gpu::GsClutLoad load;
@@ -824,7 +883,7 @@ bool LoadClut(Bridge& b, u64 tex0, u64 texa) {
 /* Whether the GPU holds blocks [begin, end) newer than the CPU: an image drawn
    over them and not yet swizzled into GPU memory, or GPU memory newer. */
 bool GpuHolds(const Bridge& b, u32 begin, u32 end) {
-    for (const auto& [key, o] : b.owned)
+    for (const Owned& o : b.owned)
         if (o.gpu_newer && o.dirty_begin < end && begin < o.dirty_end) return true;
     end = std::min(end, 16384u);
     for (u32 i = begin; i < end; ++i)
@@ -878,7 +937,7 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
     // as surely as memory written there.
     if (t.owned_seen != b.owned.size()) {
         t.over.clear();
-        for (const auto& [okey, o] : b.owned)
+        for (const Owned& o : b.owned)
             if (o.begin < t.end && t.begin < o.full_end) t.over.push_back(&o);
         t.owned_seen = b.owned.size();
     }
@@ -889,7 +948,7 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
     // Decoded on the GPU, from its copy of local memory and its CLUT, the
     // CPU's newer blocks and CLUT rows sent over first.
     auto gpu_decode = [&] {
-        for (auto& [okey, o] : b.owned)
+        for (Owned& o : b.owned)
             if (o.gpu_newer && o.dirty_begin < t.end && t.begin < o.dirty_end && !HighBitsOf24(psm, o.psm))
                 WriteBack(b, o);
         Coherent(b, t.begin, t.end, true);
@@ -972,26 +1031,22 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
     return renderer_key;
 }
 
+/* The renderer's vertex is the first 32 bytes of the GS model's (gs::Vertex). */
+static_assert(sizeof(ps2gpu::GsVertex) == 32 && offsetof(ps2gpu::GsVertex, s) == offsetof(gs::Vertex, s) &&
+              offsetof(ps2gpu::GsVertex, r) == offsetof(gs::Vertex, r) &&
+              offsetof(ps2gpu::GsVertex, fog) == offsetof(gs::Vertex, fog));
+
 ps2gpu::GsVertex Convert(const gs::Vertex& v, bool fst, u32 tw, u32 th) {
-    ps2gpu::GsVertex out{};
-    out.x = v.x;
-    out.y = v.y;
-    out.z = v.z;                    // clamped to the depth format by the caller
-    out.r = v.r;
-    out.g = v.g;
-    out.b = v.b;
-    out.a = v.a;
-    out.fog = v.fog;
+    ps2gpu::GsVertex out;
+    // (Z clamped to the depth format by the caller; 16 bytes at a time, as it was written)
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(&out.x), _mm_load_si128(reinterpret_cast<const __m128i*>(&v.x)));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(&out.s), _mm_load_si128(reinterpret_cast<const __m128i*>(&v.s)));
     if (fst) {
         // TW and TH are powers of two: dividing by 16 and by them is scaling
         // by a power of two, which the reciprocal does exactly.
         out.s = float(v.u) * (1.0f / float(16 * tw));
         out.t = float(v.v) * (1.0f / float(16 * th));
         out.q = 1.0f;
-    } else {
-        out.s = v.s;
-        out.t = v.t;
-        out.q = v.q;
     }
     return out;
 }
@@ -1010,13 +1065,13 @@ std::size_t Triangles(const gs::Gs::DrawCall& call, bool fst, u32 tw, u32 th, ps
         return std::size_t(6);
     };
     if (type == 6 && call.count >= 2)
-        return quad(Convert(call.vertices[0], fst, tw, th), Convert(call.vertices[1], fst, tw, th));
+        return quad(Convert(*call.vertices[0], fst, tw, th), Convert(*call.vertices[1], fst, tw, th));
     // Lines and points as the software GS draws them: a pixel per step along
     // the major axis, at the line's position rounded, both ends included. A
     // pixel n is sampled at n, so the band [p - 0.5, p + 0.5) across the line
     // holds exactly the rounded pixel, and the ends reach half a pixel past.
     if (type == 0 && call.count >= 1) {             // a point: its pixel
-        ps2gpu::GsVertex a = Convert(call.vertices[call.count - 1], fst, tw, th), b = a;
+        ps2gpu::GsVertex a = Convert(*call.vertices[call.count - 1], fst, tw, th), b = a;
         a.x -= 0.5f;
         a.y -= 0.5f;
         b.x += 0.5f;
@@ -1024,7 +1079,7 @@ std::size_t Triangles(const gs::Gs::DrawCall& call, bool fst, u32 tw, u32 th, ps
         return quad(a, b);
     }
     if ((type == 1 || type == 2) && call.count >= 2) {   // a line: a band one pixel across
-        ps2gpu::GsVertex a = Convert(call.vertices[0], fst, tw, th), b = Convert(call.vertices[1], fst, tw, th);
+        ps2gpu::GsVertex a = Convert(*call.vertices[0], fst, tw, th), b = Convert(*call.vertices[1], fst, tw, th);
         const bool flat = std::fabs(b.x - a.x) >= std::fabs(b.y - a.y);
         float& a_major = flat ? a.x : a.y;
         float& b_major = flat ? b.x : b.y;
@@ -1038,7 +1093,7 @@ std::size_t Triangles(const gs::Gs::DrawCall& call, bool fst, u32 tw, u32 th, ps
         return 6;
     }
     if (call.count >= 3) {
-        for (int i = 0; i < 3; ++i) v[i] = Convert(call.vertices[i], fst, tw, th);
+        for (int i = 0; i < 3; ++i) v[i] = Convert(*call.vertices[i], fst, tw, th);
         return 3;
     }
     return 0;
@@ -1058,14 +1113,14 @@ Owned* Containing(Bridge& b, u32 fbp, u32 fbw, u32 psm, u32* offset, u32* across
     // 128x128 each) stay apart.
     const u32 block = fbp * 32;
     bool inside = false;
-    for (const auto& [key, o] : b.owned)
+    for (const Owned& o : b.owned)
         if (!o.depth && o.fbw == fbw && o.begin <= block && block < o.drawn_end) {
             inside = true;
             break;
         }
     if (!inside) return nullptr;
     Owned* best = nullptr;
-    for (auto& [key, o] : b.owned) {
+    for (Owned& o : b.owned) {
         if (o.depth || o.fbw != fbw || o.psm != psm || o.fbp >= fbp) continue;
         const u32 pages_across = (fbp - o.fbp) % std::max(1u, fbw);
         if (pages_across && !across) continue;
@@ -1219,8 +1274,8 @@ bool Shuffle(Bridge& s, const gs::Gs::DrawCall& call, const gs::Context& c, u32 
     if (Bits(test, 16, 1) && Bits(test, 17, 2) != 1) return false;              // ZTST ALWAYS
     if (!Bits(c.zbuf, 32, 1)) return false;                                     // ZMSK
     if (Bits(c.tex1, 5, 4)) return false;                                       // MMAG, MMIN nearest
-    const gs::Vertex& a = call.vertices[0];
-    const gs::Vertex& b = call.vertices[1];
+    const gs::Vertex& a = *call.vertices[0];
+    const gs::Vertex& b = *call.vertices[1];
     const gs::Vertex& lo = a.x <= b.x ? a : b;
     const gs::Vertex& hi = a.x <= b.x ? b : a;
     const gs::Vertex& top = a.y <= b.y ? a : b;
@@ -1242,15 +1297,13 @@ bool Shuffle(Bridge& s, const gs::Gs::DrawCall& call, const gs::Context& c, u32 
     const u32 fbp = Bits(c.frame, 0, 9), fbw = std::max(1u, Bits(c.frame, 16, 6));
     const u32 tbp = Bits(c.tex0, 0, 14), tbw = std::max(1u, Bits(c.tex0, 14, 6));
     if (tbp % 32) return false;
-    Owned* target = nullptr;
-    if (auto at = s.owned.find(std::make_tuple(fbp, fbw, u32(gs::PSMCT32), false)); at != s.owned.end())
-        target = &at->second;
+    Owned* target = s.owned.Find(Images::Key(fbp, fbw, gs::PSMCT32, false));
     u32 down = 0;
     if (!target) target = Containing(s, fbp, fbw, gs::PSMCT32, &down);
     if (!target || !target->width) return false;
     // The depth buffer the texture starts in: at its ZBP, or whole pages in.
     Owned* depth = nullptr;
-    for (auto& [k, o] : s.owned)
+    for (Owned& o : s.owned)
         if (o.depth && o.width && o.fbw == tbw && (o.psm == gs::PSMZ24 || o.psm == gs::PSMZ32) && o.fbp <= tbp / 32 &&
             (tbp / 32 - o.fbp) % tbw == 0 && (tbp / 32 - o.fbp) / tbw * 32 < o.height &&
             (!depth || o.fbp > depth->fbp))
@@ -1321,9 +1374,73 @@ bool Shuffle(Bridge& s, const gs::Gs::DrawCall& call, const gs::Context& c, u32 
     return true;
 }
 
+/* A triangle with no register changed since the primitive before, nor anything else
+   that one depended on (Bridge::Fast): most of a frame's, drawn as DrawWhole's own fast
+   path would, four numbers at a time. False: not such a one, nothing done. */
+bool DrawSame(Bridge& s, const gs::Gs::DrawCall& call) {
+    Bridge::Fast& fast = s.fast;
+    if (!fast.valid || !fast.triangle || fast.generation != call.generation || fast.mutations != s.mutations ||
+        fast.context != call.context || (fast.source && fast.source->stale))
+        return false;
+    __m128i first[3], second[3];                // x, y, z, colour; s, t, q, fog
+    for (int i = 0; i < 3; ++i) {
+        first[i] = _mm_load_si128(reinterpret_cast<const __m128i*>(&call.vertices[i]->x));
+        second[i] = _mm_load_si128(reinterpret_cast<const __m128i*>(&call.vertices[i]->s));
+    }
+    // Its least x and y, and its greatest negated.
+    const __m128 ab = _mm_castsi128_ps(_mm_unpacklo_epi64(first[0], first[1]));
+    const __m128 cc = _mm_castsi128_ps(_mm_unpacklo_epi64(first[2], first[2]));
+    __m128 least = _mm_min_ps(ab, cc), greatest = _mm_max_ps(ab, cc);
+    least = _mm_min_ps(least, _mm_movehl_ps(least, least));
+    greatest = _mm_max_ps(greatest, _mm_movehl_ps(greatest, greatest));
+    const __m128 reach = _mm_xor_ps(_mm_movelh_ps(least, greatest), _mm_set_ps(-0.0f, -0.0f, 0.0f, 0.0f));
+    if (_mm_movemask_ps(_mm_cmpgt_ps(reach, _mm_load_ps(fast.outside)))) return true;   // wholly outside the scissor
+    // Inside the scissor, rounded down: the negated ends come out rounded up.
+    const __m128 held = _mm_max_ps(reach, _mm_load_ps(fast.inside));
+    const __m128i cut = _mm_cvttps_epi32(held);
+    alignas(16) std::int32_t area[4];           // x0, y0, -x1, -y1
+    _mm_store_si128(reinterpret_cast<__m128i*>(area),
+                    _mm_add_epi32(cut, _mm_castps_si128(_mm_cmplt_ps(held, _mm_cvtepi32_ps(cut)))));
+    const u32 x0 = u32(area[0]), y0 = u32(area[1]), x1 = u32(-area[2]), y1 = u32(-area[3]);
+    if (std::max(1u, y1) > fast.rows) return false;
+
+    alignas(16) ps2gpu::GsVertex v[3];
+    const __m128i most = _mm_load_si128(reinterpret_cast<const __m128i*>(fast.most)), sign = _mm_set1_epi32(int(0x80000000u));
+    for (int i = 0; i < 3; ++i) {
+        const __m128i over = _mm_cmpgt_epi32(_mm_xor_si128(first[i], sign), _mm_xor_si128(most, sign));
+        _mm_store_si128(reinterpret_cast<__m128i*>(&v[i].x),
+                        _mm_or_si128(_mm_and_si128(over, most), _mm_andnot_si128(over, first[i])));
+        if (fast.uv) {
+            const __m128i uv = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&call.vertices[i]->u));
+            const __m128 st = _mm_mul_ps(_mm_cvtepi32_ps(uv), _mm_load_ps(fast.per_texel));
+            const __m128i q_fog = _mm_unpacklo_epi32(_mm_castps_si128(_mm_set_ss(1.0f)), _mm_srli_si128(second[i], 12));
+            second[i] = _mm_unpacklo_epi64(_mm_castps_si128(st), q_fog);
+        }
+        _mm_store_si128(reinterpret_cast<__m128i*>(&v[i].s), second[i]);
+    }
+    // (as in DrawWhole)
+    if (fast.last_draw == s.draws) {
+        ++s.draws;
+        s.renderer->DrawTrianglesAgain(fast.state, v, 3);
+    } else {
+        DrawOn(s, fast.state, v, 3);
+    }
+    fast.last_draw = s.draws;
+    if (fast.draws_colour) Drew(s, *fast.target, x0, x1, y1, y0);
+    if (fast.depth) Drew(s, *fast.depth, x0, x1, y1, y0);
+    return true;
+}
+
+// (Apart: what it keeps on the stack, DrawSame's callers need not.)
+PS2HOST_NOINLINE void DrawWhole(Bridge& s, const gs::Gs::DrawCall& call);
+
 /* A primitive of the GS model's (Gs::on_draw): the images it draws into and reads
    brought up to date, its state and triangles to the renderer. */
 void OnDraw(Bridge& s, const gs::Gs::DrawCall& call) {
+    if (!DrawSame(s, call)) DrawWhole(s, call);
+}
+
+void DrawWhole(Bridge& s, const gs::Gs::DrawCall& call) {
     const u32 type = u32(call.prim & 7);
     if (type == 7) return;
     const gs::Context& c = *call.context;
@@ -1454,7 +1571,7 @@ void OnDraw(Bridge& s, const gs::Gs::DrawCall& call) {
     u32 y_offset = 0, t_offset = 0, x_offset = 0;
     u32 draw_rows = rows;
     u32 z_shift = 0;                    // the depth buffer's pages, moved with the target
-    if (!s.owned.count(std::make_tuple(state.fbp, state.fbw, state.psm, false))) {
+    if (!s.owned.Find(Images::Key(state.fbp, state.fbw, state.psm, false))) {
         Owned* base = Containing(s, state.fbp, state.fbw, state.psm, &y_offset, &x_offset);
         // Pages across: the draw inside the base's width.
         if (base && x_offset && x1 + x_offset > base->fbw * 64) base = nullptr;
@@ -1471,7 +1588,7 @@ void OnDraw(Bridge& s, const gs::Gs::DrawCall& call) {
             const bool z_inside = Bits(c.test, 17, 2) == 1 &&
                                   (Bits(c.zbuf, 32, 1) || (colour.first < z.second && z.first < colour.second) ||
                                    (base->begin < z.second && z.first < base->full_end));
-            if (!x_offset && zbp >= pages && s.owned.count(std::make_tuple(zbp - pages, state.fbw, zpsm_early, true)))
+            if (!x_offset && zbp >= pages && s.owned.Find(Images::Key(zbp - pages, state.fbw, zpsm_early, true)))
                 z_shift = pages;
             else if (!(x_offset && z_inside)) base = nullptr, y_offset = 0, x_offset = 0;
         }
@@ -1513,21 +1630,23 @@ void OnDraw(Bridge& s, const gs::Gs::DrawCall& call) {
             for (u32 psm : candidates) {
                 u32 tex_fbp = tbp_blocks / 32;
                 // Inside another target (Containing): that one, its rows lower.
-                if (!s.owned.count(std::make_tuple(tex_fbp, tex_fbw, psm, false))) {
+                Owned* found = s.owned.Find(Images::Key(tex_fbp, tex_fbw, psm, false));
+                if (!found) {
                     u32 offset = 0;
                     if (Owned* base = Containing(s, tex_fbp, tex_fbw, psm, &offset)) {
                         tex_fbp = base->fbp;
                         t_offset = offset;
                         for (std::size_t i = 0; i < n; ++i) v[i].t += float(offset) * v[i].q / float(th);
+                        found = base;
                     }
                 }
-                if (!s.owned.count(std::make_tuple(tex_fbp, tex_fbw, psm, false))) {
+                if (!found) {
                     if (t_offset)
                         for (std::size_t i = 0; i < n; ++i) v[i].t -= float(t_offset) * v[i].q / float(th);
                     t_offset = 0;
                     continue;
                 }
-                Owned& source = s.owned[std::make_tuple(tex_fbp, tex_fbw, psm, false)];
+                Owned& source = *found;
                 Pages sampled;
                 if (SampledPages(source, c.clamp, tw, th, v, n, &sampled))
                     Sample(s, source, sampled);
@@ -1664,6 +1783,7 @@ void OnDraw(Bridge& s, const gs::Gs::DrawCall& call) {
     if (state.texture_target && tex_source == target) may = false;
     // (Its alpha is in its state: another's is not.)
     if (one_alpha) may = false;
+    u32 texture_begin = 0, texture_end = 0;         // its blocks, not a target's
     if (may && state.textured && !state.texture_target) {
         const u32 tbp = Bits(c.tex0, 0, 14), tbw = Bits(c.tex0, 14, 6), tpsm = Bits(c.tex0, 20, 6);
         const u32 tend = std::min(16384u, tbp + std::max(1u, tbw * 64 * th * PixelBits(tpsm) / 8 / 256 + 32));
@@ -1674,6 +1794,8 @@ void OnDraw(Bridge& s, const gs::Gs::DrawCall& call) {
         if (target->begin < tend && tbp < colour_end) may = false;
         if (depth && depth->begin < tend && tbp < Blocks(depth->fbp, depth->fbw, depth->psm, rows).second)
             may = false;
+        texture_begin = tbp;
+        texture_end = tend;
     }
     if (may) {
         fast.valid = true;
@@ -1681,7 +1803,19 @@ void OnDraw(Bridge& s, const gs::Gs::DrawCall& call) {
         fast.mutations = s.mutations;
         fast.context = call.context;
         std::memcpy(fast.regs, regs, sizeof regs);
-        fast.rows = rows;
+        // [Burnout] It may reach further down than this one, as far as all of the
+        // above comes out the same: to the end of the page row this one ends in
+        // (a buffer counts in whole ones), or of the rows its images have used,
+        // the texture clear of those too. A strip going down the screen went
+        // the whole way at each of its triangles.
+        fast.rows = (rows + 31) / 32 * 32;
+        const auto used = [](const Owned& o) { return (o.end - o.begin) / (std::max(1u, o.fbw) * 32) * (Is16(o.psm) ? 64 : 32); };
+        const u32 all = std::min(used(*target), depth ? used(*depth) : ~0u);
+        if (all > fast.rows && !y_offset && !z_shift && !(depth && state.ztst == 1) &&
+            !(texture_end && ((target->begin < texture_end && texture_begin < Blocks(state.fbp, state.fbw, state.psm, all).second) ||
+                              (depth && depth->begin < texture_end &&
+                               texture_begin < Blocks(depth->fbp, depth->fbw, depth->psm, all).second))))
+            fast.rows = all;
         fast.zmax = zmax;
         fast.state = state;
         fast.last_draw = s.draws;       // (the draw just made, above)
@@ -1692,6 +1826,19 @@ void OnDraw(Bridge& s, const gs::Gs::DrawCall& call) {
         fast.y_offset = y_offset;
         fast.t_offset = t_offset;
         fast.th = th;
+        fast.triangle = type >= 3 && type <= 5 && !y_offset && !t_offset;
+        const float ends[4] = {left, top, right, bottom};
+        for (int i = 0; i < 2; ++i) {
+            fast.outside[i] = ends[i + 2];
+            fast.outside[i + 2] = -ends[i];
+            fast.inside[i] = ends[i];
+            fast.inside[i + 2] = -(ends[i + 2] + 1.0f);
+        }
+        const u32 most[4] = {~0u, ~0u, zmax, ~0u};
+        std::memcpy(fast.most, most, sizeof most);
+        fast.uv = fst;
+        fast.per_texel[0] = 1.0f / float(16 * tw);
+        fast.per_texel[1] = 1.0f / float(16 * th);
     }
     if (z_as_colour && z_shift == 0 &&
         ZIntoColour(s, *target, state, zpsm, v, n, int(x_offset), int(y_offset))) {
@@ -1729,7 +1876,7 @@ void OnDraw(Bridge& s, const gs::Gs::DrawCall& call) {
 
 /* Every image dropped by the renderer: they come back from local memory. */
 void ImagesDropped(Bridge& b) {
-    for (auto& [key, o] : b.owned) {
+    for (Owned& o : b.owned) {
         o.stale = true;
         o.stale_beyond = false;
         o.why = 0;
@@ -1741,7 +1888,6 @@ void ImagesDropped(Bridge& b) {
         o.dirty_begin = ~0u;
         o.dirty_end = 0;
         o.dirty_pages.reset();
-        o.rect_dirty = false;
         o.checked = 0;
     }
     ++b.newer_epoch;
@@ -1811,7 +1957,7 @@ void GpuGs::SyncMemory(u32 begin, u32 end, bool write) { Sync(*state_, begin, en
 void GpuGs::SetScale(u32 scale) {
     Bridge& b = *state_;
     if (scale == b.renderer->Scale()) return;
-    for (auto& [key, o] : b.owned)
+    for (Owned& o : b.owned)
         if (o.gpu_newer) WriteBack(b, o);
     b.renderer->SetScale(scale);
     ImagesDropped(b);

@@ -2,6 +2,13 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The fast engine with less work per triangle (December 26, 2026)
+
+- `ps2xRuntime/src/lib/gs/hardware/gs_decode.h`, `gs.h`, `gs.cpp`: the vertices of ST, RGBAQ and XYZF2 or XYZ2, more than four fifths of a race's GIF loops, are put together in registers, 16 bytes at a time, and the vertex queue moves its order instead of its vertices: each move waited for the bytes just written. A vertex's first 32 bytes are now those of the renderer. A register written with the value it had no longer counts as a change (a game writes PRIM before every strip).
+- `gpu_bridge.cpp`: a triangle with nothing changed since the one before is drawn by a short function of its own (`DrawSame`), and may reach as far down as the images already go: a strip that went down the screen worked the whole state out again at each of its triangles. The images are in a sorted list instead of a `std::map`, the pages they were drawn into are looked at one by one instead of through the last rectangle, and only the CLUT rows a texture reads are hashed.
+- `gs_renderer.cpp`, `threaded_renderer.cpp`: the render thread reads the vertices where they lie in the queue and reorders their fields 16 bytes at a time; the last target and depth buffer are kept at hand.
+- Measured on a Ryzen 7 9800X3D and an RTX 5090 with `renderer = fast`, 1,500 VBlanks of a race: 3.27 s instead of 3.85 s; the thread that prepares the graphics takes 2.34 s instead of 3.30 s, the render thread 2.04 s instead of 2.39 s. The pictures of six scenes are the same bit for bit, at 1x and at 4x.
+
 ## A race's strips and textures with less work per vertex and per byte (December 26, 2026)
 
 - `ps2xRuntime/src/lib/gs/parallel-gs/gs_interface.cpp`, `gs_interface.hpp`: a race draws about 37,000 triangles a frame, and paraLLEl-GS asked the same questions for each: has the state changed, does the pass read what it draws, which pages to mark. `triangles_are_steady()` asks them once, and `draw_steady_triangles` then draws a strip or a list with its last three vertices in registers, until a triangle leaves the pass's bounding box, may be half of a rectangle, or fills the pass. Two formats of Burnout's VU1 programs that went through one register write at a time are handled too (PACKED ST and XYZF2, REGLIST ST and XYZ2). It needs SSE4.1; elsewhere everything goes the old way.

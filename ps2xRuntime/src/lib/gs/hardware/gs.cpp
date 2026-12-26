@@ -71,24 +71,24 @@ void Gs::Packet(int path, const u8* data, u32 qwords) { GifDecode<Gs>::Packet(gi
 
 void Gs::WriteRegister(u32 address, u64 value) { GifDecode<Gs>::Register(gif, *this, address, value); }
 
-/* A vertex the decoding made (GifDecode::Register): queued, and the
-   primitive drawn once there are enough (Kick). */
-void Gs::PushVertex(const Vertex& v, bool draw) {
+/* Where the decoding writes a vertex (GifDecode::Position). */
+Vertex& Gs::NextVertex() {
     if (queued_ == 3) {                         // keep the newest two
-        queue_[0] = queue_[1];
-        queue_[1] = queue_[2];
+        DropOldest();
         queued_ = 2;
     }
-    queue_[queued_++] = v;
+    return vertices_[order_ >> (8 * queued_) & 0xFF];
+}
+
+/* The vertex written there: queued, and the primitive drawn once there are
+   enough (Kick). */
+void Gs::PushVertex(bool draw) {
+    ++queued_;
     Kick(draw);
 }
 
 void Gs::Kick(bool draw) {
     const u32 type = Prim() & 7;
-    auto shift = [&](int keep_first) {
-        if (keep_first) { queue_[1] = queue_[2]; queued_ = 2; }
-        else { queue_[0] = queue_[1]; queue_[1] = queue_[2]; queued_ = 2; }
-    };
     switch (type) {
         case 0:                                         // point
             if (draw) Draw();
@@ -102,7 +102,7 @@ void Gs::Kick(bool draw) {
         case 2:                                         // line strip
             if (queued_ < 2) return;
             if (draw) Draw();
-            queue_[0] = queue_[1];
+            DropOldest();
             queued_ = 1;
             break;
         case 3:                                         // triangle
@@ -113,12 +113,14 @@ void Gs::Kick(bool draw) {
         case 4:                                         // triangle strip
             if (queued_ < 3) return;
             if (draw) Draw();
-            shift(0);
+            DropOldest();
+            queued_ = 2;
             break;
         case 5:                                         // triangle fan
             if (queued_ < 3) return;
             if (draw) Draw();
-            shift(1);
+            order_ = (order_ & 0xFF) | (order_ & 0xFF00) << 8 | order_ >> 16 << 8;      // the first stays
+            queued_ = 2;
             break;
         default:
             queued_ = 0;
@@ -127,49 +129,54 @@ void Gs::Kick(bool draw) {
 }
 
 void Gs::Draw() {
+    const Vertex* const queue[3] = {Queued(0), Queued(1), Queued(2)};
     if (on_draw)
-        on_draw(DrawCall{Prim(), &Ctx(), s_.texa, queue_, queued_, s_.fogcol, (s_.pabe & 1) != 0, register_writes_,
+        on_draw(DrawCall{Prim(), &Ctx(), s_.texa, queue, queued_, s_.fogcol, (s_.pabe & 1) != 0, register_changes_,
                          (s_.dthe & 1) ? s_.dimx : 0});
 }
 
 /* The registers the GS keeps (every one but those only the decoding reads). */
 void Gs::Apply(u32 address, u64 value) {
-    ++register_writes_;
+    // [Burnout] Counted when it changes something: a game writes the PRIM it had before every strip.
+    const auto set = [this](u64& kept, u64 now) {
+        register_changes_ += kept != now;
+        kept = now;
+    };
     switch (address) {
-        case 0x00: s_.prim = value; queued_ = 0; break;
+        case 0x00: set(s_.prim, value); queued_ = 0; break;
         case 0x06: case 0x07:
-            s_.ctx[address - 0x06].tex0 = value;
+            set(s_.ctx[address - 0x06].tex0, value);
             LoadClut(value);
             break;
-        case 0x08: case 0x09: s_.ctx[address - 0x08].clamp = value; break;
-        case 0x14: case 0x15: s_.ctx[address - 0x14].tex1 = value; break;
-        case 0x34: case 0x35: s_.ctx[address - 0x34].miptbp1 = value; break;
-        case 0x36: case 0x37: s_.ctx[address - 0x36].miptbp2 = value; break;
+        case 0x08: case 0x09: set(s_.ctx[address - 0x08].clamp, value); break;
+        case 0x14: case 0x15: set(s_.ctx[address - 0x14].tex1, value); break;
+        case 0x34: case 0x35: set(s_.ctx[address - 0x34].miptbp1, value); break;
+        case 0x36: case 0x37: set(s_.ctx[address - 0x36].miptbp2, value); break;
         case 0x16: case 0x17: {
             // TEX2: TEX0's format and CLUT fields only.
             u64& tex0 = s_.ctx[address - 0x16].tex0;
             const u64 mask = (0x3Full << 20) | (0x7FFFFFFull << 37);
-            tex0 = (tex0 & ~mask) | (value & mask);
+            set(tex0, (tex0 & ~mask) | (value & mask));
             LoadClut(tex0);
             break;
         }
-        case 0x18: case 0x19: s_.ctx[address - 0x18].xyoffset = value; break;
-        case 0x1A: s_.prmodecont = value; break;
-        case 0x1B: s_.prmode = value; break;
+        case 0x18: case 0x19: set(s_.ctx[address - 0x18].xyoffset, value); break;
+        case 0x1A: set(s_.prmodecont, value); break;
+        case 0x1B: set(s_.prmode, value); break;
         case 0x1C: s_.texclut = value; break;
-        case 0x3B: s_.texa = value; break;
-        case 0x3D: s_.fogcol = value; break;
-        case 0x40: case 0x41: s_.ctx[address - 0x40].scissor = value; break;
-        case 0x42: case 0x43: s_.ctx[address - 0x42].alpha = value; break;
+        case 0x3B: set(s_.texa, value); break;
+        case 0x3D: set(s_.fogcol, value); break;
+        case 0x40: case 0x41: set(s_.ctx[address - 0x40].scissor, value); break;
+        case 0x42: case 0x43: set(s_.ctx[address - 0x42].alpha, value); break;
         case 0x22: s_.scanmsk = value; break;
-        case 0x44: s_.dimx = value; break;
-        case 0x45: s_.dthe = value; break;
-        case 0x46: s_.colclamp = value; break;
-        case 0x47: case 0x48: s_.ctx[address - 0x47].test = value; break;
-        case 0x49: s_.pabe = value; break;
-        case 0x4A: case 0x4B: s_.ctx[address - 0x4A].fba = value; break;
-        case 0x4C: case 0x4D: s_.ctx[address - 0x4C].frame = value; break;
-        case 0x4E: case 0x4F: s_.ctx[address - 0x4E].zbuf = value; break;
+        case 0x44: set(s_.dimx, value); break;
+        case 0x45: set(s_.dthe, value); break;
+        case 0x46: set(s_.colclamp, value); break;
+        case 0x47: case 0x48: set(s_.ctx[address - 0x47].test, value); break;
+        case 0x49: set(s_.pabe, value); break;
+        case 0x4A: case 0x4B: set(s_.ctx[address - 0x4A].fba, value); break;
+        case 0x4C: case 0x4D: set(s_.ctx[address - 0x4C].frame, value); break;
+        case 0x4E: case 0x4F: set(s_.ctx[address - 0x4E].zbuf, value); break;
         case 0x50: s_.bitbltbuf = value; break;
         case 0x51: s_.trxpos = value; break;
         case 0x52: s_.trxreg = value; break;
@@ -447,7 +454,7 @@ void Gs::Touch(u32 bp, u32 bw, u32 psm, u32 x, u32 y, u32 w, u32 h, bool write) 
 void Gs::Restore(const State& state) {
     s_ = state;
     queued_ = 0;
-    ++register_writes_;
+    ++register_changes_;
     // CLD 1: load, whatever was loaded last (s_.cbp0, s_.cbp1 untouched).
     for (const Context& c : s_.ctx) LoadClut((c.tex0 & ~(7ull << 61)) | 1ull << 61);
 }

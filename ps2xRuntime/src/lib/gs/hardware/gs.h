@@ -59,13 +59,16 @@ private:
     std::vector<u8> bytes_;
 };
 
-struct Vertex {
+/* [Burnout] Its first 32 bytes are the renderer's vertex (GsVertex), and both are
+   written and read 16 bytes at a time: a field alone, read back with its
+   neighbours at once, waits for the store to leave the core's queue. */
+struct alignas(16) Vertex {
     float x = 0, y = 0;         // pixels, after XYOFFSET
     u32 z = 0;
     u8 r = 0, g = 0, b = 0, a = 0;
     float s = 0, t = 0, q = 1;  // ST/Q
+    u32 fog = 0;
     u32 u = 0, v = 0;           // UV, 1/16 texel
-    u8 fog = 0;
 };
 
 struct Context {                // one of the two drawing contexts
@@ -113,10 +116,12 @@ public:
     void Packet(int path, const u8* data, u32 qwords);
 
     /* The decoding's state (gs_decode.h) and what it hands on: a register the
-       GS keeps, a vertex (`draw`: XYZ2, it may draw), IMAGE data. */
+       GS keeps, a vertex (written into NextVertex; `draw`: XYZ2, it may draw),
+       IMAGE data. */
     GifState gif;
     void Apply(u32 address, u64 value);
-    void PushVertex(const Vertex& v, bool draw);
+    Vertex& NextVertex();
+    void PushVertex(bool draw);
     void Image(const u8* data, u32 qwords);
 
     /* Every primitive, for the renderer: PRIM, the context it draws with,
@@ -125,11 +130,11 @@ public:
         u64 prim;
         const Context* context;
         u64 texa;
-        const Vertex* vertices;
+        const Vertex* const* vertices;
         u32 count;
         u64 fogcol;
         bool pabe;
-        u64 generation;     // Apply's count of register writes: the same, no register changed
+        u64 generation;     // Apply's count of registers changed: the same, none did
         u64 dimx;           // [Burnout] DIMX with DTHE on, else 0
     };
     std::function<void(const DrawCall&)> on_draw;
@@ -197,9 +202,14 @@ private:
     const Context& Ctx() const { return s_.ctx[(Prim() >> 9) & 1]; }
 
     State s_;
-    u64 register_writes_ = 0;                   // Apply's (DrawCall::generation)
-    Vertex queue_[3];
+    u64 register_changes_ = 0;                  // Apply's (DrawCall::generation)
+    // The vertex queue: places that stay, their order (a byte each, the
+    // oldest lowest) that changes.
+    Vertex vertices_[3];
+    u32 order_ = 0x020100;
     u32 queued_ = 0;
+    const Vertex* Queued(u32 i) const { return &vertices_[order_ >> (8 * i) & 0xFF]; }
+    void DropOldest() { order_ = order_ >> 8 | (order_ & 0xFF) << 16; }
     std::array<u32, 256> clut_{};               // loaded per TEX0's CLD
     u64 clut_loads_ = 0;
 };

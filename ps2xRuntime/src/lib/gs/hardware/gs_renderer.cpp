@@ -29,6 +29,7 @@
 #include <thread>
 #include <cstdlib>
 #include <cstring>
+#include <emmintrin.h>
 #include <map>
 #include <mutex>
 #include <tuple>
@@ -859,6 +860,8 @@ private:
     void TakeMadePipelines();
     std::map<Key, Image> targets_;
     std::map<Key, Image> depths_;   /* by (ZBP or a target's own, width, height) */
+    Image *last_target_ = nullptr, *last_depth_ = nullptr;      // TargetFor's and DepthFor's last answers
+    Key last_target_key_{}, last_depth_key_{};
     std::map<std::uint64_t, Texture> textures_;
     void DestroyTexture(Texture texture);
     Texture blank_;                 /* bound when nothing is textured */
@@ -2358,6 +2361,7 @@ void VulkanGsRenderer::DropImages() {
     for (auto& [size, copy] : feedbacks_) drop(copy);
     targets_.clear();
     depths_.clear();
+    last_target_ = last_depth_ = nullptr;
     feedbacks_.clear();
 }
 
@@ -3029,8 +3033,15 @@ void VulkanGsRenderer::RetireTexture(Texture texture) {
 }
 
 Image* VulkanGsRenderer::TargetFor(const GsDrawState& state) {
-    Image& t = targets_[Key{state.fbp, state.fbw, state.psm}];
-    if (t.image) return &t;
+    // [Burnout] A batch's target is nearly always the last one's.
+    const Key key{state.fbp, state.fbw, state.psm};
+    if (last_target_ && key == last_target_key_) return last_target_;
+    Image& t = targets_[key];
+    if (t.image) {
+        last_target_ = &t;
+        last_target_key_ = key;
+        return &t;
+    }
     if (!MakeImage(t, state.width, state.height,
                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
@@ -3071,8 +3082,14 @@ Image* VulkanGsRenderer::FeedbackFor(const Image& t) {
 }
 
 Image* VulkanGsRenderer::DepthFor(std::uint32_t key, std::uint32_t width, std::uint32_t height) {
-    Image& d = depths_[Key{key, width, height}];
-    if (d.image) return &d;
+    const Key whole{key, width, height};
+    if (last_depth_ && whole == last_depth_key_) return last_depth_;
+    Image& d = depths_[whole];
+    if (d.image) {
+        last_depth_ = &d;
+        last_depth_key_ = whole;
+        return &d;
+    }
     if (!MakeImage(d, width, height,
                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -3349,22 +3366,22 @@ void VulkanGsRenderer::Append(const GsDrawState& state, const GsVertex* v, std::
             for (int n = 0; n < 4; ++n) range_out[i].range[n] = range[n];
     }
     PackedVertex* out = pending_.Grow(count / 3 * 3);
+    // [Burnout] The fields put in their new order 16 bytes at a time.
+    static_assert(sizeof(GsVertex) == 32 && offsetof(GsVertex, z) == 8 && offsetof(GsVertex, r) == 12 &&
+                  offsetof(GsVertex, s) == 16 && offsetof(GsVertex, fog) == 28);
+    static_assert(sizeof(PackedVertex) == 32 && offsetof(PackedVertex, r) == 8 && offsetof(PackedVertex, s) == 12 &&
+                  offsetof(PackedVertex, t) == 16 && offsetof(PackedVertex, z) == 24 && offsetof(PackedVertex, fog) == 28);
+    const auto half = [](const void* at) { return _mm_loadu_si128(static_cast<const __m128i*>(at)); };
     for (std::size_t i = 0; i + 2 < count; i += 3) {
+        const __m128i last = half(&v[i + 2].x);
         for (int k = 0; k < 3; ++k, ++out) {
+            const __m128i a = half(&v[i + k].x), b = half(&v[i + k].s);         // x y z colour, s t q fog
             // Flat shading takes the colour of the triangle's last vertex.
-            const GsVertex& c = state.gouraud ? v[i + k] : v[i + 2];
-            const GsVertex& p = v[i + k];
-            out->x = p.x;
-            out->y = p.y;
-            out->r = c.r;
-            out->g = c.g;
-            out->b = c.b;
-            out->a = c.a;
-            out->s = p.s;
-            out->t = p.t;
-            out->q = p.q;
-            out->z = p.z;
-            out->fog = p.fog;
+            const __m128i colour = _mm_shuffle_epi32(state.gouraud ? a : last, _MM_SHUFFLE(3, 3, 3, 3));
+            const __m128i z_fog = _mm_shuffle_epi32(_mm_unpackhi_epi32(a, b), _MM_SHUFFLE(3, 3, 3, 0));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(&out->x), _mm_unpacklo_epi64(a, _mm_unpacklo_epi32(colour, b)));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(&out->t),
+                             _mm_unpacklo_epi64(_mm_shuffle_epi32(b, _MM_SHUFFLE(3, 3, 2, 1)), z_fog));
         }
     }
 }

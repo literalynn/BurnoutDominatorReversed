@@ -22,6 +22,7 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include <emmintrin.h>
 
 #include "ThreadNaming.h"
 #include "gs_renderer.h"
@@ -48,10 +49,12 @@ public:
     }
     std::size_t capacity() const { return capacity_; }
     std::uint8_t* at(std::size_t offset) { return bytes_.get() + offset; }
-    void append(const void* data, std::size_t size) {
+    void append(const void* data, std::size_t size) { std::memcpy(extend(size), data, size); }
+    // `size` bytes more, to be written there.
+    std::uint8_t* extend(std::size_t size) {
         if (size_ + size > capacity_) reserve(std::max(capacity_ * 2, size_ + size));
-        std::memcpy(bytes_.get() + size_, data, size);
         size_ += size;
+        return bytes_.get() + size_ - size;
     }
 
 private:
@@ -96,7 +99,7 @@ public:
             Put(&state, sizeof state);
             Put(&n, sizeof n);
         }
-        Put(vertices, n * sizeof(GsVertex));
+        PutVertices(vertices, n);
         End();
     }
     /* The last state again (the bridge's fast path): its 200 bytes not
@@ -276,14 +279,14 @@ private:
             ++count;
             std::memcpy(head + 4, &size, 4);
             std::memcpy(head + 12, &count, 4);
-            Put(vertices, bytes);
+            PutVertices(vertices, n);
         } else {
             run_at_ = open_.size();
             run_chunk_ = chunks_;
             run_vertices_ = n;
             const std::uint32_t head[4] = {kDrawRun, std::uint32_t(8 + bytes), n, 1};
             Put(head, sizeof head);
-            Put(vertices, bytes);
+            PutVertices(vertices, n);
         }
         run_end_ = open_.size();
         End();
@@ -345,6 +348,15 @@ private:
     }
     void Put(const void* data, std::size_t size) {
         if (size) open_.append(data, size);
+    }
+    // [Burnout] 16 bytes at a time, as they were written just before: a wider
+    // load would wait for two stores to leave the core's queue.
+    void PutVertices(const GsVertex* vertices, std::uint32_t n) {
+        static_assert(sizeof(GsVertex) % 16 == 0);
+        std::uint8_t* to = open_.extend(n * sizeof(GsVertex));
+        const auto* from = reinterpret_cast<const std::uint8_t*>(vertices);
+        for (std::size_t i = 0; i < n * sizeof(GsVertex); i += 16)
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(to + i), _mm_loadu_si128(reinterpret_cast<const __m128i*>(from + i)));
     }
     void End() {
         if (open_.size() >= kChunk) Submit();
@@ -408,6 +420,10 @@ private:
         return value;
     }
 
+    // [Burnout] A record's vertices, read where they are: every record is whole
+    // 4-byte words, so they lie as a vertex must.
+    static const GsVertex* Vertices(const std::uint8_t* at) { return reinterpret_cast<const GsVertex*>(at); }
+
     void Play(const Chunk& chunk) {
         const std::uint8_t* at = chunk.data();
         const std::uint8_t* const end = at + chunk.size();
@@ -419,17 +435,13 @@ private:
             switch (op) {
                 case kDrawRun: {
                     const std::uint32_t n = Take<std::uint32_t>(at), count = Take<std::uint32_t>(at);
-                    vertices_.resize(std::size_t(n) * count);
-                    std::memcpy(vertices_.data(), at, vertices_.size() * sizeof(GsVertex));
-                    r.DrawTriangleRun(played_, vertices_.data(), n, count);
+                    r.DrawTriangleRun(played_, Vertices(at), n, count);
                     break;
                 }
                 case kDraw: {
                     std::memcpy(&played_, at, sizeof played_), at += sizeof played_;
                     const std::uint32_t n = Take<std::uint32_t>(at);
-                    vertices_.resize(n);
-                    std::memcpy(vertices_.data(), at, n * sizeof(GsVertex));
-                    r.DrawTriangles(played_, vertices_.data(), n);
+                    r.DrawTriangles(played_, Vertices(at), n);
                     break;
                 }
                 case kFlush: r.Flush(); break;
@@ -541,7 +553,6 @@ private:
     bool stop_ = false;
     // The renderer's thread.
     GsDrawState played_;
-    std::vector<GsVertex> vertices_;
     std::vector<std::uint32_t> words_;
     std::uint32_t clut_[256] = {};
     std::thread thread_;

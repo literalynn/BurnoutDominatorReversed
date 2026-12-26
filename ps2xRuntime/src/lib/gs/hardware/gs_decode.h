@@ -6,8 +6,9 @@
  *   Apply(address, value)      a register write the GS model keeps (every
  *                              register but RGBAQ, ST, UV, FOG and the XYZs,
  *                              which only the decoding reads)
- *   PushVertex(vertex, draw)   a vertex, and whether it draws (XYZ2) or
- *                              only joins the queue (XYZ3)
+ *   NextVertex()               where the next vertex goes
+ *   PushVertex(draw)           the vertex written there, and whether it draws
+ *                              (XYZ2) or only joins the queue (XYZ3)
  *   Image(data, qwords)        IMAGE data, whole quadwords
  *
  * A GIF tag (GS User's Manual, chapter 7) is a quadword:
@@ -23,6 +24,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <emmintrin.h>
 
 #include "gs.h"
 
@@ -86,6 +88,12 @@ struct GifDecode {
         const u32 nregs = p.nregs;
         for (u32 r = 0; r < nregs; ++r) descriptors[r] = u32(p.tag_high >> (4 * r)) & 15;
         u32 reg = p.reg, loops = p.loops;
+        // [Burnout] ST, RGBAQ and XYZF2 or XYZ2: more than four fifths of the loops of a race.
+        if (nregs == 3 && !reg && descriptors[0] == 2 && descriptors[1] == 1 && (descriptors[2] == 4 || descriptors[2] == 5)) {
+            const u32 whole = std::min(loops, u32((end - data) / 48));
+            if (whole) data = descriptors[2] == 4 ? Vertices<true>(s, k, data, whole) : Vertices<false>(s, k, data, whole);
+            loops -= whole;
+        }
         while (loops && data != end) {
             Packed(s, k, descriptors[reg], Load(data), Load(data + 8));
             data += 16;
@@ -96,6 +104,42 @@ struct GifDecode {
         }
         p.reg = reg;
         p.loops = loops;
+        return data;
+    }
+
+    /* Those loops, whole: what Packed does for each of their registers, a vertex put
+       together in registers (kept in GifState in between, each 16-byte load
+       of what 8-byte stores had just left there waited for them). */
+    template <bool kFog>
+    static const u8* Vertices(GifState& s, Sink& k, const u8* data, u32 loops) {
+        const u64 xyoffset = Offset(s), kept_uv = Uv(s);
+        const __m128i offset = _mm_set_epi32(0, 0, int(Bits(xyoffset, 32, 16)), int(Bits(xyoffset, 0, 16)));
+        const __m128i low16 = _mm_set_epi32(0, 0, 0xFFFF, 0xFFFF), low8 = _mm_set1_epi32(0xFF);
+        const __m128i stq = _mm_set_epi32(0, -1, -1, -1), fog = _mm_set_epi32(int(s.fog), 0, 0, 0);
+        const __m128i z_fog = _mm_set_epi32(0xFF, 0xFFFFFF, 0, 0), third = _mm_set_epi32(0, -1, 0, 0), fourth = _mm_set_epi32(-1, 0, 0, 0);
+        const __m128 pixel = _mm_set1_ps(1.0f / 16.0f);
+        __m128i st, rgba;
+        do {
+            st = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data));
+            rgba = _mm_and_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(data + 16)), low8);
+            const __m128i at = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + 32));
+            data += 48;
+            rgba = _mm_packs_epi32(rgba, rgba);
+            rgba = _mm_packus_epi16(rgba, rgba);                                    // the colour, four times
+            const __m128i xy = _mm_castps_si128(_mm_mul_ps(_mm_cvtepi32_ps(_mm_sub_epi32(_mm_and_si128(at, low16), offset)), pixel));
+            const __m128i depth = kFog ? _mm_and_si128(_mm_srli_epi32(at, 4), z_fog) : at;     // Z third (and F fourth)
+            Vertex& v = k.NextVertex();
+            _mm_store_si128(reinterpret_cast<__m128i*>(&v.x),
+                            _mm_or_si128(xy, _mm_or_si128(_mm_and_si128(depth, third), _mm_and_si128(rgba, fourth))));
+            _mm_store_si128(reinterpret_cast<__m128i*>(&v.s),
+                            _mm_or_si128(_mm_and_si128(st, stq), kFog ? _mm_and_si128(depth, fourth) : fog));
+            std::memcpy(&v.u, &kept_uv, 8);
+            k.PushVertex(!(_mm_extract_epi16(at, 6) & 0x8000));                     // ADC
+        } while (--loops);
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(&s.st), st);
+        const u32 q = u32(_mm_cvtsi128_si32(_mm_srli_si128(st, 8)));
+        std::memcpy(&s.q, &q, 4);
+        s.rgbaq = u32(_mm_cvtsi128_si32(rgba)) | u64(q) << 32;
         return data;
     }
 
@@ -121,16 +165,13 @@ struct GifDecode {
             case 0x2: s.st = low; s.q = AsFloat(u32(high)); break;   // Q waits for the next RGBA
             case 0x3: s.uv = Bits(low, 0, 14) | u64(Bits(low, 32, 14)) << 16; break;
             case 0x4: case 0xC: {                           // XYZF2 / XYZF3
-                const u64 value = Bits(low, 0, 16) | u64(Bits(low, 32, 16)) << 16 |
-                                  u64(Bits(high, 4, 24)) << 32 | u64(Bits(high, 36, 8)) << 56;
                 const bool adc = descriptor == 0xC || Bits(high, 47, 1);
-                Register(s, k, adc ? 0x0C : 0x04, value);
+                Position(s, k, Bits(low, 0, 16), Bits(low, 32, 16), Bits(high, 4, 24), Bits(high, 36, 8), !adc);
                 break;
             }
             case 0x5: case 0xD: {                           // XYZ2 / XYZ3
-                const u64 value = Bits(low, 0, 16) | u64(Bits(low, 32, 16)) << 16 | u64(u32(high)) << 32;
                 const bool adc = descriptor == 0xD || Bits(high, 47, 1);
-                Register(s, k, adc ? 0x0D : 0x05, value);
+                Position(s, k, Bits(low, 0, 16), Bits(low, 32, 16), u32(high), s.fog, !adc);
                 break;
             }
             case 0xA: Register(s, k, 0x0A, u64(Bits(high, 36, 8)) << 56); break;  // FOG
@@ -138,6 +179,28 @@ struct GifDecode {
             case 0xF: break;                                                    // NOP
             default: Register(s, k, descriptor, low); break; // TEX0, CLAMP
         }
+    }
+
+    /* XYOFFSET of the context PRIM (or PRMODE) names; UV as a vertex has it. */
+    static u64 Offset(const GifState& s) {
+        return s.xyoffset[(((s.prmodecont & 1) ? s.prim : s.prmode) >> 9) & 1];
+    }
+    static u64 Uv(const GifState& s) { return Bits(s.uv, 0, 14) | u64(Bits(s.uv, 16, 14)) << 32; }
+
+    /* A vertex: its position (1/16 pixels, before XYOFFSET), Z and fog, the rest
+       latched. */
+    static void Position(GifState& s, Sink& k, u32 x, u32 y, u32 z, u32 fog, bool draw) {
+        const u64 xyoffset = Offset(s);
+        const __m128i at = _mm_set_epi32(0, 0, int(y) - int(Bits(xyoffset, 32, 16)), int(x) - int(Bits(xyoffset, 0, 16)));
+        const __m128i xy = _mm_castps_si128(_mm_mul_ps(_mm_cvtepi32_ps(at), _mm_set1_ps(1.0f / 16.0f)));
+        const u64 z_rgba = z | (s.rgbaq & 0xFFFFFFFFull) << 32, q_fog = s.rgbaq >> 32 | u64(fog) << 32;
+        Vertex& v = k.NextVertex();
+        _mm_store_si128(reinterpret_cast<__m128i*>(&v.x), _mm_unpacklo_epi64(xy, _mm_set_epi64x(0, (long long)(z_rgba))));
+        _mm_store_si128(reinterpret_cast<__m128i*>(&v.s),
+                        _mm_unpacklo_epi64(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(&s.st)), _mm_set_epi64x(0, (long long)(q_fog))));
+        const u64 uv = Uv(s);
+        std::memcpy(&v.u, &uv, 8);
+        k.PushVertex(draw);
     }
 
     /* A register write: the decoding's own registers kept here, a vertex
@@ -151,22 +214,9 @@ struct GifDecode {
             case 0x03: s.uv = value; break;
             case 0x0A: s.fog = u8(value >> 56); break;
             case 0x04: case 0x05: case 0x0C: case 0x0D: {
-                // A vertex: position from the register, the rest latched.
-                const u64 prim = (s.prmodecont & 1) ? s.prim : ((s.prim & 7) | (s.prmode & ~7ull));
-                const u64 xyoffset = s.xyoffset[(prim >> 9) & 1];
-                Vertex v;
                 const bool f = address == 0x04 || address == 0x0C;
-                v.x = (float(Bits(value, 0, 16)) - float(Bits(xyoffset, 0, 16))) / 16.0f;
-                v.y = (float(Bits(value, 16, 16)) - float(Bits(xyoffset, 32, 16))) / 16.0f;
-                v.z = f ? Bits(value, 32, 24) : u32(value >> 32);
-                v.fog = f ? u8(value >> 56) : s.fog;
-                v.r = u8(s.rgbaq); v.g = u8(s.rgbaq >> 8); v.b = u8(s.rgbaq >> 16); v.a = u8(s.rgbaq >> 24);
-                v.q = AsFloat(u32(s.rgbaq >> 32));
-                v.s = AsFloat(u32(s.st));
-                v.t = AsFloat(u32(s.st >> 32));
-                v.u = Bits(s.uv, 0, 14);
-                v.v = Bits(s.uv, 16, 14);
-                k.PushVertex(v, address == 0x04 || address == 0x05);
+                Position(s, k, Bits(value, 0, 16), Bits(value, 16, 16), f ? Bits(value, 32, 24) : u32(value >> 32),
+                         f ? u32(value >> 56) : s.fog, address == 0x04 || address == 0x05);
                 break;
             }
             case 0x18: case 0x19:
