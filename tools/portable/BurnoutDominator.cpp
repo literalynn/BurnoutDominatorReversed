@@ -4,7 +4,8 @@
 // (official builds, checked against the SHA-256 below) and the project's latest release, then
 // opens the launcher's window (tools/launcher/launcher.cpp), whose program, the project's
 // source\tools\launcher.py, does everything else: the ISO, the build, the game, updates.
-// Nothing is written outside the folder, so it can be moved.
+// Nothing is written outside the folder, so it can be moved. A Git copy builds the same program for its window
+// (tools/launcher_window.py) and gives it the Python and the launcher.py to use.
 //
 // Build (the release workflow does it), with the window and raylib:
 //   cmake -S tools/launcher -B build/launcher && cmake --build build/launcher --config Release
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "bcrypt.lib")
@@ -275,6 +277,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     const fs::path exe = program(), root = exe.parent_path();
     std::error_code ignored;
     fs::remove(exe.wstring() + L".old", ignored); // the program an update replaced
+    const auto window = [](std::vector<std::string> arguments) {
+        std::vector<char *> argv;
+        for (std::string &argument : arguments)
+            argv.push_back(argument.data());
+        return launcherMain(static_cast<int>(argv.size()), argv.data());
+    };
+    if (__argc > 1) // started by a Git copy's launcher (tools/launcher_window.py), which says where its files are
+    {
+        std::vector<std::string> arguments;
+        for (int i = 0; i < __argc; ++i)
+            arguments.push_back(utf8(__wargv[i]));
+        return window(std::move(arguments));
+    }
     if (!prepared(root))
     {
         WNDCLASSW type{};
@@ -308,9 +323,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     SetEnvironmentVariableW(L"PYTHONHOME", nullptr);
     SetEnvironmentVariableW(L"PYTHONPATH", nullptr);
     const fs::path python = root / L"python" / L"pythonw.exe", script = root / L"source" / L"tools" / L"launcher.py";
-    std::string arguments[] = {"BurnoutDominator", "--python", utf8(python), "--script", utf8(script)};
-    char *argv[] = {arguments[0].data(), arguments[1].data(), arguments[2].data(), arguments[3].data(), arguments[4].data()};
-    const int code = launcherMain(5, argv);
+    const int code = window({"BurnoutDominator", "--python", utf8(python), "--script", utf8(script)});
     if (code == 3) // an update replaced this program: the new one takes over
         run(L"\"" + exe.wstring() + L"\"", root, false);
     if (code == 2) // no window could open (no OpenGL 3.3): the launcher as a page, in an Edge window

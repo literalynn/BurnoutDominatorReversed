@@ -17,8 +17,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import launcher  # noqa: E402
+import launcher_app  # noqa: E402
 import launcher_settings  # noqa: E402
 import launcher_updates as updates  # noqa: E402
+import launcher_window  # noqa: E402
 import project  # noqa: E402
 
 SETTINGS = """# Burnout Dominator Reversed settings.
@@ -47,7 +49,7 @@ class LauncherTests(unittest.TestCase):
         # A launcher of its own: an empty work folder.
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
-        patch = mock.patch.object(launcher, "work_dir", lambda: Path(work.name))
+        patch = mock.patch.object(launcher_app, "work_dir", lambda: Path(work.name))
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -69,7 +71,7 @@ class LauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             settings = Path(temp) / "settings.ini"
             settings.write_text("aspect = 4:3\n", encoding="utf-8")
-            with mock.patch.object(launcher, "SETTINGS", settings):
+            with mock.patch.object(launcher_app, "SETTINGS", settings):
                 app = launcher.Launcher("token")
                 self.assertIn({"key": "language", "value": "english"}, app.state()["settings"])
                 app.save_settings({"language": "german"})
@@ -82,7 +84,7 @@ class LauncherTests(unittest.TestCase):
             file = Path(temp) / "settings.ini"
             keys = [f"key{number}" for number in range(24)]
             file.write_text("".join(f"{key} = old\n" for key in keys), encoding="utf-8")
-            with mock.patch.object(launcher, "SETTINGS", file):
+            with mock.patch.object(launcher_app, "SETTINGS", file):
                 app = launcher.Launcher("token")
                 threads = [threading.Thread(target=app.save_settings, args=({key: "new"},)) for key in keys]
                 for thread in threads:
@@ -101,10 +103,10 @@ class LauncherTests(unittest.TestCase):
     def test_profiles_have_their_own_save_folders(self):
         with tempfile.TemporaryDirectory() as temp:
             local = Path(temp)
-            self.assertEqual(launcher.profiles(local / "profiles"), ["Default"])
+            self.assertEqual(launcher_app.profiles(local / "profiles"), ["Default"])
             (local / "profiles" / "Second run" / "saves").mkdir(parents=True)
             (local / "profiles" / "bad;name").mkdir()
-            self.assertEqual(launcher.profiles(local / "profiles"), ["Default", "Second run"])
+            self.assertEqual(launcher_app.profiles(local / "profiles"), ["Default", "Second run"])
         self.assertEqual(project.save_dir(None), project.LOCAL / "saves")
         self.assertEqual(project.save_dir("Default"), project.LOCAL / "saves")
         self.assertEqual(project.save_dir("Second run"), project.LOCAL / "profiles" / "Second run" / "saves")
@@ -130,7 +132,7 @@ class LauncherTests(unittest.TestCase):
             self.assertTrue((root / "Default" / "states" / "quick.bdrstate").is_file())
             self.assertFalse((local / "saves").exists())
             self.assertTrue((local / "profiles" / "Second run" / "saves" / "BESLES-54627-BD" / "progress").is_file())
-            self.assertEqual(launcher.profiles(root), ["Default", "Second run"])
+            self.assertEqual(launcher_app.profiles(root), ["Default", "Second run"])
             project.adopt_saves(local, root)
             project.adopt_saves(local, None)  # a Git checkout: nothing moves
             self.assertEqual(sorted(path.name for path in root.iterdir()), ["Default", "Second run"])
@@ -146,12 +148,12 @@ class LauncherTests(unittest.TestCase):
             (temp / "elsewhere" / "local" / "states" / "quick.bdrstate").write_bytes(b"state")
             # What a player may point at: another installation's local folder, a memory card folder, one save.
             for number, source in enumerate((save.parents[1], save.parent, save)):
-                launcher.copy_saves(source, temp / f"profile{number}")
+                launcher_app.copy_saves(source, temp / f"profile{number}")
                 self.assertEqual((temp / f"profile{number}" / "saves" / "BESLES-54627-BD" / "BESLES-54627-BD").read_bytes(), b"progress")
             self.assertTrue((temp / "profile0" / "states" / "quick.bdrstate").is_file())
             self.assertFalse((temp / "profile1" / "states").exists())
             with self.assertRaises(ValueError):
-                launcher.copy_saves(temp / "elsewhere", temp / "profile9")
+                launcher_app.copy_saves(temp / "elsewhere", temp / "profile9")
             self.assertTrue((save / "icon.sys").is_file())  # copied, not moved
 
             app = launcher.Launcher("token")
@@ -235,19 +237,19 @@ class LauncherTests(unittest.TestCase):
             app = launcher.Launcher("token")
             app.updates |= {"behind": True, "zip": "https://example.invalid/source.zip", "exe": "https://example.invalid/exe"}
             downloads = threading.Event()  # held until the test has looked at the state during the download
-            with mock.patch.object(launcher, "ROOT", source), mock.patch.object(updates, "launcher_exe", lambda: exe), \
+            with mock.patch.object(launcher_app, "ROOT", source), mock.patch.object(updates, "launcher_exe", lambda: exe), \
                     mock.patch.object(updates, "fetch", lambda url: downloads.wait(10) and pages[url]), \
-                    mock.patch.object(launcher, "install_status", lambda work, project: {"ISO found": False}):
+                    mock.patch.object(launcher_app, "install_status", lambda work, project: {"ISO found": False}):
                 app.update()
                 self.assertEqual(app.state()["running"], "Update")  # the launcher does not quit while it downloads
                 with self.assertRaises(ValueError):
                     app.start("Game", ["no command"])
                 downloads.set()
                 for _ in range(200):
-                    if not app.updating:
+                    if not app.job:
                         break
                     threading.Event().wait(0.05)
-            self.assertEqual(app.busy(), "")
+            self.assertIsNone(app.job)
             self.assertEqual(app.restart, [])
             self.assertEqual((source / "CHANGELOG.md").read_text(), "## 1.1.0\n")
             self.assertEqual(exe.read_bytes(), b"MZ new")
@@ -278,7 +280,7 @@ class LauncherTests(unittest.TestCase):
             settings = Path(temp) / "settings.ini"
             settings.write_text("aspect = 4:3\n", encoding="utf-8")
             (app.local / "profiles" / "Second" / "saves").mkdir(parents=True)
-            with mock.patch.object(launcher, "SETTINGS", settings):
+            with mock.patch.object(launcher_app, "SETTINGS", settings):
                 app.select("Second")
                 app.save_settings({"launcher_language": "Français", "discord": "true", "aspect": "16:9"})
                 self.assertEqual(settings.read_text(encoding="utf-8"), "aspect = 16:9\n")
@@ -329,39 +331,98 @@ class LauncherTests(unittest.TestCase):
         table = json.loads((tools / "launcher_settings.json").read_text(encoding="utf-8"))  # options show capitalized
         sources += "".join(option[:1].upper() + option[1:] + "\n" for column in table["columns"] for group in column
                            for row in group["rows"] for option in row.get("choice", []) + row.get("select", []))
-        for code, language in launcher.LANGUAGES.items():
+        for code, language in launcher_settings.LANGUAGES.items():
             for english, translated in language["text"].items():
                 self.assertEqual(english.count("{}"), translated.count("{}"), f"{code}: {english}")
                 for piece in english.split("{}"):
                     self.assertIn(piece, sources, f"{code}: {english}")
 
     def test_the_installation_says_how_far_its_step_is(self):
-        app = launcher.Launcher("token")
-        seen = []
-        for line in ("==> Checking the ISO\n", "  7 %\n", "  100 %\n", "==> Building the game\n", "-- Configuring done\n",
+        job, seen = launcher_app.Job("Installation"), []
+        for line in ("==> Work directory: C:/bdr-work\n", "==> Checking the ISO (only once, one to three minutes)\n", "  7 %\n", "  100 %\n",
+                     "==> Building the game (10 to 60 minutes depending on the processor)\n", "-- Configuring done\n",
                      "[1/200] Building CXX object a.obj\n", "[3/200] Building CXX object b.obj\n", "[200/200] Linking\n"):
-            app.write(line)
-            seen.append((app.phase, app.progress))
-        self.assertEqual(seen, [("Checking the ISO", -1), ("Checking the ISO", 7), ("Checking the ISO", 100),
-                                ("Building the game", -1), ("Building the game", -1), ("Building the game", 0),
-                                ("Building the game", 1), ("Building the game", 100)])
-        self.assertEqual(app.state()["progress"], -1)  # nothing runs
+            job.read(line)
+            seen.append((job.step(), job.progress))
+        self.assertEqual(seen, [(-1, -1), (0, -1), (0, 7), (0, 100), (3, -1), (3, -1), (3, 0), (3, 1), (3, 100)])
+        state = launcher.Launcher("token").state()  # nothing runs
+        self.assertEqual((state["running"], state["phase"], state["progress"], state["step"]), ("", "", -1, -1))
+        # Each step is told by the beginning of a line install.py prints.
+        installer = (ROOT / "tools" / "install.py").read_text(encoding="utf-8")
+        for start in (start for starts in launcher_app.STEPS.values() for start in starts):
+            self.assertIn(f'"{start}', installer)
+
+    def test_a_job_that_failed_says_why_until_the_next_one(self):
+        app = launcher.Launcher("token")
+
+        def run(code: str) -> dict:
+            app.start("Installation", [sys.executable, "-c", code])
+            with self.assertRaises(ValueError):
+                app.start("Game", [sys.executable, "-c", ""])  # one at a time
+            for _ in range(200):
+                if not app.job:
+                    break
+                threading.Event().wait(0.05)
+            return app.state()["failure"]
+
+        self.assertEqual(run("print('ERROR: first\\nmore\\nERROR: Missing:\\n  - Git'); raise SystemExit(1)"),
+                         {"title": "Installation", "text": "Missing:\n  - Git"})
+        self.assertEqual(run(""), {"title": "", "text": ""})
+        app.start("Installation", [sys.executable, "-c", "import time; time.sleep(30)"])
+        app.stop()
+        for _ in range(200):
+            if not app.job:
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(app.state()["failure"], {"title": "", "text": ""})  # the player stopped it
+
+    def test_nothing_the_launcher_starts_opens_a_console_window(self):
+        # One file starts programs for the launcher and for what it runs in its own process.
+        tools = ROOT / "tools"
+        for file in (*tools.glob("launcher*.py"), tools / "install.py", tools / "project.py", tools / "portable_toolchain.py",
+                     tools / "discord_presence.py"):
+            self.assertNotRegex(file.read_text(encoding="utf-8"), r"subprocess\.(run|Popen|call|check_\w+|getoutput|getstatusoutput)\(|os\.(system|popen|spawn)",
+                                f"{file.name}: use processes.run or processes.start")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows' console windows")
+    def test_a_program_without_a_console_starts_console_programs_hidden(self):
+        # As the launcher under pythonw: this Python has no console (DETACHED_PROCESS), its child must get a hidden one.
+        child = "import ctypes, sys; sys.exit(ctypes.windll.user32.IsWindowVisible(ctypes.windll.kernel32.GetConsoleWindow()))"
+        parent = (f"import sys; sys.path.insert(0, {str(ROOT / 'tools')!r}); import processes; "
+                  f"code = processes.run([sys.executable, '-c', {child!r}]).returncode; sys.exit(code or 5 * (processes._flags() == 0))")
+        self.assertEqual(subprocess.run([sys.executable, "-c", parent], creationflags=subprocess.DETACHED_PROCESS).returncode, 0)
+
+    @unittest.skipUnless(sys.platform == "win32", "a Git copy's window is for Windows")
+    def test_a_git_copy_builds_its_window_when_the_sources_are_newer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            with mock.patch.object(launcher_window, "PORTABLE", None):
+                self.assertFalse(launcher_window.show(work))  # the page, until there is one
+                self.assertTrue(launcher_window.outdated(work))
+                program = launcher_window.program(work)
+                program.parent.mkdir()
+                updates.replace_exe(b"MZ", program)
+                self.assertFalse(launcher_window.outdated(work))
+                __import__("os").utime(program, (0, 0))
+                self.assertTrue(launcher_window.outdated(work))
+            with mock.patch.object(launcher_window, "PORTABLE", work):  # it came with its own
+                self.assertFalse(launcher_window.outdated(work) or launcher_window.show(work))
 
     def test_installation_steps_follow_the_files(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
             lock = {"boot_path": "SLES_546.27"}
-            self.assertEqual(list(launcher.install_status(work, lock).values()), [False, False, False, False])
+            self.assertEqual(list(launcher_app.install_status(work, lock).values()), [False, False, False, False])
             (work / "generated").mkdir()
             (work / "generated" / "generation.json").write_text("{}", encoding="utf-8")
-            self.assertEqual(launcher.install_status(work, lock)["Game code generated"], True)
+            self.assertEqual(launcher_app.install_status(work, lock)["Game code generated"], True)
 
     def test_the_purge_is_offered_while_build_files_remain_and_the_game_stays_playable(self):
         with tempfile.TemporaryDirectory() as temp:
             app = launcher.Launcher("token")
             app.work = Path(temp)
             done = {"ISO found": True, "Disc files extracted": True, "Game code generated": False, "Game built": True}
-            with mock.patch.object(launcher, "install_status", lambda work, project: done):
+            with mock.patch.object(launcher_app, "install_status", lambda work, project: done):
                 self.assertEqual((app.state()["ready"], app.state()["purge"]), (True, ""))
                 (app.work / "generated").mkdir()
                 self.assertIn("translate and build the whole game again", app.state()["purge"])

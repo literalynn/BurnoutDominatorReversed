@@ -9,7 +9,7 @@ from pathlib import Path
 import secrets
 import time
 
-from launcher_updates import PORTABLE, ROOT
+from launcher_paths import PORTABLE, ROOT
 
 TOOLS = Path(__file__).parent
 

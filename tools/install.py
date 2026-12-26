@@ -19,6 +19,7 @@ import subprocess
 import sys
 
 import portable_toolchain
+import processes
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "tools" / "project.py"
@@ -143,7 +144,7 @@ def find_visual_studio() -> tuple[int, Path] | None:
     vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     if not vswhere.is_file():
         return None
-    result = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
+    result = processes.run([str(vswhere), "-latest", "-products", "*", "-requires",
                              "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-format", "json", "-utf8"],
                             capture_output=True, text=True, encoding="utf-8")
     try:
@@ -246,7 +247,7 @@ def check_prerequisites(work: Path, build_dir: Path, needed: int, download_compi
         if shutil.which("ninja"):
             toolchain["generator"] = ["--generator", "Ninja"]
         if sys.platform.startswith("linux"):
-            probe = subprocess.run(["pkg-config", "--exists", "libavcodec", "libavformat", "libswscale", "libswresample", "gl", "x11"],
+            probe = processes.run(["pkg-config", "--exists", "libavcodec", "libavformat", "libswscale", "libswresample", "gl", "x11"],
                                    capture_output=True) if shutil.which("pkg-config") else None
             if probe is None or probe.returncode:
                 problems.append("Development libraries (Ubuntu): sudo apt install pkg-config libgl-dev libx11-dev "
@@ -312,7 +313,7 @@ def recorded_iso(local: Path) -> Path | None:
 
 def iso_hint(windows: bool) -> str:
     if windows:
-        return ("Choose it in the launcher (Launcher.bat), drop it onto Installer.bat, or type  "
+        return ("Choose it in the launcher (Launcher.pyw), drop it onto Installer.bat, or type  "
                 'python tools\\install.py --iso "D:\\path\\to\\the game.iso"')
     return 'Give it with  python3 tools/install.py --iso "/path/to/the game.iso"'
 
@@ -482,7 +483,7 @@ def purge(work: Path) -> None:
 
 def project(env: dict, *arguments: str) -> None:
     command = [sys.executable, str(PROJECT), *arguments]
-    if subprocess.run(command, cwd=ROOT, env=env).returncode:
+    if processes.run(command, cwd=ROOT, env=env).returncode:
         step = " ".join([arguments[0]] + (["--game"] if "--game" in arguments else []))
         raise SetupError(f"Step failed: {step}. The full log is shown just above.")
 
@@ -491,7 +492,7 @@ def final_message(windows: bool) -> list[str]:
     if os.environ.get("BDR_PORTABLE"):
         launch = "To start the game: Play, in the launcher."
     elif windows:
-        launch = "To start the game: Play in the launcher (Launcher.bat), or double-click Play.bat."
+        launch = "To start the game: Play in the launcher (Launcher.pyw), or double-click Play.bat."
     else:
         launch = "To start the game: python3 tools/launcher.py, or python3 tools/project.py run"
     return [launch, "Keep the ISO where it is: the game reads it at every launch."]

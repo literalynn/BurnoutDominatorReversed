@@ -15,10 +15,11 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import urllib.parse
 import urllib.request
 import zipfile
+
+import processes
 
 CHANNEL = "https://aka.ms/vs/18/stable/channel"  # Visual Studio 2026, as on the PC the project is developed on
 WORKLOAD = "Microsoft.VisualStudio.Workload.VCTools"  # the Build Tools' "Desktop development with C++"
@@ -141,7 +142,7 @@ def download(folder: Path, say=print) -> None:
         (installers / Path(payload["fileName"].replace("\\", "/")).name).write_bytes(checked(payload["url"], payload["sha256"]))
     for msi in sorted(installers.glob("*.msi")):
         # An administrative installation only unpacks the files: no elevation, nothing registered.
-        code = subprocess.run(f'msiexec.exe /a "{msi}" /qn TARGETDIR="{folder}"').returncode
+        code = processes.run(f'msiexec.exe /a "{msi}" /qn TARGETDIR="{folder}"').returncode
         if code:
             raise OSError(f"msiexec could not unpack {msi.name} (code {code})")
         (folder / msi.name).unlink(missing_ok=True)  # the copy an administrative installation leaves

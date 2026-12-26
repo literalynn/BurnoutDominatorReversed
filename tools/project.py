@@ -17,6 +17,8 @@ import shutil
 import subprocess
 import sys
 
+import processes
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = json.loads((ROOT / "project.json").read_text(encoding="utf-8"))
 AUGMENTER = ROOT / "tools" / "augment_function_map.py"
@@ -80,7 +82,7 @@ def run(command: list[str], log_name: str, *, timeout: int | None = None, extra_
     env.update(extra_env or {})
     print("Running:", subprocess.list2cmdline(command), flush=True)
     with log.open("w", encoding="utf-8") as f:
-        result = subprocess.run(command, cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=timeout)
+        result = processes.run(command, cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=timeout)
     print("Log:", log, flush=True)
     if result.returncode:
         # The console may not encode every byte of a French MSBuild log.
@@ -250,7 +252,7 @@ def follow_visual_studio_update(build_dir: Path) -> None:
     # An instance that is gone is left for CMake to report.
     if not entry or not Path(entry[1].decode()).is_dir() or not vswhere.is_file():
         return
-    current = subprocess.run([str(vswhere), "-path", entry[1].decode(), "-property", "installationVersion"],
+    current = processes.run([str(vswhere), "-path", entry[1].decode(), "-property", "installationVersion"],
                              capture_output=True, text=True).stdout.strip()
     if re.fullmatch(r"[0-9.]+", current) and current.encode() != entry[2]:
         cache.write_bytes(data[:entry.start(2)] + current.encode() + data[entry.end(2):])
@@ -277,7 +279,7 @@ def shipped_vu_programs() -> Path | None:
         return None
     # Expanded again only when the manifest changes: a new entries.txt recompiles them.
     if not listing.is_file() or listing.stat().st_mtime < VU_MANIFEST.stat().st_mtime:
-        subprocess.run([sys.executable, str(ROOT / "tools" / "vu_program_manifest.py"), "expand",
+        processes.run([sys.executable, str(ROOT / "tools" / "vu_program_manifest.py"), "expand",
                         "--manifest", str(VU_MANIFEST), "--game-root", str(LOCAL / "disc"),
                         "--output", str(VU_SHIPPED)], check=True)
     return VU_SHIPPED if listing.read_text().strip() else None
@@ -347,7 +349,7 @@ def find_msbuild() -> str:
     # An instance left incomplete by an interrupted update is skipped by -latest, although its
     # MSBuild and compiler still work.
     for scope in ("-latest", "-all"):
-        found = subprocess.run([str(vswhere), scope, "-products", "*", "-requires", "Microsoft.Component.MSBuild",
+        found = processes.run([str(vswhere), scope, "-products", "*", "-requires", "Microsoft.Component.MSBuild",
                                 "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-find", "MSBuild/**/Bin/MSBuild.exe"],
                                capture_output=True, text=True).stdout.split("\n")
         if found[0].strip():
@@ -505,7 +507,7 @@ def launch(args) -> None:
     with log.open("w", encoding="utf-8") as f:
         if args.echo:
             # The launcher shows the game's output as it comes.
-            with subprocess.Popen(command, cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+            with processes.start(command, cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
                                   encoding="utf-8", errors="replace") as game:
                 for line in game.stdout:
                     f.write(line)
@@ -513,7 +515,7 @@ def launch(args) -> None:
             code = game.returncode
         else:
             try:
-                result = subprocess.run(command, cwd=WORK, stdout=f, stderr=subprocess.STDOUT, env=env,
+                result = processes.run(command, cwd=WORK, stdout=f, stderr=subprocess.STDOUT, env=env,
                                         timeout=seconds + 60 if seconds else None)
                 code = result.returncode
             except subprocess.TimeoutExpired:

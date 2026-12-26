@@ -1,4 +1,4 @@
-"""The project's folders, its changelog, and how the launcher brings both up to date from GitHub."""
+"""The project's changelog, and how the launcher brings the project up to date from GitHub."""
 from __future__ import annotations
 
 import io
@@ -10,14 +10,12 @@ import subprocess
 import urllib.request
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
-# A portable installation: one folder holds the launcher's file, this project (source/), the work
-# directory and the settings, so that the folder can be moved. BurnoutDominator.exe/.py sets it.
-PORTABLE = Path(os.environ["BDR_PORTABLE"]).resolve() if os.environ.get("BDR_PORTABLE") else None
+from launcher_paths import PORTABLE, ROOT
+import processes
+
 CHANGELOG = ROOT / "CHANGELOG.md"
 REPOSITORY = "literalynn/BurnoutDominatorReversed"
 LATEST_RELEASE = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # children never open a console window
 
 
 def changelog_entries(text: str) -> list[tuple[str, str]]:
@@ -53,8 +51,7 @@ def version_key(version: str) -> tuple[int, ...]:
 
 
 def git(*arguments: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *arguments], cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace",
-                          timeout=120, creationflags=NO_WINDOW)
+    return processes.run(["git", *arguments], cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
 
 
 def fetch(url: str) -> bytes:
@@ -132,6 +129,7 @@ def replace_exe(data: bytes, exe: Path) -> None:
         raise ValueError("the downloaded BurnoutDominator.exe is not a program")
     new, old = exe.with_name(exe.name + ".new"), exe.with_name(exe.name + ".old")
     new.write_bytes(data)
-    old.unlink(missing_ok=True)
-    exe.replace(old)
+    if exe.is_file():  # a Git copy's first one replaces nothing
+        old.unlink(missing_ok=True)
+        exe.replace(old)
     new.replace(exe)
