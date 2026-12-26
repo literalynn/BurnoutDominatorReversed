@@ -1994,6 +1994,61 @@ void register_ps2_gs_tests()
             });
         }
 
+        // The fog of a race: columns of sprites through a 16-bit view, which the hardware renderer copies in one go (Shuffle).
+        for (const auto &[name, create] : kGpuBackends)
+        {
+            tc.Run(std::string(name) + " puts the second byte of the depth into the picture's alpha", [create](TestCase &t)
+            {
+                GSRegisters regs{};
+                const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                if (!backend)
+                    return;
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+                backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                const uint64_t zbuf = 100ull | (1ull << 24); // Z24, written unless the alpha test fails
+                std::vector<uint64_t> packet = {
+                    0ull, 0xEull, // the tag, below
+                    (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_FRAME_1,
+                    zbuf, GS_REG_ZBUF_1,
+                    (63ull << 16) | (127ull << 48), GS_REG_SCISSOR_1,
+                    (1ull << 16) | (1ull << 17), GS_REG_TEST_1, // Z always passes
+                    1ull, GS_REG_PRMODECONT, // the attributes are PRIM's
+                    static_cast<uint64_t>(GS_PRIM_SPRITE), GS_REG_PRIM,
+                };
+                const auto depthAt = [](uint32_t x, uint32_t y) { return (x / 8u * 37u + y / 8u * 101u) * 0x135u & 0xFFFFFFu; };
+                const auto colourAt = [](uint32_t x, uint32_t y) { return 0x00302010u + x / 8u + (y / 8u << 8); };
+                for (uint32_t y = 0; y < 64u; y += 8u)
+                    for (uint32_t x = 0; x < 64u; x += 8u)
+                    {
+                        const uint64_t z = static_cast<uint64_t>(depthAt(x, y)) << 32;
+                        packet.insert(packet.end(), {colourAt(x, y) | 0x11000000u, GS_REG_RGBAQ,
+                                                     (x << 4) | (uint64_t(y) << 20) | z, GS_REG_XYZ2,
+                                                     ((x + 8u) << 4) | (uint64_t(y + 8u) << 20) | z, GS_REG_XYZ2});
+                    }
+                packet.insert(packet.end(), {
+                    (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT16) << 24) | (0x3FFFull << 32), GS_REG_FRAME_1,
+                    (100ull * 32u) | (1ull << 14) | (0x32ull << 20) | (6ull << 26) | (7ull << 30) | (1ull << 34) | (1ull << 35), GS_REG_TEX0_1,
+                    1ull, GS_REG_TEX1_1, // the nearest texel
+                    5ull, GS_REG_CLAMP_1,
+                    0x80ull << 32, GS_REG_TEXA,
+                    1ull | (1ull << 12) | (1ull << 16) | (1ull << 17), GS_REG_TEST_1, // alpha never passes: colour alone (FB_ONLY)
+                    static_cast<uint64_t>(GS_PRIM_SPRITE) | (1ull << 4) | (1ull << 8), GS_REG_PRIM,
+                });
+                for (uint64_t x = 8; x < 64u; x += 16u)
+                    packet.insert(packet.end(), {
+                        ((x - 8u) << 4) + 8u + (8ull << 16), GS_REG_UV, x << 4, GS_REG_XYZ2,
+                        (x << 4) + 8u + ((128ull * 16u + 8u) << 16), GS_REG_UV, ((x + 8u) << 4) | (128ull << 20), GS_REG_XYZ2});
+                packet[0] = (packet.size() / 2u - 1u) | (1ull << 15) | (1ull << 60);
+                backend->ProcessGIF(3, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                uint32_t wrong = 0u;
+                for (uint32_t y = 0; y < 64u; ++y)
+                    for (uint32_t x = 0; x < 64u; ++x)
+                        wrong += backend->ReadVram(GS_PSM_CT32, 0, 1, x, y) != (colourAt(x, y) | (depthAt(x, y) >> 8 & 0xFFu) << 24);
+                t.Equals(wrong, 0u, "each pixel keeps its colour and has its own depth's byte");
+                t.Equals(backend->ReadVram(GS_PSM_Z24, 100u * 32u, 1, 20, 20) & 0xFFFFFFu, depthAt(20, 20), "the depth stays");
+            });
+        }
+
         // paraLLEl-GS draws the strips of a race without asking each vertex for the state (draw_steady_triangles): the
         // same picture as from one register write at a time.
         for (const auto &[name, create] : kGpuBackends)

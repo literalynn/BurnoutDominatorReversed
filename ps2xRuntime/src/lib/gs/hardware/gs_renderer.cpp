@@ -2205,7 +2205,7 @@ void VulkanGsRenderer::ChannelShuffle(const GsShuffle& s) {
                            s.y1 == p.y1 && s.du == p.du && s.dv == p.dv && s.tbp == p.tbp && s.tbw == p.tbw &&
                            s.tex_psm == p.tex_psm && s.zbp == p.zbp && s.zwidth == p.zwidth &&
                            s.zheight == p.zheight && s.write16 == p.write16 && s.ta0 == p.ta0 && s.ta1 == p.ta1 &&
-                           s.aem == p.aem && s.fba == p.fba;
+                           s.aem == p.aem && s.fba == p.fba && s.in_place == p.in_place;
         const std::int32_t run = shuffle_wait_.x1 - shuffle_wait_.x0;
         const std::int32_t at = shuffle_wait_.x0 + shuffle_count_ * shuffle_period_;
         if (alike && s.x1 - s.x0 == run &&
@@ -2242,10 +2242,14 @@ void VulkanGsRenderer::RecordShuffle() {
     const std::uint32_t rx0 = std::min(px0 * 64, t.width), rx1 = std::min(px1 * 64, t.width);
     const std::uint32_t ry0 = std::min(down + py0 * 32, t.height), ry1 = std::min(down + py1 * 32, t.height);
     if (rx1 <= rx0 || ry1 <= ry0) return;
+    // [Burnout] The whole alpha byte of every pixel to visit, each from its own place in the depth buffer.
+    const bool in_place = s.in_place && s.write16 == 0xFF00 && run == 8 && period == 16 &&
+                          s.x0 == std::int32_t(px0 * 64) + 8 && s.x1 == std::int32_t(px1 * 64) &&
+                          s.y0 == std::int32_t(py0 * 64) && s.y1 == std::int32_t(py1 * 64);
     const ShuffleParams params{s.fbp * 32, s.fbw, s.view_psm, s.view_fbp * 32, rx0, ry0, rx1 - rx0, ry1 - ry0,
                                s.x0, s.y0, s.x1, s.y1, std::max(period, 1), run, s.du, s.dv, s.tbp, s.tbw, s.tex_psm,
                                s.zbp * 32, d.width, d.height, s.write16, s.ta0, s.ta1,
-                               (s.aem ? 1u : 0u) | (s.fba ? 2u : 0u), t.scale};
+                               (s.aem ? 1u : 0u) | (s.fba ? 2u : 0u) | (in_place ? 4u : 0u), t.scale};
     g_.Record([&](VkCommandBuffer cmd) {
         drawn_ = DrawState{};
         // One after another on the same image (two sprites can write the two

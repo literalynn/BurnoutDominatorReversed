@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The fast engine's fog in one copy (December 26, 2026)
+
+- `ps2xRuntime/src/lib/gs/hardware/gpu_bridge.cpp`: for its fog, a race copies the second byte of the depth into the picture's alpha, with 40 sprites through a 16-bit view. The engine has a direct way for that (`Shuffle`, written for Burnout 3), but it asked for ZMSK, and Burnout Dominator keeps the depth unwritten with an alpha test that never passes. Each frame wrote the depth buffer and the picture to local memory, decoded a 1024x1024 texture and loaded the picture back twice.
+- `gs_renderer.cpp`, `gs_renderer.h`, `shaders/shuffle.comp`: when each pixel takes the byte of its own place in the depth buffer, the shader reads it there and does not work the two memory layouts out.
+- With more than one sample per pixel the copy is as fine as the picture. Before, it had the console's resolution: light lines and dashes beside the edges of what stands against the sky.
+- `ps2xTest/src/ps2_gs_tests.cpp`: the same copy on both engines, pixel by pixel.
+- Measured on the integrated graphics of a Ryzen 7 9800X3D (two compute units), 1,500 VBlanks of a race: 10.1 s instead of 11.3 s at 1x, 25.8 s instead of 29.1 s at 4x. The pictures of six scenes are the same bit for bit at 1x.
+
 ## The fast engine with less work per triangle (December 26, 2026)
 
 - `ps2xRuntime/src/lib/gs/hardware/gs_decode.h`, `gs.h`, `gs.cpp`: the vertices of ST, RGBAQ and XYZF2 or XYZ2, more than four fifths of a race's GIF loops, are put together in registers, 16 bytes at a time, and the vertex queue moves its order instead of its vertices: each move waited for the bytes just written. A vertex's first 32 bytes are now those of the renderer. A register written with the value it had no longer counts as a change (a game writes PRIM before every strip).

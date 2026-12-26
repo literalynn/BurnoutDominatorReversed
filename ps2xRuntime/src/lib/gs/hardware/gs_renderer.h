@@ -179,6 +179,9 @@ struct GsShuffle {
     std::uint32_t write16 = 0;
     std::uint32_t ta0 = 0, ta1 = 0x80;
     bool aem = false, fba = false;
+    /* [Burnout] Each pixel is the top half of a word of the target, its texel the bottom
+       half of the depth buffer's word at the same place. */
+    bool in_place = false;
 };
 
 /* [Burnout] A picture on its way back from the GPU (GsRenderer::ReadTarget). */

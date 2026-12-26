@@ -331,7 +331,8 @@ struct Bridge {
     Owned* last_used = nullptr;
     u32 last_used_key = 0;
     // Shuffle's verdict on each place a sprite was drawn, and the layouts it reads.
-    std::map<std::tuple<u32, u32, u32, u32, u32, u32, int, int, int, int, int, int, u32, u32>, bool> shuffles;
+    struct Shuffled { bool ok, in_place; };
+    std::map<std::tuple<u32, u32, u32, u32, u32, u32, int, int, int, int, int, int, u32, u32>, Shuffled> shuffles;
     WordPixels shuffle_target, shuffle_depth;
     // ZIntoColour's pieces for each place, and its layout.
     struct ZPiece { int x0, y0, x1, y1, dx, dy; };
@@ -1272,7 +1273,8 @@ bool Shuffle(Bridge& s, const gs::Gs::DrawCall& call, const gs::Context& c, u32 
     if (Bits(test, 0, 1) && !(Bits(test, 1, 3) == 1 || (Bits(test, 1, 3) == 0 && Bits(test, 12, 2) == 1)))
         return false;                                                           // ATST ALWAYS, or NEVER with FB_ONLY
     if (Bits(test, 16, 1) && Bits(test, 17, 2) != 1) return false;              // ZTST ALWAYS
-    if (!Bits(c.zbuf, 32, 1)) return false;                                     // ZMSK
+    // [Burnout] No Z written: ZMSK, or (Burnout Dominator) the alpha test that never passes.
+    if (!Bits(c.zbuf, 32, 1) && !(Bits(test, 0, 1) && Bits(test, 1, 3) == 0)) return false;
     if (Bits(c.tex1, 5, 4)) return false;                                       // MMAG, MMIN nearest
     const gs::Vertex& a = *call.vertices[0];
     const gs::Vertex& b = *call.vertices[1];
@@ -1320,19 +1322,20 @@ bool Shuffle(Bridge& s, const gs::Gs::DrawCall& call, const gs::Context& c, u32 
     if (known == s.shuffles.end()) {
         const std::vector<u32>& tw32 = s.shuffle_target.For(t.fbp * 32, fbw, gs::PSMCT32, t.width, t.height);
         const std::vector<u32>& zw32 = s.shuffle_depth.For(z.fbp * 32, tbw, zpsm, z.width, z.height);
-        bool ok = true;
+        bool ok = true, in_place = true;
         for (int y = qy0; y < qy1 && ok; ++y)
             for (int x = qx0; x < qx1 && ok; ++x) {
                 u32 nibble = 0;
                 const u32 dst = gs::Memory::Address(fbp * 32, fbw, u32(x), u32(y), frame_psm, &nibble);
                 const u32 src = gs::Memory::Address(tbp, tbw, u32(x + du), u32(y + dv), tex_psm, &nibble);
-                ok = tw32[(dst >> 2) & ((1u << 20) - 1)] && zw32[(src >> 2) & ((1u << 20) - 1)] &&
-                     !(zpsm == gs::PSMZ24 && (src & 2));
+                const u32 to = tw32[(dst >> 2) & ((1u << 20) - 1)], from = zw32[(src >> 2) & ((1u << 20) - 1)];
+                ok = to && from && !(zpsm == gs::PSMZ24 && (src & 2));
+                in_place &= to == from && (dst & 2) && !(src & 2);
             }
         if (s.shuffles.size() > 4096) s.shuffles.clear();
-        known = s.shuffles.emplace(key, ok).first;
+        known = s.shuffles.emplace(key, Bridge::Shuffled{ok, in_place}).first;
     }
-    if (!known->second) return false;
+    if (!known->second.ok) return false;
     const u32 fbmsk = u32(c.frame >> 32);
     u32 write16 = 0;
     for (u32 k = 0; k < 5; ++k) {
@@ -1366,6 +1369,7 @@ bool Shuffle(Bridge& s, const gs::Gs::DrawCall& call, const gs::Context& c, u32 
     sh.ta1 = Bits(call.texa, 32, 8);
     sh.aem = Bits(call.texa, 15, 1) != 0;
     sh.fba = Bits(c.fba, 0, 1) != 0;
+    sh.in_place = known->second.in_place;
     s.renderer->ChannelShuffle(sh);
     // The 32-bit pages the 16-bit ones are (a page each way: 64 by 64 16-bit
     // pixels, 64 by 32 32-bit ones).

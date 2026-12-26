@@ -38,7 +38,7 @@ layout(push_constant) uniform Params {
     uint src_bp, src_bw, src_view;      // the texture: TBP (blocks), TBW, its 16-bit PSM
     uint img_bp, img_w, img_h;          // the depth buffer: base (blocks), its size in GS pixels
     uint write16;                       // the 16-bit pixel's bits written (FRAME's mask, as the GS applies it)
-    uint ta0, ta1, flags;               // TEXA; flags: 1 AEM, 2 FBA
+    uint ta0, ta1, flags;               // TEXA; flags: 1 AEM, 2 FBA, 4 in place
     uint scale;
 } p;
 
@@ -103,11 +103,25 @@ uvec2 PixelZ32(uint word, uint bp, uint bw) {
     return uvec2((page % w) * 64u + bx * 8u + x, (page / w) * 32u + by * 8u + y);
 }
 
+// The texel as the GS expands it (TEXA), written back as 16-bit colour.
+uint Out16(uint v16) {
+    const uint alpha = (v16 & 0x8000u) != 0u ? p.ta1
+                     : ((p.flags & 1u) != 0u && (v16 & 0x7FFFu) == 0u) ? 0u : p.ta0;
+    return (v16 & 0x7FFFu) | ((alpha >= 0x80u || (p.flags & 2u) != 0u) ? 0x8000u : 0u);
+}
+
 void main() {
     const uvec2 g = gl_GlobalInvocationID.xy;
     if (g.x >= p.cols * p.scale || g.y >= p.rows * p.scale) return;
     const ivec2 at = ivec2(p.rx0 * p.scale + g.x, p.ry0 * p.scale + g.y);
     if (any(greaterThanEqual(at, imageSize(target)))) return;
+    // [Burnout] Every pixel's alpha is bits 8-15 of its own depth (RecordShuffle): no layout to
+    // invert, which was most of the work on an integrated GPU.
+    if ((p.flags & 4u) != 0u) {
+        const uint out16 = Out16(ZOfDepth(texelFetch(depth, at, 0).r) & 0xFFFFu);
+        StoreTarget(at, vec4(LoadTarget(at).rgb, float(out16 >> 8u) / 255.0));
+        return;
+    }
     const uvec2 pixel = uvec2(at) / p.scale, sub = uvec2(at) % p.scale;
     const uint word = Word32(p.dst_bp, p.dst_bw, pixel);
     uint value = packUnorm4x8(LoadTarget(at));
@@ -124,10 +138,7 @@ void main() {
         const ivec2 z_at = min(ivec2(z_pixel * p.scale + sub), textureSize(depth, 0) - 1);
         const uint z = ZOfDepth(texelFetch(depth, z_at, 0).r);
         const uint v16 = (z >> (16u * (texel_half & 1u))) & 0xFFFFu;
-        // The texel as the GS expands it (TEXA), written back as 16-bit colour.
-        const uint alpha = (v16 & 0x8000u) != 0u ? p.ta1
-                         : ((p.flags & 1u) != 0u && (v16 & 0x7FFFu) == 0u) ? 0u : p.ta0;
-        const uint out16 = (v16 & 0x7FFFu) | ((alpha >= 0x80u || (p.flags & 2u) != 0u) ? 0x8000u : 0u);
+        const uint out16 = Out16(v16);
         const uint old16 = (value >> (16u * h)) & 0xFFFFu;
         const uint new16 = (old16 & ~p.write16) | (out16 & p.write16);
         value = (value & ~(0xFFFFu << (16u * h))) | (new16 << (16u * h));
