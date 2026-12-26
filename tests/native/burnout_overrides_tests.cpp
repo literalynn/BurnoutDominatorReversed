@@ -1,11 +1,14 @@
 // Checks src/burnout_overrides.cpp without the generated guest code: every
 // SDK binding resolves to the intended runtime handler, and rom0:ROMVER has the
 // layout the game's parser expects. Also the text replacement of src/burnout_texts.cpp, the
-// frame rate wrappers of src/burnout_frame_rate.cpp and the button prompts of
-// src/burnout_button_prompts.cpp and the menu art decoders of src/burnout_menu_art.cpp.
+// frame rate wrappers of src/burnout_frame_rate.cpp, the scene options of src/burnout_scene.cpp, the
+// race display of src/burnout_hud.cpp, the button prompts of src/burnout_button_prompts.cpp and the
+// menu art decoders of src/burnout_menu_art.cpp.
 #include "../../src/burnout_button_prompts.h"
 #include "../../src/burnout_frame_rate.h"
+#include "../../src/burnout_hud.h"
 #include "../../src/burnout_menu_art.h"
+#include "../../src/burnout_scene.h"
 #include "../../src/burnout_texts.h"
 #include "game_overrides.h"
 #include "ps2_runtime.h"
@@ -19,6 +22,7 @@
 #include "runtime/vblank_rate.h"
 
 #include <algorithm>
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -285,6 +289,284 @@ void testFrameRate() {
 
     ps2x::setVBlankRate(0);
     for (const uint32_t address : {kSetRate, kSetStep, kCamera, kPowf, kMenuBox, kVBlankCount})
+        g_ps2RecompiledFunctionTable[address >> 2] = nullptr;
+}
+
+// Stand-in for the game functions wrapped by src/burnout_scene.cpp: what they find when they run.
+struct SceneSeen {
+    uint8_t halfRate = 0, bloom = 0, blur = 0;
+    int32_t governor = 0;
+    float distances[5] = {}, f12 = 0.0f, f13 = 0.0f, stepTime = 0.0f;
+};
+SceneSeen g_scene;
+
+void sceneStub(uint8_t* rdram, R5900Context* ctx, PS2Runtime*) {
+    g_scene = {rdram[0x51B927], rdram[0x43E818], rdram[0x43E81A]};
+    std::memcpy(&g_scene.governor, rdram + 0x51B92C, sizeof(g_scene.governor));
+    std::memcpy(g_scene.distances, rdram + 0x43E820, sizeof(g_scene.distances));
+    g_scene.f12 = ctx->f[12];
+    g_scene.f13 = ctx->f[13];
+    std::memcpy(&g_scene.stepTime, rdram + 0x4915BC, sizeof(g_scene.stepTime));
+}
+
+void testScene() {
+    constexpr uint32_t kPreSimulation = 0x208FA8, kRace = 0x31B888, kFrontEnd = 0x31BE58, kInstances = 0x1AEF98,
+                       kShake = 0x157948, kDucker = 0x2BCA58, kAngle = 0x1F60E0;
+    constexpr uint32_t kWrapped[] = {kPreSimulation, kRace, kFrontEnd, kInstances, kShake, kDucker, kAngle};
+    const auto runtime = std::make_unique<PS2Runtime>();
+    for (const uint32_t address : kWrapped)
+        runtime->registerFunction(address, &sceneStub);
+    burnout::installScene(*runtime);
+    std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0);
+    R5900Context ctx{};
+    const auto call = [&](uint32_t address) {
+        g_ps2RecompiledFunctionTable[address >> 2](rdram.data(), &ctx, runtime.get());
+    };
+    const float stock[5] = {15.0f, 30.0f, 60.0f, 20.0f, 80.0f};
+    std::memcpy(rdram.data() + 0x412A48, stock, sizeof(stock));
+    ps2x::HostSettings& settings = ps2x::hostSettings();
+    const ps2x::HostSettings saved = settings;
+
+    // A crash: the event's logic asks for the half rate with governor type 0.
+    const auto crash = [&](int32_t players, bool smooth) {
+        settings.smoothCrashes = smooth;
+        rdram[0x51B927] = 1;
+        std::memset(rdram.data() + 0x51B92C, 0, 4);
+        std::memcpy(rdram.data() + 0x1E87A10, &players, sizeof(players));
+        call(kPreSimulation);
+    };
+    // What moves by one step a frame: a frame has two in a crash on the console, one here.
+    const auto oneStep = [&](float share, const char* what) {
+        const int32_t steps = 1;
+        const float stepTime = 0.25f;
+        float after = 0.0f;
+        std::memcpy(rdram.data() + 0x51B944, &steps, sizeof(steps));
+        std::memcpy(rdram.data() + 0x4915BC, &stepTime, sizeof(stepTime));
+        setReg(ctx, 4, 0x100000);
+        ctx.f[12] = 1.0f;
+        call(kShake);
+        check(g_scene.f12 == share, what);
+        call(kDucker);
+        std::memcpy(&after, rdram.data() + 0x4915BC, sizeof(after));
+        check(g_scene.stepTime == 0.25f * share && after == 0.25f, what);
+    };
+    crash(1, true);
+    check(g_scene.halfRate == 0 && g_scene.governor == 1, "a crash keeps the race's frame rate and governor");
+    oneStep(0.5f, "a smooth crash shakes and quietens at the console's speed");
+    crash(1, false);
+    oneStep(1.0f, "a crash at half the rate moves as the game says");
+    check(g_scene.halfRate == 1 && g_scene.governor == 0, "smooth_crashes = false leaves the console's half rate");
+    crash(2, true);
+    check(g_scene.halfRate == 1 && g_scene.governor == 0, "split screen keeps its half rate");
+
+    const int rounding = std::fegetround();
+    std::fesetround(FE_TOWARDZERO); // as the game thread
+    for (const uint32_t render : {kRace, kFrontEnd}) {
+        settings.detailDistance = 100;
+        settings.bloom = settings.motionBlur = true;
+        call(render);
+        check(g_scene.bloom == 1 && g_scene.blur == 1 && std::memcmp(g_scene.distances, stock, sizeof(stock)) == 0,
+              "the default scene is the console's");
+        settings.detailDistance = 400;
+        settings.bloom = settings.motionBlur = false;
+        call(render);
+        call(render);
+        check(g_scene.bloom == 0 && g_scene.blur == 0 && g_scene.distances[0] == 60.0f && g_scene.distances[4] == 320.0f,
+              "the switches and the distances follow the settings, once however many frames are drawn");
+    }
+    std::fesetround(rounding);
+    ctx.f[12] = 200.0f;
+    ctx.f[13] = 1000.0f;
+    call(kInstances);
+    check(g_scene.f12 == 800.0f && g_scene.f13 == 4000.0f, "scenery keeps its detailed models further away");
+    ctx.f[12] = 200.0f;
+    ctx.f[13] = 500.0f;
+    call(kInstances);
+    check(g_scene.f12 == 500.0f && g_scene.f13 == 2000.0f, "but not where its loop has dropped them already");
+
+    // The angle of view behind the car, for each player: views in use, then the blend between two.
+    const auto put = [&](uint32_t address, auto value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); };
+    for (uint32_t player = 0; player < 2; ++player) {
+        const uint32_t manager = 0x4BAA30 + player * 0x1EF0, viewport = 0x43E880 + player * 0xA0;
+        put(viewport + 0x68, manager + 0x4D0);
+        const auto angle = [&](int wanted, uint64_t inUse, float degrees) {
+            settings.fieldOfView = wanted;
+            put(manager + 0x1EB0, inUse);
+            setReg(ctx, 4, viewport);
+            ctx.f[12] = degrees;
+            call(kAngle);
+            return g_scene.f12;
+        };
+        const auto close = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+        constexpr uint64_t kBehind = 1ull << 9, kFurther = 1ull << 10, kBlend = 1ull << 24, kTakedown = 1ull << 5;
+        check(angle(90, kBehind, 90.0f) == 90.0f && angle(90, kBlend, 97.3f) == 97.3f, "the original field of view is exact");
+        check(close(angle(120, kBehind, 90.0f), 120.0f) && close(angle(100, kFurther, 90.0f), 100.0f), "field_of_view is the angle behind the car");
+        check(angle(120, kBehind, 114.0f) > 135.0f && g_scene.f12 < 145.0f, "speed widens it further");
+        check(angle(120, kTakedown, 60.0f) == 60.0f && angle(120, 0, 60.0f) == 60.0f, "the other views keep their own");
+        put(manager + 0x1AD8, 10.0f); // from the car to a takedown in a quarter of a second
+        put(manager + 0x1ADC, 0.25f);
+        put(manager + 0x1AE8, 9u);
+        put(manager + 0x1AEC, 5u);
+        put(manager + 0x1AE4, 10.0f);
+        check(close(angle(120, kBlend, 90.0f), 120.0f), "a blend starts from the wider view");
+        put(manager + 0x1AE4, 10.125f);
+        check(angle(120, kBlend, 75.0f) > 80.0f && g_scene.f12 < 105.0f, "it is between the two on the way");
+        put(manager + 0x1AE4, 10.25f);
+        check(close(angle(120, kBlend, 60.0f), 60.0f), "and ends at the other view's own angle");
+        put(manager + 0x1AE8, 31u); // from the start of a race to the car
+        put(manager + 0x1AEC, 9u);
+        put(manager + 0x1AE4, 10.0f);
+        check(close(angle(120, kBlend, 80.0f), 80.0f), "a race starts from its own first view");
+    }
+    setReg(ctx, 4, 0x43EBC0);
+    ctx.f[12] = 30.0f;
+    call(kAngle);
+    check(g_scene.f12 == 30.0f, "the other viewports keep their own");
+
+    settings = saved;
+    for (const uint32_t address : kWrapped)
+        g_ps2RecompiledFunctionTable[address >> 2] = nullptr;
+}
+
+// Stand-ins for the 2D renderer: a scene begins its packet, then draws, and the packet leaves.
+constexpr uint32_t kHudPacket = 0x48C860, kHudPacketEnd = 0x48E840;
+std::vector<float> g_hudX; // of the vertices sent, in pixels of the 640 of the screen
+
+void hudVertices(uint8_t* rdram, int count, float x) {
+    uint32_t end = 0;
+    std::memcpy(&end, rdram + kHudPacketEnd, 4);
+    // One register written by its address, then a strip: a colour and a place for each vertex.
+    const uint64_t head[4] = {1ull | (1ull << 60), 0xE, 5, 6};
+    const uint64_t strip[2] = {static_cast<uint64_t>(count) | (1ull << 58) | (2ull << 60), 0x51};
+    std::memcpy(rdram + end, head, sizeof(head));
+    std::memcpy(rdram + end + 32, strip, sizeof(strip));
+    end += 48;
+    for (int i = 0; i < count; ++i, end += 16) {
+        const uint64_t vertex[2] = {0x80808080, 0xABCD0000ull | static_cast<uint64_t>((1728.0f + x) * 16.0f)};
+        std::memcpy(rdram + end, vertex, sizeof(vertex));
+    }
+    std::memcpy(rdram + kHudPacketEnd, &end, 4);
+}
+
+void hudBeginStub(uint8_t* rdram, R5900Context*, PS2Runtime*) {
+    std::memcpy(rdram + kHudPacketEnd, &kHudPacket, 4);
+}
+
+void hudBandStub(uint8_t* rdram, R5900Context*, PS2Runtime*) {
+    for (const int count : {6, 4, 4, 4})
+        hudVertices(rdram, count, 640.0f);
+}
+
+void hudSendStub(uint8_t* rdram, R5900Context*, PS2Runtime*) {
+    uint32_t end = 0;
+    std::memcpy(&end, rdram + kHudPacketEnd, 4);
+    for (uint32_t at = kHudPacket; at < end;) {
+        at += 32;
+        const uint32_t count = rdram[at];
+        at += 16;
+        for (uint32_t i = 0; i < count; ++i, at += 16) {
+            uint32_t place = 0;
+            std::memcpy(&place, rdram + at + 8, 4);
+            check(place >> 16 == 0xABCD, "a vertex keeps its line");
+            g_hudX.push_back(static_cast<float>(place & 0xFFFF) / 16.0f - 1728.0f);
+        }
+    }
+    std::memcpy(rdram + kHudPacketEnd, &kHudPacket, 4);
+}
+
+void hudSceneStub(uint8_t*, R5900Context*, PS2Runtime*) {}
+
+void testHud() {
+    constexpr uint32_t kScene = 0x1F0820, kBegin = 0x1F1138, kBand = 0x228B00, kSend = 0x1F0CC8;
+    constexpr uint32_t kDisplay = 0x1C923B8, kSong = 0x441000, kRoot = 0x100000, kLink = 0x100100, kChildLink = 0x100200;
+    const auto runtime = std::make_unique<PS2Runtime>();
+    runtime->registerFunction(kScene, &hudSceneStub);
+    runtime->registerFunction(kBegin, &hudBeginStub);
+    runtime->registerFunction(kBand, &hudBandStub);
+    runtime->registerFunction(kSend, &hudSendStub);
+    burnout::installHud(*runtime);
+    std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0);
+    R5900Context ctx{};
+    const auto call = [&](uint32_t address) {
+        g_ps2RecompiledFunctionTable[address >> 2](rdram.data(), &ctx, runtime.get());
+    };
+    const auto put = [&](uint32_t address, auto value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); };
+    // The display's root, a part of it (at 610, 30 from the right side) and what the part holds (8
+    // to its right), each with the scale and the place on the screen of the game.
+    put(kDisplay + 0x14, kRoot);
+    put(kRoot + 0x40, 1.0f);
+    put(kRoot + 0x4C, 1.0f);
+    put(kRoot + 0x74, kLink);
+    put(kLink + 8, 610.0f);
+    put(kLink + 8 + 0x10, 1.0f);
+    put(kLink + 8 + 0x40, 1.0f);
+    put(kLink + 8 + 0x4C, 1.0f);
+    put(kLink + 8 + 0x74, kChildLink);
+    put(kChildLink + 8, 8.0f);
+    put(kChildLink + 8 + 0x10, 1.0f);
+    ps2x::HostSettings& settings = ps2x::hostSettings();
+    const ps2x::HostSettings saved = settings;
+    const auto draw = [&](uint32_t scene, bool wide, bool stretched, int32_t players, uint32_t caller, float x = 610.0f) {
+        rdram[0x43E7CD] = wide ? 1 : 0;
+        settings.stretchedHud = stretched;
+        put(0x1C92068 + 0x758, players);
+        put(kLink + 8, x);
+        put(kLink + 8 + 0x50, x); // as 0x1EC7E8 leaves them, just before the packet
+        put(kChildLink + 8 + 0x50, x + 8.0f);
+        g_hudX.clear();
+        setReg(ctx, 4, scene);
+        call(kScene);
+        setReg(ctx, 31, caller);
+        call(kBegin);
+        for (const uint32_t frame : {kLink + 8, kChildLink + 8}) {
+            float x = 0.0f;
+            std::memcpy(&x, rdram.data() + frame + 0x50, 4);
+            hudVertices(rdram.data(), 1, x);
+        }
+        call(kBand);
+        hudVertices(rdram.data(), 1, 320.0f);
+        call(kSend);
+        hudVertices(rdram.data(), 1, 0.0f); // a second packet of the scene
+        call(kSend);
+        check(g_hudX.size() == 22, "every vertex leaves");
+    };
+    const auto original = [&] {
+        return g_hudX[0] == 610.0f && g_hudX[1] == 618.0f && g_hudX[20] == 320.0f && g_hudX[21] == 0.0f;
+    };
+    constexpr uint32_t kFromScene = 0x1F0860;
+    draw(kDisplay, true, false, 1, kFromScene);
+    check(std::fabs(g_hudX[0] - 617.5f) < 0.1f, "a part keeps its distance from the side of the screen, in its proportions");
+    check(std::fabs(g_hudX[1] - g_hudX[0] - 6.0f) < 0.13f, "what a part holds follows it, three quarters as wide");
+    check(g_hudX[20] == 320.0f && g_hudX[21] == 80.0f, "the rest comes closer to the middle, in every packet");
+    check(std::all_of(g_hudX.begin() + 2, g_hudX.begin() + 20, [](float x) { return x == 640.0f; }),
+          "the black bands still reach the sides");
+    const auto placeOf = [&](float x) {
+        draw(kDisplay, true, false, 1, kFromScene, x);
+        return g_hudX[0];
+    };
+    check(std::fabs(placeOf(30.0f) - 22.5f) < 0.1f && std::fabs(placeOf(50.0f) - 37.5f) < 0.1f, "a driving message bounces by its share at the left side");
+    check(std::fabs(placeOf(246.0f) - 264.5f) < 0.1f, "and flies to the middle");
+    check(placeOf(-40.0f) < 0.0f && placeOf(720.0f) > 640.0f, "what waits outside of the screen stays outside");
+    put(0x1C939A4, kLink + 8); // the frame of the big messages
+    for (const float x : {29.0f, 67.0f, 82.0f, 200.0f})
+        check(std::fabs(placeOf(x) - (320.0f + (x - 320.0f) * 0.75f)) < 0.1f, "a big message stays centred");
+    check(placeOf(-80.0f) < 0.0f && placeOf(720.0f) > 640.0f, "a big message waits outside of the screen");
+    put(0x1C939A4, 0u);
+    draw(kDisplay, true, true, 1, kFromScene);
+    check(original(), "stretched_hud = true leaves the console's display");
+    draw(kDisplay, false, false, 1, kFromScene);
+    check(original(), "4:3 leaves the display alone");
+    draw(kDisplay, true, false, 2, kFromScene);
+    check(original(), "split screen keeps the console's display");
+    draw(0x500000, true, false, 1, kFromScene);
+    check(original(), "the other scenes are the console's");
+    draw(kDisplay, true, false, 1, 0x1A2A00);
+    check(original(), "what is drawn without a scene is the console's");
+    draw(kSong, true, false, 1, kFromScene);
+    check(g_hudX[21] == 0.0f && g_hudX[20] == 240.0f, "the song's title stays on the left");
+
+    settings = saved;
+    for (const uint32_t address : {kScene, kBegin, kBand, kSend})
         g_ps2RecompiledFunctionTable[address >> 2] = nullptr;
 }
 
@@ -693,6 +975,8 @@ int main() {
     testPcTexts();
     testFrameRate();
     testAptPace();
+    testScene();
+    testHud();
     testButtonPrompts();
     testMenuArt();
     if (g_failures) {
@@ -700,6 +984,6 @@ int main() {
         return 1;
     }
     std::cout << "Burnout override tests passed (" << std::size(kExpected)
-              << " bindings, ROM0 profile, frame rate, button prompts, menu art)\n";
+              << " bindings, ROM0 profile, frame rate, scene, race display, button prompts, menu art)\n";
     return 0;
 }

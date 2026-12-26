@@ -2,6 +2,21 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The race display in its proportions in 16:9, the field of view (December 26, 2026)
+
+- `ps2xRuntime/include/runtime/host_settings.h`, `src/lib/host_settings.cpp`, `src/lib/settings_menu.cpp`: settings.ini `stretched_hud` (false) and `field_of_view` (90, up to 120 degrees), on the Display page of the F1 menu. The game takes a change at its next frame. `ps2xTest/src/ps2_runtime_io_tests.cpp`: both round-trip.
+- Outside the upstream tree, `src/burnout_hud.cpp` (new): in 16:9 the console stretches the race's display by a third. Its parts are now moved so that what is near a side of the screen stays there, and its vertices brought to 3/4 of their distance from the middle when the game sends them; the black bands of a takedown still cross the whole screen (FINDINGS E032). `stretched_hud = true` gives the console's display back. In 4:3 and in split screen nothing changes. `src/burnout_scene.cpp` widens the angle of the camera behind the car, not that of the crash, takedown and bumper cameras; while the game goes from one to another, by the share of the first. Followed frame by frame from the start of a race to a takedown, the angle jumps at 120 only where the game itself cuts.
+- In 4:3 with the console's values, the six deterministic scenes of the section below send the same GIF packets and end with the same memory.
+- Seen in 16:9: a race, a Road Rage, a Maniac, a Drift Challenge and a Burnout Challenge. Not run: the other events and split screen. The menus and the results stay stretched.
+
+## Smooth crashes, detail distance, bloom and motion blur (December 26, 2026)
+
+- `ps2xRuntime/include/runtime/host_settings.h`, `src/lib/host_settings.cpp`, `src/lib/settings_menu.cpp`: settings.ini `smooth_crashes` (on by default), `detail_distance` (100, up to 400 percent), `bloom` and `motion_blur` (on), on a new page of the F1 menu, Effects, with `car_lights`. The game takes a change at its next frame.
+- Outside the upstream tree, `src/burnout_scene.cpp` (new) sets the engine's own switches and numbers before the game's functions read them (FINDINGS E031). `src/burnout_wrap.h` (new): what it shares with `src/burnout_frame_rate.cpp`.
+- With all four at the console's values, six deterministic scenes (race, crash replay, glacier, race start, results, car select) send the same GIF packets and end with the same EE and IOP memory as before, but for 6 words of the results screen that change from run to run.
+- A crash draws a frame a step, at 60 and at 120 frames a second. On an integrated graphics chip at 1x, the race takes 13% less time without bloom and 10% less without motion blur, with both graphics engines; `detail_distance = 400` takes 5% more with the accurate engine and 34% more with the fast one, and a crash 18 ms a frame with the accurate engine, so the game then skips some frames.
+- Not run: split screen, which keeps its half rate (read in the code, and tested on its wrapper alone).
+
 ## The IOP runs from RAM without looking up between instructions (December 26, 2026)
 
 - `ps2xIOP/src/emulator/iop_emulator.cpp`: after each instruction, the IOP looked for an interrupt, a DMA to start or to finish, a callback and a sound sample. `runInRam` finds the first cycle at which one of them is due, then runs up to it the instructions that only touch registers and RAM (`staysInRam`): none of them can change the answer. An access to a device, an import, a system call or COP0 takes the old path.

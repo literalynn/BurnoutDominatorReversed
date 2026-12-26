@@ -3,6 +3,8 @@
 #include "burnout_frame_rate.h"
 #include "burnout_menu_art.h"
 #include "burnout_profile.h"
+#include "burnout_hud.h"
+#include "burnout_scene.h"
 #include "burnout_texts.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
@@ -621,6 +623,8 @@ int main(int argc, char** argv) {
             if (!runtime.hasFunction(address) && runtime.registerFunction(address, &continueFrequencySkip))
                 g_continuation = address;
         burnout::installFrameRate(runtime);
+        burnout::installScene(runtime);
+        burnout::installHud(runtime);
         // The window keeps the shape the game draws: 16:9 while the view manager's flag (0x43E7C0
         // + 0xD) is set. The game sets it once, at boot, from the console's screen size
         // (FUN_001b48f8), and a save state keeps the flag it was saved with. Read only.

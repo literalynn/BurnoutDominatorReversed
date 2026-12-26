@@ -29,6 +29,12 @@ namespace ps2x
         bool fxaa = false;           // FXAA on the frame before it is scaled to the window
         bool hudSmoothing = true;    // the HUD's bilinear art interpolated per sample at 2x and 4x (no menu row)
         int carLights = 100;         // brightness of the cars' light glows in percent: 100 (original), 150 or 200
+        bool stretchedHud = false;   // in 16:9, the race's display a third wider, as on a console
+        int fieldOfView = 90;        // of the camera behind the car, in degrees: 90 (original) to 120
+        int detailDistance = 100;    // where cars and scenery change to simpler models, in percent: 100 (original), 200 or 400
+        bool bloom = true;           // the glow around bright parts of the picture
+        bool motionBlur = true;      // the picture's edges blurred at speed
+        bool smoothCrashes = true;   // crashes at the race's frame rate; false: half of it, as on a console
         bool gsThread = true;        // VIF1, VU1 and GS submission on a second thread
         bool fastLoading = true;     // run faster than real time while the game is silent and idle
         bool videoSkip = true;       // holding Start skips any video (runtime/video_skip.h)

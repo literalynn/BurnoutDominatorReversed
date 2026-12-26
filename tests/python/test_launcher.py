@@ -337,6 +337,13 @@ class LauncherTests(unittest.TestCase):
                 for piece in english.split("{}"):
                     self.assertIn(piece, sources, f"{code}: {english}")
 
+    def test_every_list_of_values_has_its_unit(self):
+        # The page writes a value and its unit side by side: without one it shows "90undefined".
+        table = json.loads((ROOT / "tools" / "launcher_settings.json").read_text(encoding="utf-8"))
+        for row in (row for column in table["columns"] for group in column for row in group["rows"]):
+            if "select" in row or "range" in row:
+                self.assertIn("unit", row, row["key"])
+
     def test_the_installation_says_how_far_its_step_is(self):
         job, seen = launcher_app.Job("Installation"), []
         for line in ("==> Work directory: C:/bdr-work\n", "==> Checking the ISO (only once, one to three minutes)\n", "  7 %\n", "  100 %\n",

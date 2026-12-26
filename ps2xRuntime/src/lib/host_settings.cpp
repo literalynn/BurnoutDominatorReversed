@@ -138,6 +138,18 @@ namespace ps2x
                 return parseBool(value, s.hudSmoothing);
             if (key == "car_lights")
                 return parseInt(value, 100, 200, s.carLights);
+            if (key == "stretched_hud")
+                return parseBool(value, s.stretchedHud);
+            if (key == "field_of_view")
+                return parseInt(value, 90, 120, s.fieldOfView);
+            if (key == "detail_distance")
+                return parseInt(value, 100, 400, s.detailDistance);
+            if (key == "bloom")
+                return parseBool(value, s.bloom);
+            if (key == "motion_blur")
+                return parseBool(value, s.motionBlur);
+            if (key == "smooth_crashes")
+                return parseBool(value, s.smoothCrashes);
             if (key == "gs_thread")
                 return parseBool(value, s.gsThread);
             if (key == "fast_loading")
@@ -309,6 +321,19 @@ namespace ps2x
                 "# car_lights makes the glow of every car's headlights, tail lights and indicators\n"
                 "# brighter, in percent: 100 is the original, 150 and 200 show traffic from further away.\n"
                 "car_lights = " << s.carLights << "\n"
+                "# stretched_hud shows the display of a race a third wider in 16:9, as the PS2 does.\n"
+                "stretched_hud = " << (s.stretchedHud ? "true" : "false") << "\n"
+                "# field_of_view is that of the camera behind your car, in degrees of a 4:3 picture (16:9 shows\n"
+                "# about 10 more): 90 (original) to 120.\n"
+                "field_of_view = " << s.fieldOfView << "\n"
+                "# detail_distance keeps the detailed models of cars and scenery further away, in percent:\n"
+                "# 100 is the original, 200 and 400 ask more of the graphics card.\n"
+                "detail_distance = " << s.detailDistance << "\n"
+                "# bloom is the glow around bright parts of the picture, motion_blur the blur at speed.\n"
+                "bloom = " << (s.bloom ? "true" : "false") << "\n"
+                "motion_blur = " << (s.motionBlur ? "true" : "false") << "\n"
+                "# smooth_crashes draws your crashes at the frame rate of the race. The PS2 halves it there.\n"
+                "smooth_crashes = " << (s.smoothCrashes ? "true" : "false") << "\n"
                 "\n"
                 "# gs_thread runs the PS2 graphics units (VIF1, VU1, GS) on a second CPU core.\n"
                 "gs_thread = " << (s.gsThread ? "true" : "false") << "\n"

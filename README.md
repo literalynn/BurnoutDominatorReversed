@@ -162,6 +162,8 @@ The launcher's Settings tab, the game's **F1** menu and `settings.ini` (in the i
 | `fullscreen` | false | borderless full screen |
 | `vsync`, `fps_limit` | true, 0 | display sync and cap |
 | `aspect` | 16:9 | `16:9`, `4:3` or `stretch`. With `16:9` the game draws a wider view. A change applies from the game's next start (a save state keeps the view it was saved with); until then the window keeps the shape the game draws. `stretch` fills the window with the picture |
+| `field_of_view` | 90 | how much the camera behind your car sees, in degrees of a 4:3 picture (16:9 shows about 10 more): `90` (original) to `120` |
+| `stretched_hud` | false | in 16:9 the display of a race keeps its proportions; `true` makes it a third wider, as the PS2 does |
 | `smooth_scaling` | true | bilinear enlargement |
 | `renderer` | accurate | `accurate` draws the console's picture; `fast` asks much less of the graphics card, for a picture very close to it. A change applies from the game's next start |
 | `super_sampling` | 4 | samples per pixel: 1, 2, 4, 8 or 16 (the `fast` renderer takes only the resolution from it) |
@@ -170,6 +172,10 @@ The launcher's Settings tab, the game's **F1** menu and `settings.ini` (in the i
 | `fxaa` | false | FXAA on the finished picture |
 | `hud_smoothing` | true | the HUD and the menus' art and text smooth instead of blocky at 2x and 4x |
 | `car_lights` | 100 | brightness of every car's light glows (headlights, tail lights, indicators) in percent: `100` (original), `150` or `200` to see traffic from further away |
+| `detail_distance` | 100 | how far cars and scenery keep their detailed models, in percent: `100` (original), `200` or `400`, with more work for the graphics card |
+| `bloom` | true | the glow around bright parts of the picture |
+| `motion_blur` | true | the blur at speed |
+| `smooth_crashes` | true | your crashes at the frame rate of the race; `false` halves it there, as the PS2 does |
 | `progressive_scan` | true | whole frames, no interlacing lines |
 | `gs_thread` | true | the PS2's graphics units on a second processor core |
 | `fast_loading` | true | loading screens run faster than real time |

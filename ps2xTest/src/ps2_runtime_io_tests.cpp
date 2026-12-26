@@ -834,6 +834,12 @@ void register_ps2_runtime_io_tests()
             settings.fxaa = true;
             settings.hudSmoothing = false;
             settings.carLights = 150;
+            settings.detailDistance = 400;
+            settings.fieldOfView = 110;
+            settings.stretchedHud = true;
+            settings.bloom = false;
+            settings.motionBlur = false;
+            settings.smoothCrashes = false;
             settings.adaptiveResolution = true;
             settings.renderer = "fast";
             settings.swapTriggers = true;
@@ -857,6 +863,12 @@ void register_ps2_runtime_io_tests()
             t.IsTrue(settings.fxaa, "fxaa round-trips");
             t.IsTrue(!settings.hudSmoothing, "hud_smoothing round-trips");
             t.Equals(settings.carLights, 150, "car_lights round-trips");
+            t.Equals(settings.detailDistance, 400, "detail_distance round-trips");
+            t.Equals(settings.fieldOfView, 110, "field_of_view round-trips");
+            t.IsTrue(settings.stretchedHud, "stretched_hud round-trips");
+            t.IsTrue(!settings.bloom, "bloom round-trips");
+            t.IsTrue(!settings.motionBlur, "motion_blur round-trips");
+            t.IsTrue(!settings.smoothCrashes, "smooth_crashes round-trips");
             t.IsTrue(settings.adaptiveResolution, "adaptive_resolution round-trips");
             t.Equals(settings.renderer, std::string("fast"), "renderer round-trips");
             t.IsTrue(settings.swapTriggers, "swap_triggers round-trips");

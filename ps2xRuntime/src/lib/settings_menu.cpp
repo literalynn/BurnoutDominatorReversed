@@ -33,6 +33,7 @@ namespace
         Home,
         Display,
         Graphics,
+        Effects,
         Game,
         Controls,
         Keys, // under Controls, a table of its own
@@ -44,11 +45,14 @@ namespace
         RowContinue,
         RowDisplay,
         RowGraphics,
+        RowEffects,
         RowGame,
         RowControls,
         RowQuit,
         // Display
         RowAspect,
+        RowFieldOfView,
+        RowStretchedHud,
         RowFullscreen,
         RowRefresh,
         RowSmooth,
@@ -58,7 +62,12 @@ namespace
         RowAntiAliasing,
         RowAdaptive,
         RowRenderer,
+        // Effects
+        RowDetail,
         RowCarLights,
+        RowBloom,
+        RowMotionBlur,
+        RowSmoothCrashes,
         // Game
         RowVolume,
         RowLanguage,
@@ -87,7 +96,8 @@ namespace
         static constexpr PageRows kPages[] = {
             {"Settings", RowContinue, RowAspect, Page::Home, RowContinue},
             {"Display", RowAspect, RowResolution, Page::Home, RowDisplay},
-            {"Graphics", RowResolution, RowVolume, Page::Home, RowGraphics},
+            {"Graphics", RowResolution, RowDetail, Page::Home, RowGraphics},
+            {"Effects", RowDetail, RowVolume, Page::Home, RowEffects},
             {"Game", RowVolume, RowSwapTriggers, Page::Home, RowGame},
             {"Controls", RowSwapTriggers, RowCount, Page::Home, RowControls},
             {"Keyboard and mouse", RowCount, RowCount, Page::Controls, RowKeys},
@@ -377,10 +387,13 @@ namespace
         case RowContinue: return "Continue";
         case RowDisplay: return "Display";
         case RowGraphics: return "Graphics";
+        case RowEffects: return "Effects";
         case RowGame: return "Game";
         case RowControls: return "Controls";
         case RowQuit: return "Quit";
         case RowAspect: return "Picture shape";
+        case RowFieldOfView: return "Field of view";
+        case RowStretchedHud: return "Stretched HUD";
         case RowFullscreen: return "Full screen";
         case RowRefresh: return "Frame rate";
         case RowSmooth: return "Smooth scaling";
@@ -389,7 +402,11 @@ namespace
         case RowAntiAliasing: return "Anti-aliasing";
         case RowAdaptive: return "Adaptive resolution";
         case RowRenderer: return "Graphics engine";
+        case RowDetail: return "Detail distance";
         case RowCarLights: return "Car lights";
+        case RowBloom: return "Bloom";
+        case RowMotionBlur: return "Motion blur";
+        case RowSmoothCrashes: return "Smooth crashes";
         case RowVolume: return "Sound volume";
         case RowLanguage: return "Language";
         case RowFastLoading: return "Fast loading";
@@ -438,9 +455,15 @@ namespace
             return !s.adaptiveResolution ? "Off" : ps2x::g_adaptiveResolutionStep.load() ? "On - lowered now" : "On";
         case RowRenderer: return s.renderer == "fast" ? "Fast" : "Accurate";
         case RowAspect: return s.aspect == "stretch" ? "Stretch" : s.aspect;
+        case RowFieldOfView: return s.fieldOfView == 90 ? "Original" : std::to_string(s.fieldOfView);
+        case RowStretchedHud: return onOff(s.stretchedHud);
         case RowFps: return onOff(s.showFps);
         case RowFullscreen: return onOff(IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE));
         case RowSmooth: return onOff(s.smoothScaling);
+        case RowDetail: return s.detailDistance == 100 ? "Original" : std::to_string(s.detailDistance) + "%";
+        case RowBloom: return onOff(s.bloom);
+        case RowMotionBlur: return onOff(s.motionBlur);
+        case RowSmoothCrashes: return onOff(s.smoothCrashes);
         case RowCarLights: return s.carLights == 100 ? "Original" : std::to_string(s.carLights) + "%";
         case RowVibration: return onOff(s.vibration);
         case RowSwapTriggers: return onOff(s.swapTriggers);
@@ -469,6 +492,8 @@ namespace
     {
         switch (row)
         {
+        case RowFieldOfView: return "How much the camera behind your car sees";
+        case RowStretchedHud: return "The race display a third wider in 16:9, as on a PS2";
         case RowFullscreen: return "F11 changes it at any time";
         case RowRefresh: return "The game takes it at its next menu page";
         case RowSmooth: return "Off: every pixel of the picture stays sharp";
@@ -477,7 +502,11 @@ namespace
         case RowAntiAliasing: return "Softens the edges of the picture";
         case RowAdaptive: return "Lowers the resolution while the graphics card cannot keep up";
         case RowRenderer: return "Fast asks less of the graphics card. From the next start";
+        case RowDetail: return "Cars and scenery keep their detailed models further away";
         case RowCarLights: return "How strong the cars' lights shine";
+        case RowBloom: return "The glow around bright parts of the picture";
+        case RowMotionBlur: return "The blur at speed";
+        case RowSmoothCrashes: return "Crashes at the full frame rate. Off: half of it, as on a PS2";
         case RowVolume: return "The whole game's. Music and effects have their own in its options";
         case RowLanguage: return "From the next start. A save state keeps its own";
         case RowFastLoading: return "The disc answers at once";
@@ -578,6 +607,18 @@ namespace
             s.aspect = kShapes[(index % 3 + (step < 0 ? 2 : 1)) % 3];
             break;
         }
+        case RowFieldOfView:
+        {
+            static const int kLevels[] = {90, 100, 110, 120};
+            int index = 0;
+            while (index < 4 && s.fieldOfView != kLevels[index])
+                ++index;
+            s.fieldOfView = kLevels[(index % 4 + (step < 0 ? 3 : 1)) % 4];
+            break;
+        }
+        case RowStretchedHud:
+            s.stretchedHud = !s.stretchedHud;
+            break;
         case RowFps:
             s.showFps = !s.showFps;
             break;
@@ -587,6 +628,24 @@ namespace
             break;
         case RowSmooth:
             s.smoothScaling = !s.smoothScaling;
+            break;
+        case RowDetail:
+        {
+            static const int kLevels[] = {100, 200, 400};
+            int index = 0;
+            while (index < 3 && s.detailDistance != kLevels[index])
+                ++index;
+            s.detailDistance = kLevels[(index % 3 + (step < 0 ? 2 : 1)) % 3];
+            break;
+        }
+        case RowBloom:
+            s.bloom = !s.bloom;
+            break;
+        case RowMotionBlur:
+            s.motionBlur = !s.motionBlur;
+            break;
+        case RowSmoothCrashes:
+            s.smoothCrashes = !s.smoothCrashes;
             break;
         case RowCarLights:
         {
@@ -649,6 +708,7 @@ namespace
             return;
         case RowDisplay:
         case RowGraphics:
+        case RowEffects:
         case RowGame:
         case RowControls:
             if (activate)

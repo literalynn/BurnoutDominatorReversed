@@ -9,7 +9,7 @@
 // Without a VBlank rate every wrapper only calls the original.
 #include "burnout_frame_rate.h"
 
-#include "ps2_runtime.h"
+#include "burnout_wrap.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/vblank_rate.h"
 
@@ -177,14 +177,6 @@ void aptPages(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
         return;
     }
     ctx->pc = GPR_U32(ctx, 31);
-}
-
-void wrap(PS2Runtime& runtime, uint32_t address, PS2Runtime::RecompiledFunction& original,
-          PS2Runtime::RecompiledFunction wrapper) {
-    if (runtime.hasFunction(address)) {
-        original = runtime.lookupFunction(address);
-        runtime.replaceFunction(address, wrapper);
-    }
 }
 } // namespace
 
