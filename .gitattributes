@@ -2,3 +2,4 @@
 *.jpg binary
 *.ico binary
 *.suprx binary
+*.profdata binary
