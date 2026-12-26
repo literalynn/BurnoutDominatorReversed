@@ -241,6 +241,13 @@ class InstallTests(unittest.TestCase):
         self.assertEqual([p for p in gone if p.exists()], [])
         self.assertFalse((self.work / "generated").exists() or (self.local / "backups").exists())
         install.purge(self.work)  # nothing left to delete
+        # and the game still starts, without the translated code
+        with (mock.patch.multiple(project, WORK=self.work, LOCAL=self.local, GENERATED=self.work / "generated",
+                                  checked_elf=lambda: self.local / "disc" / "SLES_546.27"),
+              mock.patch.object(project.processes, "run", return_value=mock.Mock(returncode=0)) as run,
+              mock.patch.object(sys, "argv", ["project.py", "run", "--no-iso"]), contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(project.main(), 0)
+        self.assertEqual(run.call_args.args[0][0], str(release / "burnout_dominator.exe"))
 
     def test_build_tree_helpers(self):
         build = self.root / "build"

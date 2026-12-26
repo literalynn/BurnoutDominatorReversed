@@ -467,8 +467,6 @@ def adopt_saves(local: Path | None = None, root: Path | None = None) -> None:
 
 def launch(args) -> None:
     elf = checked_elf()
-    if not (GENERATED / "generation.json").is_file():
-        raise RuntimeError("Generate code before launching")
     exe = args.exe.resolve() if args.exe else default_exe()
     command = [str(exe), str(elf)]
     if not args.no_iso:
