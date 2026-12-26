@@ -31,8 +31,8 @@ ISO_RECORD_NAME = "iso_verified.json"  # same record as project.verified_iso()
 GENERATORS = {18: "Visual Studio 18 2026", 17: "Visual Studio 17 2022"}
 GIB = 1024 ** 3
 EXTRACTION_BYTES = 4_700_000_000  # every file of the disc
-TRANSLATION_BYTES = 2 * GIB       # generated C++: about 13,500 files, 240 MB
-BUILD_BYTES = 10 * GIB            # tools, runtime and game build tree
+TRANSLATION_BYTES = GIB           # generated C++: about 13,500 files, 240 MB
+BUILD_BYTES = 4 * GIB             # tools, runtime and game build tree: 3.4 GiB measured with Visual Studio (December 2026)
 JOB_BYTES = 3 * GIB               # one compiler on the game's code (2.7 GB at most); CMake limits the VU programs'
 # Inputs that project.py generate records in generation.json. The source map
 # hash is kept in install-state.json: generation.json hashes the augmented map.
@@ -251,7 +251,7 @@ def check_prerequisites(work: Path, build_dir: Path, needed: int, download_compi
                                    capture_output=True) if shutil.which("pkg-config") else None
             if probe is None or probe.returncode:
                 problems.append("Development libraries (Ubuntu): sudo apt install pkg-config libgl-dev libx11-dev "
-                                "libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libasound2-dev libavcodec-dev "
+                                "libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libasound2-dev libsdl2-dev libavcodec-dev "
                                 "libavformat-dev libavutil-dev libswresample-dev libswscale-dev")
     if cache_entry(build_dir, "CMAKE_GENERATOR") and not toolchain["fresh"]:
         # An existing build tree keeps its generator; CMake rejects a different one.
