@@ -54,13 +54,29 @@ namespace launcher
         std::string optionLabel(const Json &row, const std::string &option)
         {
             const std::string label = capitalized(option);
-            return (row["key"].text == "launcher_language" ? label : std::string(tr(label))) + row["unit"].text;
+            const bool number = !option.empty() && std::isdigit(static_cast<unsigned char>(option[0]));
+            return (row["key"].text == "launcher_language" ? label : std::string(tr(label))) + (number ? row["unit"].text : "");
+        }
+        // A list whose last entry, "Custom", opens a box for a number of the player's.
+        bool isCustom(const Json &row)
+        {
+            const std::vector<Json> &options = row["select"].items;
+            const std::string current = g.settings.get(row["key"].text);
+            return !row["custom"].text.empty() && std::none_of(options.begin(), options.end(), [&](const Json &option) { return option.text == current; });
         }
         std::vector<std::string> optionLabels(const Json &row, const Json &options)
         {
             std::vector<std::string> labels;
             for (const Json &option : options.items)
                 labels.push_back(optionLabel(row, option.text));
+            return labels;
+        }
+
+        std::vector<std::string> selectLabels(const Json &row)
+        {
+            std::vector<std::string> labels = optionLabels(row, row["select"]);
+            if (!row["custom"].text.empty())
+                labels.emplace_back(tr("Custom"));
             return labels;
         }
 
@@ -73,7 +89,7 @@ namespace launcher
             case kRange:
                 return u(kSlider + kValue);
             case kSelect:
-                return dropdownWidth(optionLabels(row, row["select"]));
+                return dropdownWidth(selectLabels(row)) + (isCustom(row) ? u(kNear + kNumber) : 0);
             case kNumbers:
                 return row["and"].text.empty() ? u(kNumber) : u(2 * kNumber + 16) + measure(F(fText), kTimes);
             case kFreeText:
@@ -146,13 +162,19 @@ namespace launcher
             case kSelect:
             {
                 const Json &options = row["select"];
-                std::vector<std::string> labels = optionLabels(row, options);
-                const size_t other = indexIn(options) < 0 ? 1 : 0; // a value of the player's own comes first
+                std::vector<std::string> labels = selectLabels(row);
+                const float width = dropdownWidth(labels);
+                const bool custom = isCustom(row);
+                const size_t other = indexIn(options) < 0 && !custom ? 1 : 0; // a value of the player's own comes first
                 if (other)
                     labels.insert(labels.begin(), optionLabel(row, current));
-                const int i = dropdown(key, {x, y, controlWidth(row), u(kControl)}, labels, optionLabel(row, current));
-                if (i >= int(other))
+                const int i = dropdown(key, {x, y, width, u(kControl)}, labels, custom ? std::string(tr("Custom")) : optionLabel(row, current));
+                if (custom)
+                    numberBox(key, x + width + u(kNear), y, row["number"]);
+                if (i >= int(other) && size_t(i) - other < options.items.size())
                     saveSetting(key, options[size_t(i) - other].text);
+                else if (i >= int(other) && !custom)
+                    saveSetting(key, row["custom"].text);
                 break;
             }
             case kNumbers:

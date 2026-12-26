@@ -48,8 +48,9 @@ namespace ps2x
         // The console's system language, which a game reads at boot: english, french, german, spanish or italian.
         std::string language = "english";
         int volume = 100;            // sound volume in percent
-        // "60" or "50": the answer to the game's boot question. 61 to 500 answers 60
-        // and runs the game that many frames a second (Burnout: src/burnout_frame_rate.cpp).
+        // "60" or "50": the answer to the game's boot question. 61 to 1000 answers 60
+        // and runs the game that many frames a second, "unlimited" as many as the host can
+        // (Burnout: src/burnout_frame_rate.cpp).
         std::string refreshRate = "60";
         bool showFps = false;        // frames per second in a corner of the window
         // Keyboard and mouse controls: up to three inputs for each DualShock 2 button, in the

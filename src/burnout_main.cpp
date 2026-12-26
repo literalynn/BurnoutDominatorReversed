@@ -347,8 +347,8 @@ void goToPage(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
         }
     };
     const uint32_t wanted = rate == "50" ? 2u : 0u; // 60 Hz for higher frame rates too
-    const int asked = std::atoi(rate.c_str());
-    const uint32_t frameRate = asked > 60 ? static_cast<uint32_t>(asked) : 0u;
+    const uint32_t asked = rate == "unlimited" ? burnout::unlimitedRate(burnout::raceCapacity(), ps2x::vblankRate()) : static_cast<uint32_t>(std::atoi(rate.c_str()));
+    const uint32_t frameRate = asked > 60 ? asked : 0u;
     const auto hz = [](uint32_t mode, uint32_t perSecond) {
         return perSecond ? std::to_string(perSecond) : std::string(mode == 2 ? "50" : "60");
     };

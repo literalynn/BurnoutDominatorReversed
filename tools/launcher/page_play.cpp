@@ -72,7 +72,7 @@ namespace launcher
                 return {"Burnout Dominator", std::string(tr("Ready.")), tr("Play"), kPrimary, iPlay, true, [] { act("play", body({{"profile", g.profile}})); }};
             const Json &offer = s["compiler"];
             const bool offered = !offer["text"].text.empty();
-            return {tr("Install the game"), std::string(tr("Choose your disc image: the launcher does the rest, in 30 to 90 minutes.")),
+            return {tr("Install the game"), std::string(tr("Choose your disc image: the launcher does the rest, in 10 to 30 minutes.")),
                     offered ? tr("Accept the licence and download") : tr("Install"), kPrimary, iUpdates,
                     given(g.iso) && (!offered || !offer["licence"].text.empty()), [] { install(g.iso.text); }};
         }
@@ -128,7 +128,7 @@ namespace launcher
 
         float steps(float x, float y, float w)
         {
-            static const char *const lasts[] = {"", "4.7 GB, a few minutes", "A few minutes", "10 to 60 minutes"};
+            static const char *const lasts[] = {"", "4.7 GB, a few minutes", "A few minutes", "2 to 15 minutes"};
             const std::vector<Json::Field> &list = g.state["steps"].fields;
             const float mark = u(26), textX = x + mark + u(16), textW = w - mark - u(16), gap = u(20);
             const int at = step();
@@ -167,17 +167,46 @@ namespace launcher
             return h;
         }
 
-        // Without a C++ compiler, the launcher offers to download one: Install then does it.
-        float compilerOffer(const Json &offer, float x, float y, float w)
+        bool componentMissing()
         {
-            float h = paragraph(F(fText), offer["text"].text, x, y, w, kText) + u(12);
-            if (!offer["licence"].text.empty())
+            const std::vector<Json> &parts = g.state["components"].items;
+            return std::any_of(parts.begin(), parts.end(), [](const Json &part) { return !part["ready"].yes(); });
+        }
+
+        // What builds the game. Installing the game downloads what is missing too.
+        float components(float x, float y, float w)
+        {
+            const Json &offer = g.state["compiler"]; // without a C++ compiler: what the download is, and its licence
+            const bool offered = !offer["text"].text.empty(), licence = !offer["licence"].text.empty();
+            const float mark = u(26);
+            float h = 0;
+            for (const Json &part : g.state["components"].items)
             {
-                if (button(x, y + h, tr("Licence terms")))
-                    api("licence");
-                h += u(kControl + 12);
+                if (h > 0)
+                {
+                    rule(x, y + h + u(16), w);
+                    h += u(33);
+                }
+                h += row(x, y + h, w, part["name"].text, part["text"].text, mark, mark, [&](float cx, float cy) {
+                    const Vector2 centre{cx + mark / 2, cy + mark / 2};
+                    if (!part["ready"].yes())
+                        return ring(centre, mark / 2, u(1.5f), kTrack);
+                    disc(centre, mark / 2, kTrack);
+                    icon(iCheck, centre, kText, 18);
+                });
             }
-            return h + hint(offer["hint"].text, x, y + h, w);
+            if (!componentMissing())
+                return h;
+            h += u(20);
+            if (offered)
+                h += paragraph(F(fText), offer["text"].text, x, y + h, w, kText) + u(12);
+            const std::string_view get = offered ? tr("Accept the licence and install them") : tr("Install them");
+            if (button(x, y + h, get, kPlain, !busy() && (!offered || licence)))
+                act("components");
+            if (licence && button(x + buttonWidth(get) + u(kNear), y + h, tr("Licence terms"), kQuiet))
+                api("licence");
+            h += u(kControl);
+            return offered ? h + u(12) + hint(offer["hint"].text, x, y + h + u(12), w) : h;
         }
 
         // --- Once it is installed ---------------------------------------------------------
@@ -301,8 +330,8 @@ namespace launcher
         y += hero(x, y, w) + u(kGap);
         if (const Json &failed = s["failure"]; !failed["title"].text.empty())
             y += failure(failed, x, y, w) + u(kGap);
-        if (const Json &offer = s["compiler"]; !offer["text"].text.empty())
-            y += card(x, y, w, "", [&](float cx, float cy, float cw) { return compilerOffer(offer, cx, cy, cw); }) + u(kGap);
+        if (!s["components"].items.empty() && (!s["ready"].yes() || componentMissing()))
+            y += card(x, y, w, tr("System components"), components) + u(kGap);
         if (!s["ready"].yes() || step() >= 0)
             y += card(x, y, w, "", steps) + u(kGap);
         else

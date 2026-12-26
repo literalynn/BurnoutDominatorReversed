@@ -11,8 +11,10 @@
 
 #include "burnout_wrap.h"
 #include "ps2_runtime_macros.h"
+#include "runtime/ee_scheduler.h"
 #include "runtime/vblank_rate.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -22,6 +24,7 @@ namespace {
 constexpr uint32_t kPalFlag = 0x432E98;     // byte, 1 when the game runs at 50 Hz
 constexpr uint32_t kCameraRate = 0x3C18C0;  // 60.0f, read by the camera only
 constexpr uint32_t kStepSeconds = 0x4915BC; // dt, float
+constexpr uint32_t kGameState = 0x51B908;   // the state's class: 0x4C1B70 in a race, 0x4C1B38 in the front end
 
 PS2Runtime::RecompiledFunction g_setRate = nullptr;
 PS2Runtime::RecompiledFunction g_setStep = nullptr;
@@ -32,6 +35,9 @@ PS2Runtime::RecompiledFunction g_vblankCount = nullptr;
 PS2Runtime::RecompiledFunction g_aptStep = nullptr;
 PS2Runtime::RecompiledFunction g_aptInput = nullptr;
 PS2Runtime::RecompiledFunction g_aptPages = nullptr;
+PS2Runtime::RecompiledFunction g_governor = nullptr;
+
+double g_raceCapacity = 0.0; // VBlanks a second the host could hold in the race, smoothed; 0: not measured
 
 // Apt's pace (aptStep): console steps since Apt last ran, in units of 1 / (steps a second).
 uint32_t g_aptElapsed = 0;
@@ -118,6 +124,20 @@ void vblankCount(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
         SET_GPR_U32(ctx, 2, static_cast<uint32_t>(uint64_t(GPR_U32(ctx, 2)) * consoleRate(rdram) / rate));
 }
 
+// 0x1E6728(a0 = governor), once a frame, says how many steps it runs. In a race, the host's work for a frame
+// against the VBlank period gives how many it could do: averaged over about two seconds.
+void governor(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    const uint32_t rate = ps2x::vblankRate();
+    uint32_t state = 0;
+    std::memcpy(&state, rdram + kGameState, sizeof(state));
+    const double load = rate && state == 0x4C1B70u ? runtime->eeScheduler().frameLoad() : 0.0;
+    if (load > 0.0) {
+        const double capacity = rate / load;
+        g_raceCapacity += (capacity - g_raceCapacity) * (g_raceCapacity > 0.0 ? std::min(1.0, 0.5 / rate) : 1.0);
+    }
+    g_governor(rdram, ctx, runtime);
+}
+
 // The front end and the in-game menus are Apt movies (EA's Flash player, FINDINGS.md E029). Once a
 // frame, 0x2462F0(f12 = dt x steps, a0 = the Apt manager 0x1CA5370) sends the pad's presses to Apt
 // (0x248208), gives Apt the elapsed milliseconds (one movie frame per 33 ms) and runs the page logic
@@ -180,6 +200,20 @@ void aptPages(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 }
 } // namespace
 
+// Above what the host can draw, frames come late and the governor runs more steps in some of them: that
+// costs little (FINDINGS.md E023), while a rate below it wastes frames. A small change is not worth one.
+// shortcut: the first race of a session runs at 240, until its measure can be kept from one session to the next.
+uint32_t unlimitedRate(double capacity, uint32_t current) {
+    if (capacity <= 0.0)
+        return 240;
+    const double wanted = std::clamp(capacity * 1.25, 120.0, 1000.0);
+    return std::abs(wanted - current) < current * 0.15 ? current : static_cast<uint32_t>(std::lround(wanted / 10.0)) * 10u;
+}
+
+double raceCapacity() {
+    return g_raceCapacity;
+}
+
 void installFrameRate(PS2Runtime& runtime) {
     wrap(runtime, 0x1E68A0, g_setRate, setRate);
     wrap(runtime, 0x1E6668, g_setStep, setStep);
@@ -190,5 +224,6 @@ void installFrameRate(PS2Runtime& runtime) {
     wrap(runtime, 0x2462F0, g_aptStep, aptStep);
     wrap(runtime, 0x248208, g_aptInput, aptInput);
     wrap(runtime, 0x247C88, g_aptPages, aptPages);
+    wrap(runtime, 0x1E6728, g_governor, governor);
 }
 } // namespace burnout

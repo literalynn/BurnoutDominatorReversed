@@ -67,12 +67,12 @@ Smaller PCs have barely been tested: your reports are welcome.
 
 ## Install
 
-The game is compiled on your PC, once. It takes 15 minutes on the PC above; count on 30 to 90 minutes on most others.
+The game is compiled on your PC, once. It takes 4 minutes on the PC above; count on 10 to 30 minutes on most others.
 
 ### Windows
 
 1. Download **[BurnoutDominator.exe](https://github.com/literalynn/BurnoutDominatorReversed/releases/latest/download/BurnoutDominator.exe)** into an empty folder and start it. It downloads what it needs into that folder, then opens the launcher.
-2. Choose your ISO and press **Install**. Without Visual Studio on your PC, the button is **Accept the licence and download** instead: read Microsoft's **Licence terms**, then press it. The launcher downloads Microsoft's compiler (500 MB) and goes on with the installation.
+2. Choose your ISO and press **Install**. Without Visual Studio on your PC, the button is **Accept the licence and download** instead: read Microsoft's **Licence terms**, then press it. The launcher downloads what builds the game (Microsoft's C++ Build Tools, 500 MB, and Clang, 75 MB) and goes on with the installation.
 3. When it is done, press **Play**. Keep the ISO where it is: the game reads it each time it runs.
 
 The file is not signed, so Windows SmartScreen may stop it: choose *More info*, then *Run anyway*. Nothing is installed in Windows itself: everything stays in the folder.
@@ -167,7 +167,7 @@ The file is in the installation folder (in a Git copy, at the root of the reposi
 | `stretched_hud` | false | in 16:9, `true` makes the display of a race a third wider, as the PS2 does |
 | `fullscreen` | false | borderless full screen |
 | `window_width`, `window_height` | 1280, 720 | the window's size at the start |
-| `refresh_rate` | 60 | frames the game computes a second: `50` or `60` as on a console, up to `500`, with more work for the processor. Applies at the game's next menu page, not during a race |
+| `refresh_rate` | 60 | frames the game computes a second: `50` or `60` as on a console, any number up to `1000`, or `unlimited`: as many as your PC can draw, measured in each race for the next one. More frames are more work for the processor. Applies at the game's next menu page, not during a race |
 | `vsync` | true | vertical sync |
 | `fps_limit` | 0 | most frames shown a second; `0` for no limit |
 | `show_fps` | false | frames a second in the corner |

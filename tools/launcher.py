@@ -105,7 +105,7 @@ def serve(arguments: argparse.Namespace) -> int:
         threading.Thread(target=app.replace_old_exe, daemon=True).start()
     if arguments.install and install_status(app.work, app.project)["ISO found"]:
         app.install()
-    else:
+    elif not app.finish_update():
         threading.Thread(target=app.build_window, daemon=True).start()
     started = time.monotonic()
     while True:

@@ -77,7 +77,9 @@ namespace launcher
         // tools/launcher.py for this folder: the one still running (the game outlives the window), or a new one.
         bool startBackend(Link &link, const fs::path &session, const std::string &python, const std::string &script)
         {
-            if (link.readSession(session) && link.post("state", "{}", 5000)["error"].text.empty())
+            // One that has ended refuses the connection at once. One that is slow to answer, on a busy PC after an update,
+            // is starting the installation: a second one would not.
+            if (link.readSession(session) && link.post("state", "{}", 60000)["error"].text.empty())
                 return true;
             link.useNewAddress();
             const std::u8string file = session.u8string();

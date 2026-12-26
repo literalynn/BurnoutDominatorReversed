@@ -6,6 +6,7 @@
 #include "runtime/gs_worker.h"
 #include "runtime/gs/gif_packet_filter.h"
 #include "runtime/ps2_ipu.h"
+#include "runtime/settings_menu.h"
 #include "ps2x/iop/iop_subsystem.h"
 #include "ps2x/state_archive.h"
 #include "Kernel/Syscalls/Helpers/State.h"
@@ -530,10 +531,12 @@ void PS2Runtime::serviceStateRequest()
             std::filesystem::rename(temporary, request.file);
             std::cout << "[state] saved " << request.file.string() << " at vsync " << vsync << " ("
                       << archive.data().size() / (1024u * 1024u) << " MiB)" << std::endl;
+            ps2x::showNotice("State saved");
         }
         catch (const std::exception &error)
         {
             std::cout << "[state] save failed: " << error.what() << std::endl;
+            ps2x::showNotice("The state could not be saved");
         }
         return;
     }
@@ -561,6 +564,9 @@ void PS2Runtime::serviceStateRequest()
     {
         // Nothing was changed yet: the game keeps running.
         std::cout << "[state] load failed: " << error.what() << std::endl;
+        std::error_code ignored;
+        ps2x::showNotice(std::filesystem::exists(request.file, ignored) ? "The saved state could not be read"
+                                                                        : "No saved state yet");
         return;
     }
     try
@@ -571,6 +577,7 @@ void PS2Runtime::serviceStateRequest()
             throw std::runtime_error("save state has trailing data");
         std::cout << "[state] loaded " << request.file.string() << " (vsync " << m_eeScheduler->currentVSyncTick()
                   << ")" << std::endl;
+        ps2x::showNotice("State loaded");
     }
     catch (const std::exception &error)
     {

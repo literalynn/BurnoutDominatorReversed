@@ -16,7 +16,7 @@ import time
 import webbrowser
 import zipfile
 
-from launcher_paths import ROOT  # first: install.py and project.py read the environment it sets
+from launcher_paths import PORTABLE, ROOT  # first: install.py and project.py read the environment it sets
 import discord_presence
 import install
 import launcher_desktop as desktop
@@ -140,26 +140,33 @@ class Launcher:
         self.front = 0  # bumped when the launcher is started again: the open window comes to the front
         self.missing = ""  # what the installation lacks, for the page's alert
         self.compiler: dict = {}  # the offer to download the C++ compiler, when Windows has none
+        self.components: list[dict] = []  # what builds the game on Windows, and whether it is there
         self.window_build = threading.Lock()  # one at a time
         self.game_started: float | None = None
         self.presence = discord_presence.Presence(DISCORD_APPLICATION_ID) if DISCORD_APPLICATION_ID else None
         self.check()
 
     def check(self) -> None:
-        """What the installation lacks, `missing` and `compiler`."""
+        """What the installation lacks, `missing` and `compiler`, and its `components`."""
+        folder, tools = self.work / "toolchain", {}
         try:
-            install.check_prerequisites(self.work, self.work / "build", 0)
+            tools = install.check_prerequisites(self.work, self.work / "build", 0)
             problems, compiler = [], False
         except install.SetupError as error:
             problems, compiler = getattr(error, "problems", [str(error)]), getattr(error, "compiler", False)
+        if os.name == "nt":
+            self.components = [
+                {"name": "Microsoft's C++ Build Tools", "ready": not compiler,
+                 "text": f"The C++ library and the Windows SDK, about {portable_toolchain.DOWNLOAD_MB} MB." if compiler else
+                         "Those of Visual Studio." if tools.get("studio") else f"In {folder}."},
+                {"name": "Clang and Ninja", "ready": portable_toolchain.clang_ready(self.work / "clang"),
+                 "text": f"They build the game in minutes, about {portable_toolchain.CLANG_MB} MB."}]
         self.missing = "\n".join([*problems, "Install what is missing, then start the launcher again."]) if problems else ""
         if not compiler:
             self.compiler = {}
         elif not self.compiler:
-            folder = self.work / "toolchain"
-            self.compiler = {"text": f"No C++ compiler found. The launcher can download Microsoft's C++ Build Tools, CMake "
-                                     f"and Ninja into {folder} (about {portable_toolchain.DOWNLOAD_MB} MB). Nothing is "
-                                     "installed on the system; deleting the folder removes them.",
+            self.compiler = {"text": f"No C++ compiler found. The launcher can download Microsoft's C++ Build Tools and CMake "
+                                     f"into {folder}. Nothing is installed on the system; deleting the folder removes them.",
                              "hint": "Or install Visual Studio 2026 or 2022 with \"Desktop development with C++\" yourself, "
                                      "then start the launcher again.",
                              "licence": ""}
@@ -237,7 +244,7 @@ class Launcher:
             return ""
         return (f"Deletes the translated game code and the build files in {self.work} (about "
                 f"{(install.TRANSLATION_BYTES + install.BUILD_BYTES) // install.GIB} GB). The game stays playable, but "
-                "the next update has to translate and build the whole game again (30 to 90 minutes) instead of "
+                "the next update has to translate and build the whole game again (5 to 30 minutes) instead of "
                 "only what changed.")
 
     def state(self) -> dict:
@@ -256,6 +263,7 @@ class Launcher:
             "purge": say(self.purge_offer(steps.get("Game built", False))),
             "missing": "\n".join(map(say, self.missing.split("\n"))),
             "compiler": {key: say(text) for key, text in self.compiler.items()},
+            "components": [{"name": say(part["name"]), "text": say(part["text"]), "ready": part["ready"]} for part in self.components],
             "running": say(job.title), "phase": say(job.phase), "progress": job.progress,
             "playing": job.title == "Game", "failure": {key: say(text) for key, text in self.failure.items()},
             "profiles": self.profiles(), "profile": self.profile(), "saves": str(self.root or ""),
@@ -325,11 +333,33 @@ class Launcher:
 
     def install(self, iso: str = "", download_compiler: bool = False) -> None:
         """The installation; with `download_compiler`, the player accepted Microsoft's licence terms."""
+        version = updates.installed_version()
+
         def done(code: int) -> None:
+            self.remember(**{"built" if code == 0 else "tried": version})
             self.check()
             threading.Thread(target=self.build_window, daemon=True).start()  # the compiler may have come with it
 
         self.start("Installation", tool("install.py", "--iso", iso.strip(), *["--download-compiler"] * download_compiler), done)
+
+    def update_unfinished(self) -> bool:
+        """Whether the game is still the one from before an update: this launcher is new, but nothing built the game since."""
+        game, saved = install.find_game(self.work / "build"), self.saved()
+        if not PORTABLE or not game:
+            return False  # in a Git copy, the player pulls and builds when they want to
+        if "built" in saved:
+            return saved["built"] != updates.installed_version()
+        return game.stat().st_mtime < updates.CHANGELOG.stat().st_mtime  # built before the launcher kept the version
+
+    def finish_update(self) -> bool:
+        """Build the game an update left behind, once: an installation that failed or was stopped waits for the player."""
+        if not self.update_unfinished():
+            return False
+        if self.saved().get("tried") != updates.installed_version() and install_status(self.work, self.project)["ISO found"]:
+            self.install()
+            return True
+        self.failure = {"title": "Installation", "text": "The game is still the one from before the update: press Build again."}
+        return False
 
     def licence(self) -> str:
         """The address of Microsoft's licence terms, which the player accepts by downloading the compiler."""
@@ -343,6 +373,13 @@ class Launcher:
     def download_compiler(self, iso: str) -> None:
         self.licence()
         self.install(iso, download_compiler=True)
+
+    def install_components(self) -> None:
+        """Download what builds the game, and nothing else; the page shows Microsoft's licence terms before."""
+        if self.compiler:
+            self.licence()
+        self.start("System components", tool("install.py", "--components", *["--download-compiler"] * bool(self.compiler)),
+                   lambda _code: self.check())
 
     def purge(self) -> None:
         self.start("Freeing disk space", tool("install.py", "--purge"))
@@ -490,6 +527,7 @@ class Launcher:
             "browse-saves": lambda: {"path": desktop.choose(True, self.words())},
             "install": lambda: self.install(given("iso")),
             "download-compiler": lambda: self.download_compiler(given("iso")),
+            "components": self.install_components,
             "licence": self.open_licence,
             "purge": self.purge,
             "play": lambda: self.play(given("profile")),

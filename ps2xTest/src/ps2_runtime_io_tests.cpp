@@ -847,7 +847,7 @@ void register_ps2_runtime_io_tests()
             settings.videoSkip = false;
             settings.aspect = "4:3";
             settings.volume = 40;
-            settings.refreshRate = "144";
+            settings.refreshRate = "unlimited";
             settings.buttonPrompts = "xbox";
             settings.language = "italian";
             settings.keys[4] = {ps2x::kMouseInput, 'J', ps2x::kMouseWheelDown};
@@ -876,7 +876,7 @@ void register_ps2_runtime_io_tests()
             t.IsTrue(!settings.videoSkip, "video_skip round-trips");
             t.Equals(settings.aspect, std::string("4:3"), "aspect round-trips");
             t.Equals(settings.volume, 40, "volume round-trips");
-            t.Equals(settings.refreshRate, std::string("144"), "a frame rate above 60 round-trips");
+            t.Equals(settings.refreshRate, std::string("unlimited"), "an unlimited frame rate round-trips");
             t.Equals(settings.buttonPrompts, std::string("xbox"), "button_prompts round-trips");
             t.Equals(settings.language, std::string("italian"), "language round-trips");
             t.Equals(settings.keys[4][0], ps2x::kMouseInput, "a mouse button binding round-trips");
@@ -887,7 +887,7 @@ void register_ps2_runtime_io_tests()
             {
                 std::ofstream file(path);
                 file << "window_width = 2560  # QHD\nsuper_sampling = 3\nunknown = 1\nfullscreen = yes\n"
-                        "key_l1 = F2 mouse_right\nkey_r1 = NOPE\nrefresh_rate = 501\nrefresh_rate = ask\n"
+                        "key_l1 = F2 mouse_right\nkey_r1 = NOPE\nrefresh_rate = 1001\nrefresh_rate = ask\n"
                         "button_prompts = keyboard\nbutton_prompts = gamecube\n";
             }
             errors.clear();
@@ -898,9 +898,9 @@ void register_ps2_runtime_io_tests()
             t.Equals(settings.keys[8][1], ps2x::kMouseInput + 1, "input names ignore case");
             t.IsTrue(errors.find(":6:") != std::string::npos, "an unknown input name is reported");
             t.Equals(settings.superSampling, 8, "an invalid sample count is ignored");
-            t.IsTrue(errors.find(":7:") != std::string::npos && settings.refreshRate == "144",
-                     "a frame rate above 500 is reported and ignored");
-            t.IsTrue(errors.find(":8:") != std::string::npos && settings.refreshRate == "144",
+            t.IsTrue(errors.find(":7:") != std::string::npos && settings.refreshRate == "unlimited",
+                     "a frame rate above 1000 is reported and ignored");
+            t.IsTrue(errors.find(":8:") != std::string::npos && settings.refreshRate == "unlimited",
                      "ask, no longer offered, is reported and ignored");
             t.IsTrue(errors.find(":10:") != std::string::npos && settings.buttonPrompts == "keyboard",
                      "an unknown button_prompts device is reported and ignored");

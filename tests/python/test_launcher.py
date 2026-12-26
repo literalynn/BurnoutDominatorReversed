@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -259,6 +260,33 @@ class LauncherTests(unittest.TestCase):
                 updates.replace_exe(b"<html>", exe)
             self.assertEqual(exe.read_bytes(), b"MZ new")
 
+    def test_a_launcher_finishes_an_update_that_did_not_build_the_game(self):
+        with tempfile.TemporaryDirectory() as temp:
+            changelog, app = Path(temp) / "CHANGELOG.md", launcher.Launcher("token")
+            game = app.work / "build" / "ps2xRuntime" / "burnout_dominator.exe"
+            game.parent.mkdir(parents=True)
+            game.write_bytes(b"")
+            changelog.write_text("## 1.1.0\n", encoding="utf-8")
+            os.utime(changelog, (game.stat().st_mtime + 60,) * 2)  # the update came after the build
+            exits = []
+            with mock.patch.object(updates, "CHANGELOG", changelog), mock.patch.object(launcher_app, "PORTABLE", Path(temp)), \
+                    mock.patch.object(launcher_app, "install_status", lambda work, project: {"ISO found": True}), \
+                    mock.patch.object(app, "build_window"), \
+                    mock.patch.object(app, "start", lambda title, command, done: done(exits.pop(0))):
+                with mock.patch.object(launcher_app, "PORTABLE", None):
+                    self.assertFalse(app.finish_update())  # a Git copy: the player's own business
+                exits = [1]
+                self.assertTrue(app.finish_update())
+                self.assertFalse(app.finish_update())  # it failed: not again by itself
+                self.assertIn("Build again", app.failure["text"])
+                exits = [0]
+                app.install()
+                self.assertFalse(app.update_unfinished())
+                changelog.write_text("## 1.2.0\n", encoding="utf-8")
+                exits = [0]
+                self.assertTrue(app.finish_update())
+                self.assertFalse(app.finish_update())
+
     def test_the_one_file_downloads_the_project_next_to_itself_and_starts_its_launcher(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp).resolve() / "game"
@@ -347,7 +375,7 @@ class LauncherTests(unittest.TestCase):
     def test_the_installation_says_how_far_its_step_is(self):
         job, seen = launcher_app.Job("Installation"), []
         for line in ("==> Work directory: C:/bdr-work\n", "==> Checking the ISO (only once, one to three minutes)\n", "  7 %\n", "  100 %\n",
-                     "==> Building the game (10 to 60 minutes depending on the processor)\n", "-- Configuring done\n",
+                     "==> Building the game (2 to 15 minutes depending on the processor)\n", "-- Configuring done\n",
                      "[1/200] Building CXX object a.obj\n", "[3/200] Building CXX object b.obj\n", "[200/200] Linking\n"):
             job.read(line)
             seen.append((job.step(), job.progress))

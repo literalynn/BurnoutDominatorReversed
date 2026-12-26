@@ -36,6 +36,8 @@ void drawSettingsOverlay(uint64_t framesShown);
 // A short notice in the bottom right corner in the menu's style, with an orange bar filled to
 // progress (0..1, 0 = none). Window thread.
 void drawCornerNotice(const std::string &text, float progress);
+// The same notice for two seconds: a save state made or loaded. From any thread.
+void showNotice(const std::string &text);
 
 // Art and sounds a game can lend the menu so that it looks and sounds like its own menus. Anything
 // left empty is drawn as without it (a system font, stripes and arrows of its own) or stays silent.

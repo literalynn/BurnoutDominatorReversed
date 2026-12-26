@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 class PS2Runtime;
 
 namespace burnout {
@@ -7,4 +9,8 @@ namespace burnout {
 // at the runtime's VBlank rate (runtime/vblank_rate.h) when one is set. Without one they only
 // call the original.
 void installFrameRate(PS2Runtime& runtime);
+
+// refresh_rate = unlimited: the VBlank rate for the next races, somewhat above what the host could draw in the last ones.
+double raceCapacity(); // VBlanks a second it could have held in a race, 0 before the first
+uint32_t unlimitedRate(double capacity, uint32_t current);
 } // namespace burnout

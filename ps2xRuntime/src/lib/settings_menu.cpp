@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -55,6 +56,7 @@ namespace
         RowStretchedHud,
         RowFullscreen,
         RowRefresh,
+        RowCustomRate,
         RowSmooth,
         RowFps,
         // Graphics
@@ -177,6 +179,10 @@ namespace
     bool g_quitConfirmed = false;
     Rectangle g_quitButtons[2] = {}; // no, yes
     std::function<float()> g_gameAspect;
+
+    std::mutex g_noticeMutex;
+    std::string g_noticeText; // showNotice's, until g_noticeEnd
+    Clock::time_point g_noticeEnd;
 
     // The game's art (setMenuArt), made into textures and sounds on the window thread.
     ps2x::MenuArt g_art;
@@ -396,6 +402,7 @@ namespace
         case RowStretchedHud: return "Stretched HUD";
         case RowFullscreen: return "Full screen";
         case RowRefresh: return "Frame rate";
+        case RowCustomRate: return "Custom frame rate";
         case RowSmooth: return "Smooth scaling";
         case RowFps: return "Show FPS";
         case RowResolution: return "Resolution";
@@ -430,6 +437,14 @@ namespace
         if (!s.highResolution || s.superSampling < 4)
             return 0;
         return s.superSampling == 16 ? 2 : 1;
+    }
+
+    // refresh_rate: these, or any number from 60 to 1000, "Custom".
+    constexpr const char *kRates[] = {"60", "120", "144", "165", "240", "360", "480", "unlimited", "50"};
+
+    bool customRate(const std::string &rate)
+    {
+        return std::none_of(std::begin(kRates), std::end(kRates), [&](const char *known) { return rate == known; });
     }
 
     std::string rowValue(Row row)
@@ -470,7 +485,9 @@ namespace
         case RowFastLoading: return onOff(s.fastLoading);
         case RowVideoSkip: return onOff(s.videoSkip);
         case RowKeepSpeed: return onOff(s.keepSpeed);
-        case RowRefresh: return s.refreshRate + " Hz";
+        case RowRefresh:
+            return s.refreshRate == "unlimited" ? "Unlimited" : customRate(s.refreshRate) ? "Custom" : s.refreshRate + " Hz";
+        case RowCustomRate: return s.refreshRate == "unlimited" ? "-" : s.refreshRate + " Hz";
         case RowDeadzone: return std::to_string(int(s.stickDeadzone * 100.0f + 0.5f)) + "%";
         case RowPrompts:
             return s.buttonPrompts == "playstation" ? "PlayStation"
@@ -495,7 +512,11 @@ namespace
         case RowFieldOfView: return "How much the camera behind your car sees";
         case RowStretchedHud: return "The race display a third wider in 16:9, as on a PS2";
         case RowFullscreen: return "F11 changes it at any time";
-        case RowRefresh: return "The game takes it at its next menu page";
+        case RowRefresh:
+            return ps2x::hostSettings().refreshRate == "unlimited"
+                       ? "As many as your PC draws, measured in each race for the next one"
+                       : "The game takes it at its next menu page";
+        case RowCustomRate: return "Any number up to 1000, by steps of 5";
         case RowSmooth: return "Off: every pixel of the picture stays sharp";
         case RowFps: return "In the corner of the window";
         case RowResolution: return "Higher is sharper and asks more of the graphics card";
@@ -673,12 +694,18 @@ namespace
             break;
         case RowRefresh:
         {
-            static const char *kRates[] = {"60", "120", "144", "165", "240", "50"};
-            constexpr int kCount = static_cast<int>(std::size(kRates));
+            constexpr int kCount = static_cast<int>(std::size(kRates)); // then "Custom", which starts at 200
             int index = 0;
             while (index < kCount && s.refreshRate != kRates[index])
                 ++index;
-            s.refreshRate = kRates[(index % kCount + (step < 0 ? kCount - 1 : 1)) % kCount];
+            index = (index + (step < 0 ? kCount : 1)) % (kCount + 1);
+            s.refreshRate = index == kCount ? "200" : kRates[index];
+            break;
+        }
+        case RowCustomRate:
+        {
+            const int rate = s.refreshRate == "unlimited" ? 240 : std::atoi(s.refreshRate.c_str());
+            s.refreshRate = std::to_string(std::clamp(rate + (step < 0 ? -5 : 5), 60, 1000));
             break;
         }
         case RowDeadzone:
@@ -1679,6 +1706,13 @@ namespace ps2x
             DrawRectangleRec({left, top + height - size / 5.0f, width * std::min(progress, 1.0f), size / 5.0f}, kOrange);
     }
 
+    void showNotice(const std::string &text)
+    {
+        std::lock_guard lock(g_noticeMutex);
+        g_noticeText = text;
+        g_noticeEnd = Clock::now() + std::chrono::seconds(2);
+    }
+
     void updateSettingsMenu()
     {
         const auto now = Clock::now();
@@ -1832,6 +1866,11 @@ namespace ps2x
     {
         if (hostSettings().showFps)
             drawFps(framesShown);
+        {
+            std::lock_guard lock(g_noticeMutex);
+            if (Clock::now() < g_noticeEnd)
+                drawCornerNotice(g_noticeText, 0.0f);
+        }
         if (g_menu.open)
             drawMenu();
         if (g_quitQuestion)

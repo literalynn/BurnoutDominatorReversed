@@ -105,6 +105,11 @@ input.wide { flex: 1; }
                     line-height: 23px; text-align: center; }
 .steps li:not(:last-child)::after { content: ""; position: absolute; left: 12.5px; top: 31px; bottom: 5px; width: 1px; background: var(--track); }
 .steps .done, .steps .current { color: var(--text); }
+.mark { width: 26px; height: 26px; flex: none; display: grid; place-items: center; border-radius: 50%; border: 1.5px solid var(--track); }
+.mark .icon { width: 18px; height: 18px; }
+.mark:has(.icon) { background: var(--track); }
+#components h2 { margin: 0 0 12px; }
+#components-missing { margin-top: 20px; }
 .steps .done::before { content: ""; border-color: var(--track); background: var(--track) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 20 20'%3E%3Cpath d='M-4.5 .5l3 3 6-7' fill='none' stroke='%23f0f0f2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 18px no-repeat; }
 .steps .current { font-weight: 600; }
 .steps .current::before { border-color: var(--red); background: var(--red); color: #fff; font-weight: 400; }
@@ -231,10 +236,14 @@ code { background: var(--raised); border-radius: 5px; padding: 1px 5px; font: 12
     <div class="card red set" id="failure" hidden>
       <div class="what"><b id="failure-title"></b><small id="failure-text"></small></div><button class="btn" data-go="console">Show the console</button>
     </div>
-    <div class="card" id="compiler" hidden>
-      <p id="compiler-text"></p>
-      <p class="line" style="margin:12px 0"><a class="btn" id="licence" target="_blank" rel="noopener">Licence terms</a></p>
-      <p class="hint" id="compiler-hint"></p>
+    <div class="card" id="components" hidden>
+      <h2>System components</h2>
+      <div id="components-list"></div>
+      <div id="components-missing">
+        <p id="compiler-text"></p>
+        <p class="line" style="margin:12px 0"><button class="btn idle" id="get-components"></button><a class="btn quiet" id="licence" target="_blank" rel="noopener">Licence terms</a></p>
+        <p class="hint" id="compiler-hint"></p>
+      </div>
     </div>
     <div class="card" id="installing"><ol class="steps" id="steps"></ol></div>
     <div class="card" id="installed" hidden>
@@ -416,6 +425,18 @@ async function saveSetting(key, value, redraw) {
 
 function control(row) {
   const key = row.key;
+  const number = (name, label) => {
+    const input = element("input"), [low, high] = row.number;
+    input.type = "number";
+    [input.min, input.max] = row.number;
+    input.value = values[name];
+    input.setAttribute("aria-label", label);
+    input.addEventListener("change", () => {
+      input.value = Math.min(high, Math.max(low, Math.round(Number(input.value)) || 0));
+      saveSetting(name, input.value, !!row.custom);
+    });
+    return input;
+  };
   if (row.choice) {
     const group = element("div", "seg");
     group.setAttribute("role", "radiogroup");
@@ -445,26 +466,16 @@ function control(row) {
   if (row.select) {
     const select = element("select");
     select.setAttribute("aria-label", row.label);
-    for (const option of row.select.includes(values[key]) ? row.select : [values[key], ...row.select]) {
+    const own = !row.select.includes(values[key]); // a value of the player's: "Custom" when the row has it, with its number
+    for (const option of own && !row.custom ? [values[key], ...row.select] : row.select) {
       const label = option.charAt(0).toUpperCase() + option.slice(1); // the launcher's languages each in its own
-      select.add(new Option((key === "launcher_language" ? label : t(label)) + row.unit, option, false, option === values[key]));
+      select.add(new Option((key === "launcher_language" ? label : t(label)) + (/^\d/.test(option) ? row.unit : ""), option, false, option === values[key]));
     }
-    select.addEventListener("change", () => saveSetting(key, select.value));
-    return [select];
+    if (row.custom) select.add(new Option(t("Custom"), own ? values[key] : row.custom, false, own));
+    select.addEventListener("change", () => saveSetting(key, select.value, !!row.custom));
+    return own && row.custom ? [select, number(key, row.label)] : [select];
   }
   if (row.number) {
-    const number = (name, label) => {
-      const input = element("input"), [low, high] = row.number;
-      input.type = "number";
-      [input.min, input.max] = row.number;
-      input.value = values[name];
-      input.setAttribute("aria-label", label);
-      input.addEventListener("change", () => {
-        input.value = Math.min(high, Math.max(low, Math.round(Number(input.value)) || 0));
-        saveSetting(name, input.value);
-      });
-      return input;
-    };
     return row.and ? [number(key, t("{}: width", row.label)), element("span", "times", "×"), number(row.and, t("{}: height", row.label))] : [number(key, row.label)];
   }
   const input = element("input");
@@ -600,7 +611,7 @@ function renderSettings(items) {
 
 // --- The Play page: the one thing to do next, then the installation's steps or what is installed.
 
-const LASTS = ["", "4.7 GB, a few minutes", "A few minutes", "10 to 60 minutes"]; // how long each step does
+const LASTS = ["", "4.7 GB, a few minutes", "A few minutes", "2 to 15 minutes"]; // how long each step does
 let press = null; // what the main button does
 const typed = () => $("iso").value.trim();
 
@@ -609,7 +620,7 @@ function now(s) {
   if (s.playing) return {title: "Burnout Dominator", text: t("The game is running."), ...stop};
   if (s.running) return {title: s.running, text: s.phase, ...stop};
   if (s.ready) return {title: "Burnout Dominator", text: t("Ready."), button: t("Play"), icon: "play", primary: true, run: () => act("play", {profile: $("profile").value})};
-  return {title: t("Install the game"), text: t("Choose your disc image: the launcher does the rest, in 30 to 90 minutes."),
+  return {title: t("Install the game"), text: t("Choose your disc image: the launcher does the rest, in 10 to 30 minutes."),
           button: s.compiler.text ? t("Accept the licence and download") : t("Install"), icon: "updates", primary: true,
           disabled: !typed() || (s.compiler.text && !s.compiler.licence), run: () => install(typed())};
 }
@@ -686,7 +697,18 @@ function render(s) {
   $("failure").hidden = !s.failure.title;
   $("failure-title").textContent = t("{} failed", s.failure.title);
   $("failure-text").textContent = s.failure.text || t("The console says what happened.");
-  $("compiler").hidden = !s.compiler.text;
+  const lacking = s.components.some(part => !part.ready);
+  $("components").hidden = !s.components.length || (s.ready && !lacking);
+  $("components-list").replaceChildren(...s.components.map(part => {
+    const line = element("div", "set"), what = element("div", "what"), mark = element("span", "mark");
+    what.append(element("b", "", part.name), element("small", "", part.text));
+    if (part.ready) mark.innerHTML = '<svg class="icon"><use href="#i-check"/></svg>';
+    line.append(what, mark);
+    return line;
+  }));
+  $("components-missing").hidden = !lacking;
+  $("get-components").textContent = s.compiler.text ? t("Accept the licence and install them") : t("Install them");
+  $("get-components").disabled = busy || !!(s.compiler.text && !s.compiler.licence);
   $("compiler-text").textContent = s.compiler.text || "";
   $("compiler-hint").textContent = s.compiler.hint || "";
   $("licence").hidden = !s.compiler.licence;
@@ -763,6 +785,7 @@ $("purge-cancel").addEventListener("click", () => unfold(null));
 $("purge-go").addEventListener("click", async () => { if (await act("purge")) unfold(null); });
 $("copy").addEventListener("click", async () => { await navigator.clipboard.writeText($("log").textContent); toast(t("Copied.")); });
 $("clear").addEventListener("click", () => { $("log").textContent = ""; });
+$("get-components").addEventListener("click", () => act("components"));
 $("check").addEventListener("click", () => { $("update-note").textContent = t("Checking..."); api("check-updates"); });
 $("update").addEventListener("click", async () => { if (await act("update")) show("console"); });
 
