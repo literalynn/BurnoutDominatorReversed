@@ -2,6 +2,22 @@
 
 What changes for players, newest first. The launcher shows the entries an update brings before installing it, and each version is a release on GitHub. Technical details are in `docs/CHANGES.md` and the commit log.
 
+## 1.7.1 (December 26, 2026)
+
+- **Mods, and HD textures in one click.** The launcher has a new *Mods* page: it downloads HD textures for the cars, the tracks and the menus (made by Panda_Venom for PCSX2) and turns each mod on or off. Both graphics engines draw them. You can also put another texture pack made for PCSX2 in the `mods` folder, if its images are `.dds` files.
+- **Four more versions of the game.** The American, Japanese, Asian and Korean discs install and play like the European one. On the last three, F1 uses the circle to choose and the cross to go back, as the game does. GitHub issue 15. The European disc in English only (SLES-54681) is not supported yet.
+- **Your gamepad, your way.** Each button of the gamepad can be changed, in F1 > Controls or in the launcher. *Pressure-sensitive triggers* makes the right trigger accelerate and the left one brake as far as you press them, which the PS2 game never did. If you used *Drive with the triggers* in 1.7.0, it is kept as four changed buttons (L1, R1, L2 and R2). GitHub issue 16.
+- **Faster to play, and much faster to build.** On Windows, the launcher now builds the game with Clang, in a few minutes and with far less memory. The game itself takes about a third less processor time: on the test PC, 37% more frames in a race with the Accurate engine and 65% more with the Fast one. This update builds the whole game once.
+- **System components.** The launcher's Play page shows what builds the game (Microsoft's C++ Build Tools, Clang and Ninja) and installs what is missing with one button.
+- **More frame rates.** 360, 480, any number of your own up to 1000, or *Unlimited*: as many frames as your PC can draw, measured in each race for the next one. The race keeps its speed when the PC cannot follow. In F1 > Display and in the launcher.
+- **F1 looks like the game's own menu**: it is drawn with the same pieces, gradient, stains and torn edges.
+- **The Fast graphics engine is faster and closer to the PS2's picture.** It asks less of the processor and of small graphics chips. Above 1 sample, the light and dark dashes and dots around trees and cars against the sky are gone, and nothing is half a line off any more. The telephone wires along the roads are thin and soft instead of black.
+- The language setting offers the languages your disc has, and the launcher also speaks Japanese.
+- A short message says when a save state is saved (F5) or loaded (F7).
+- On Windows, the game keeps its full speed when another window has the focus.
+- Fixed: an update that was stopped or failed halfway (while the game was being translated, or while its files were being replaced) could never be finished. A folder that was moved updates again on Linux and macOS.
+- Fixed: after an update, the launcher could reopen without building the new version, and *Play* then started the old game.
+
 ## 1.7.0 (December 26, 2026)
 
 - **A second graphics engine for small graphics chips**: with Graphics engine set to Fast, in the launcher's settings or the F1 menu, the game asks much less of the graphics card, for a picture very close to the PS2's. On a small AMD integrated chip at the PS2's resolution, a race goes from about 70 to 140 frames a second, a crash from 75 to 110. The usual engine, Accurate, stays the default: the new one has not been tried on Intel chips or on Linux yet. It applies from the game's next start.
