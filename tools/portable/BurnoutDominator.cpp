@@ -14,6 +14,7 @@
 #include <urlmon.h>
 #include <wininet.h>
 
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -283,7 +284,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             argv.push_back(argument.data());
         return launcherMain(static_cast<int>(argv.size()), argv.data());
     };
-    if (__argc > 1) // started by a Git copy's launcher (tools/launcher_window.py), which says where its files are
+    // Started by a Git copy's launcher (tools/launcher_window.py), which says where its files are. Anything else is a
+    // file dropped on the program.
+    if (__argc > 1 && std::wcsncmp(__wargv[1], L"--", 2) == 0)
     {
         std::vector<std::string> arguments;
         for (int i = 0; i < __argc; ++i)
