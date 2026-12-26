@@ -16,7 +16,7 @@ Thanks for helping. This project aims at a faithful native version of the game, 
 ## Workflow
 
 1. Build the tools and tests (`python tools/project.py configure` then `build`); no game files are needed for this.
-2. Run the tests: `python -m unittest discover -s tests/python` and the native programs listed in the README (`ps2x_tests` from the repository root). CI runs them with GCC, Clang and MSVC.
+2. Run the tests: `python -m unittest discover -s tests/python` and the native programs listed in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) (`ps2x_tests` from the repository root). CI runs them with GCC, Clang and MSVC.
 3. If you have the disc, check the game itself with a bounded run, e.g. `python tools/project.py run --headless --seconds 60 --status-ms 2000 --log mytest.log --tail 120`. Exit code 124 only means the time limit was reached.
 4. Add a test for new non-trivial logic (runtime, IOP, recompiler or tools).
 
