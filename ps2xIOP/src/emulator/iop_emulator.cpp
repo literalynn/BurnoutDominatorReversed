@@ -692,17 +692,19 @@ namespace ps2x::iop::detail
 
             const uint64_t limit = due - totalCycles;
             uint64_t done = 0;
-            do
+            for (;;)
             {
+                done += cpuCore.runCommon(cpu, limit - done);
                 // Both return sentinels are outside RAM.
-                if (physicalAddress(cpu.pc) >= kRamSize || (cpu.pc & 3u) != 0u)
+                if (done == limit || physicalAddress(cpu.pc) >= kRamSize || (cpu.pc & 3u) != 0u)
                     break;
                 const uint32_t instruction = memory.read32(cpu.pc);
                 if (instruction == 0x03E00008u || !staysInRam(cpu, instruction))
                     break;
                 (void)cpuCore.executeInstruction(cpu, instruction);
-                ++done;
-            } while (done < limit && !cpu.exception);
+                if (++done == limit || cpu.exception)
+                    break;
+            }
             totalInstructions += done;
             totalCycles += done;
         }

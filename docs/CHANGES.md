@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## A shorter instruction loop for the IOP (December 26, 2026)
+
+- `ps2xIOP/src/emulator/core/iop_cpu.h`, `iop_cpu_execute.h`: `IopCpuCore::runCommon` runs the common instructions in RAM with the program counter, the branch and the load in progress in host registers. It stops before anything else (a hardware register, an exception, an import stub, a branch in a delay slot), which `executeInstruction` then runs as before. `src/emulator/iop_emulator.cpp` calls it first; `iop_memory.h` gives it the RAM.
+- `ps2xIOP/tests/iop_cpu_tests.cpp` (new, `ps2_iop_cpu_tests`): random programs end in the same state with both.
+- Outside the upstream tree, `src/burnout_button_prompts.cpp`: the search for button pictures in GIF packets finds the registers it wants with bit operations.
+- `ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp`, `src/lib/gs/gs_parallel_backend.cpp`: their inner functions are in named namespaces. Clang puts a hash of the source file's path in the names of an anonymous one, so a profile recorded in one folder would not know them in another.
+- Measured on a Ryzen 7 9800X3D: 1,500 VBlanks of a race take the game thread 2.03 s instead of 2.16 s. The six deterministic scenes send the same GIF packets and end with the same EE and IOP memory.
+
 ## More frame rates, a notice for save states (December 26, 2026)
 
 - `ps2xRuntime/src/lib/host_settings.cpp`, `src/lib/settings_menu.cpp`: `refresh_rate` goes up to 1000 instead of 500 and takes `unlimited`. The F1 menu offers 360, 480, *Unlimited* and *Custom*, whose number is the row below; the launcher has the same choices.

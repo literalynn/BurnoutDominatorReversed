@@ -38,7 +38,7 @@ jobs:
       - name: Tests
         run: |
           ./build/ps2xTest/ps2x_tests
-          for t in emulator import compatibility import_version; do ./build/ps2xIOP/ps2_iop_${t}_tests; done
+          for t in cpu emulator import compatibility import_version; do ./build/ps2xIOP/ps2_iop_${t}_tests; done
           ./build/ps2xIOP/ps2_iso9660_tests
           ./build/ps2xIOP/ps2_spu2_tests
           ./build/burnout_overrides_tests
@@ -60,6 +60,7 @@ jobs:
           ./build/launcher/bdr_launcher --check
 
   # What builds the players' game on Windows: the same Clang and Ninja, downloaded the same way.
+  # Without ps2xStudio, which players do not have: its SDL2 does not compile with clang-cl.
   windows-clang:
     name: windows-clang-x86_64
     runs-on: windows-latest
@@ -79,14 +80,14 @@ jobs:
         run: |
           python tools/portable_toolchain.py clang || exit /b 1
           set PATH=%CD%\clang\bin;%PATH%
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DPS2X_IOP_BUILD_TESTS=ON || exit /b 1
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DPS2X_IOP_BUILD_TESTS=ON -DPS2X_BUILD_STUDIO=OFF || exit /b 1
           cmake --build build || exit /b 1
 
       - name: Tests
         shell: cmd
         run: |
           .\build\ps2xTest\ps2x_tests.exe || exit /b 1
-          for %%t in (emulator import compatibility import_version) do .\build\ps2xIOP\ps2_iop_%%t_tests.exe || exit /b 1
+          for %%t in (cpu emulator import compatibility import_version) do .\build\ps2xIOP\ps2_iop_%%t_tests.exe || exit /b 1
           .\build\ps2xIOP\ps2_iso9660_tests.exe || exit /b 1
           .\build\ps2xIOP\ps2_spu2_tests.exe || exit /b 1
           .\build\burnout_overrides_tests.exe || exit /b 1
@@ -124,7 +125,7 @@ jobs:
         shell: cmd
         run: |
           .\build\ps2xTest\Release\ps2x_tests.exe || exit /b 1
-          for %%t in (emulator import compatibility import_version) do .\build\ps2xIOP\Release\ps2_iop_%%t_tests.exe || exit /b 1
+          for %%t in (cpu emulator import compatibility import_version) do .\build\ps2xIOP\Release\ps2_iop_%%t_tests.exe || exit /b 1
           .\build\ps2xIOP\Release\ps2_iso9660_tests.exe || exit /b 1
           .\build\ps2xIOP\Release\ps2_spu2_tests.exe || exit /b 1
           .\build\Release\burnout_overrides_tests.exe || exit /b 1

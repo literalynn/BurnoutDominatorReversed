@@ -27,7 +27,9 @@ enum VIFCmd : uint8_t
     VIF_DIRECTHL = 0x51,
 };
 
-namespace
+// Named, not anonymous: Clang names what is in an anonymous namespace after the source's path, which a profile
+// recorded on another PC then does not know (cmake/ClangRelease.cmake).
+namespace vif1_unpack
 {
     // V1-V4 of 32, 16 or 8 bits without mask, every write with its source vector
     // (CL >= WL): normals, colours and texture coordinates, Burnout's V3-8 in the offset
@@ -511,6 +513,7 @@ namespace
         return 0u;
     }
 }
+using namespace vif1_unpack;
 
 void PS2Memory::processVIF0Data(uint32_t srcPhys, uint32_t sizeBytes)
 {

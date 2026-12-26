@@ -3,6 +3,8 @@
 #include "iop_cpu.h"
 #include "iop_memory.h"
 
+#include <algorithm>
+#include <cstring>
 #include <limits>
 
 // Inline in IopEmulator's instruction loop, its one caller: the call, and the
@@ -11,6 +13,12 @@
 #define PS2X_IOP_FORCEINLINE __forceinline
 #else
 #define PS2X_IOP_FORCEINLINE inline __attribute__((always_inline))
+#endif
+// The same for a lambda, after its parameters.
+#if defined(__clang__) || !defined(_MSC_VER)
+#define PS2X_IOP_INLINE_LAMBDA __attribute__((always_inline))
+#else
+#define PS2X_IOP_INLINE_LAMBDA [[msvc::forceinline]]
 #endif
 
 namespace ps2x::iop::detail
@@ -500,5 +508,252 @@ namespace ps2x::iop::detail
             cpu.branchTarget = newBranchTarget;
         }
         return !cpu.stopped;
+    }
+    // executeInstruction leaves the program counter, the branch and the load in progress in `cpu` after
+    // every instruction; here they stay in host registers, and each case finishes its own work. A result
+    // is written after the load in progress lands, so the instruction that follows a load reads the old
+    // value and its own result wins.
+    inline uint64_t IopCpuCore::runCommon(IopCpuState &cpu, uint64_t limit)
+    {
+        // Code addresses are checked where they are chosen: a run from one is at most kLongest instructions.
+        constexpr uint64_t kLongest = 4096u;
+        const auto runnable = [](uint32_t address)
+        { return IopMemory::physicalAddress(address) < IopMemory::RamSize - 4u * (kLongest + 2u) && (address & 3u) == 0u; };
+
+        uint32_t pc = cpu.pc;
+        uint32_t next = cpu.branchPending ? cpu.branchTarget : pc + 4u;
+        // `next != pc + 4` says "in a delay slot": a branch to the instruction after its delay slot is not for here.
+        if (!runnable(pc) || !runnable(next) || (cpu.branchPending && next == pc + 4u))
+            return 0u;
+        limit = std::min(limit, kLongest);
+        uint64_t left = limit;
+        uint64_t branchLeft = cpu.branchPending ? limit + 1u : limit + 2u; // `left` at the last taken branch
+        uint32_t branchTarget = cpu.branchTarget;
+
+        uint8_t *const ram = m_memory.ramBytes();
+        uint32_t *const gpr = cpu.gpr.data();
+        uint32_t loadReg = cpu.pendingLoad ? cpu.pendingLoadReg : 0u;
+        uint32_t loadValue = cpu.pendingLoadValue;
+        uint32_t lastLoadReg = cpu.pendingLoadReg;
+
+        for (; left != 0u; --left)
+        {
+            uint32_t instruction;
+            std::memcpy(&instruction, ram + IopMemory::physicalAddress(pc), sizeof(instruction));
+            const uint32_t opcode = instruction >> 26u;
+            const auto rt = [&]() PS2X_IOP_INLINE_LAMBDA { return (instruction >> 16u) & 31u; };
+            const auto rd = [&]() PS2X_IOP_INLINE_LAMBDA { return (instruction >> 11u) & 31u; };
+            const auto sa = [&]() PS2X_IOP_INLINE_LAMBDA { return (instruction >> 6u) & 31u; };
+            const auto a = [&]() PS2X_IOP_INLINE_LAMBDA { return gpr[(instruction >> 21u) & 31u]; };
+            const auto b = [&]() PS2X_IOP_INLINE_LAMBDA { return gpr[(instruction >> 16u) & 31u]; };
+            const auto imm = [&]() PS2X_IOP_INLINE_LAMBDA { return instruction & 0xFFFFu; };
+            const auto simm = [&]() PS2X_IOP_INLINE_LAMBDA { return static_cast<uint32_t>(static_cast<int16_t>(instruction)); };
+
+            const auto finish = [&](uint32_t reg, uint32_t value) PS2X_IOP_INLINE_LAMBDA
+            {
+                gpr[loadReg] = loadValue;
+                gpr[reg] = value;
+                gpr[0] = 0u;
+                loadReg = 0u;
+                pc = next;
+                next += 4u;
+            };
+            const auto finishLoad = [&](uint32_t value) PS2X_IOP_INLINE_LAMBDA
+            {
+                const uint32_t reg = rt();
+                finish(0u, 0u);
+                if (reg != 0u)
+                {
+                    loadReg = lastLoadReg = reg;
+                    loadValue = value;
+                }
+            };
+            // False: in a delay slot, or to the instruction after its own, or out of RAM.
+            const auto finishJump = [&](uint32_t target, uint32_t reg, uint32_t value) PS2X_IOP_INLINE_LAMBDA
+            {
+                if (next != pc + 4u || target == next + 4u || !runnable(target))
+                    return false;
+                finish(reg, value);
+                next = target;
+                branchLeft = left;
+                branchTarget = target;
+                return true;
+            };
+            const auto branch = [&](bool taken) PS2X_IOP_INLINE_LAMBDA
+            {
+                if (taken)
+                    return finishJump(pc + 4u + (simm() << 2u), 0u, 0u);
+                finish(0u, 0u);
+                return true;
+            };
+            const auto address = [&]() PS2X_IOP_INLINE_LAMBDA { return IopMemory::physicalAddress(a() + simm()); };
+            const auto inRam = [&](uint32_t at, uint32_t size) PS2X_IOP_INLINE_LAMBDA { return at < IopMemory::RamSize - 3u && (at & (size - 1u)) == 0u; };
+            const auto load = [&](auto &value) PS2X_IOP_INLINE_LAMBDA
+            {
+                const uint32_t at = address();
+                if (!inRam(at, sizeof(value)))
+                    return false;
+                std::memcpy(&value, ram + at, sizeof(value));
+                return true;
+            };
+            const auto store = [&](auto value) PS2X_IOP_INLINE_LAMBDA
+            {
+                const uint32_t at = address();
+                if (!inRam(at, sizeof(value)))
+                    return false;
+                std::memcpy(ram + at, &value, sizeof(value));
+                std::memset(m_memory.ownedBytes() + at, 1, sizeof(value));
+                finish(0u, 0u);
+                return true;
+            };
+
+            switch (opcode != 0u ? opcode : 64u + (instruction & 63u))
+            {
+            case 64u + 0x00u: finish(rd(), b() << sa()); continue;
+            case 64u + 0x02u: finish(rd(), b() >> sa()); continue;
+            case 64u + 0x03u: finish(rd(), static_cast<uint32_t>(static_cast<int32_t>(b()) >> sa())); continue;
+            case 64u + 0x04u: finish(rd(), b() << (a() & 31u)); continue;
+            case 64u + 0x06u: finish(rd(), b() >> (a() & 31u)); continue;
+            case 64u + 0x07u: finish(rd(), static_cast<uint32_t>(static_cast<int32_t>(b()) >> (a() & 31u))); continue;
+            case 64u + 0x08u:
+                // jr $ra then li $zero is an import stub, for the caller.
+                if (instruction == 0x03E00008u)
+                {
+                    uint32_t after;
+                    std::memcpy(&after, ram + IopMemory::physicalAddress(pc) + 4u, sizeof(after));
+                    if ((after & 0xFFFF0000u) == 0x24000000u)
+                        break;
+                }
+                if (!finishJump(a(), 0u, 0u))
+                    break;
+                continue;
+            case 64u + 0x09u:
+                if (!finishJump(a(), rd() != 0u ? rd() : 31u, pc + 8u))
+                    break;
+                continue;
+            case 64u + 0x10u: finish(rd(), cpu.hi); continue;
+            case 64u + 0x11u: cpu.hi = a(); finish(0u, 0u); continue;
+            case 64u + 0x12u: finish(rd(), cpu.lo); continue;
+            case 64u + 0x13u: cpu.lo = a(); finish(0u, 0u); continue;
+            case 64u + 0x18u:
+            {
+                const int64_t product = static_cast<int64_t>(static_cast<int32_t>(a())) * static_cast<int32_t>(b());
+                cpu.lo = static_cast<uint32_t>(product);
+                cpu.hi = static_cast<uint32_t>(static_cast<uint64_t>(product) >> 32u);
+                finish(0u, 0u);
+                continue;
+            }
+            case 64u + 0x19u:
+            {
+                const uint64_t product = static_cast<uint64_t>(a()) * b();
+                cpu.lo = static_cast<uint32_t>(product);
+                cpu.hi = static_cast<uint32_t>(product >> 32u);
+                finish(0u, 0u);
+                continue;
+            }
+            case 64u + 0x21u: finish(rd(), a() + b()); continue;
+            case 64u + 0x23u: finish(rd(), a() - b()); continue;
+            case 64u + 0x24u: finish(rd(), a() & b()); continue;
+            case 64u + 0x25u: finish(rd(), a() | b()); continue;
+            case 64u + 0x26u: finish(rd(), a() ^ b()); continue;
+            case 64u + 0x27u: finish(rd(), ~(a() | b())); continue;
+            case 64u + 0x2Au: finish(rd(), static_cast<int32_t>(a()) < static_cast<int32_t>(b()) ? 1u : 0u); continue;
+            case 64u + 0x2Bu: finish(rd(), a() < b() ? 1u : 0u); continue;
+            case 0x01u:
+                if (rt() > 1u || !branch((static_cast<int32_t>(a()) < 0) == (rt() == 0u)))
+                    break;
+                continue;
+            case 0x02u:
+            case 0x03u:
+                if (!finishJump(((pc + 4u) & 0xF0000000u) | ((instruction & 0x03FFFFFFu) << 2u), opcode == 0x03u ? 31u : 0u, pc + 8u))
+                    break;
+                continue;
+            case 0x04u:
+                if (!branch(a() == b()))
+                    break;
+                continue;
+            case 0x05u:
+                if (!branch(a() != b()))
+                    break;
+                continue;
+            case 0x06u:
+                if (!branch(static_cast<int32_t>(a()) <= 0))
+                    break;
+                continue;
+            case 0x07u:
+                if (!branch(static_cast<int32_t>(a()) > 0))
+                    break;
+                continue;
+            case 0x09u: finish(rt(), a() + simm()); continue;
+            case 0x0Au: finish(rt(), static_cast<int32_t>(a()) < static_cast<int32_t>(simm()) ? 1u : 0u); continue;
+            case 0x0Bu: finish(rt(), a() < simm() ? 1u : 0u); continue;
+            case 0x0Cu: finish(rt(), a() & imm()); continue;
+            case 0x0Du: finish(rt(), a() | imm()); continue;
+            case 0x0Eu: finish(rt(), a() ^ imm()); continue;
+            case 0x0Fu: finish(rt(), imm() << 16u); continue;
+            case 0x20u:
+                if (int8_t value; load(value))
+                {
+                    finishLoad(static_cast<uint32_t>(value));
+                    continue;
+                }
+                break;
+            case 0x24u:
+                if (uint8_t value; load(value))
+                {
+                    finishLoad(value);
+                    continue;
+                }
+                break;
+            case 0x21u:
+                if (int16_t value; load(value))
+                {
+                    finishLoad(static_cast<uint32_t>(value));
+                    continue;
+                }
+                break;
+            case 0x25u:
+                if (uint16_t value; load(value))
+                {
+                    finishLoad(value);
+                    continue;
+                }
+                break;
+            case 0x23u:
+                if (uint32_t value; load(value))
+                {
+                    finishLoad(value);
+                    continue;
+                }
+                break;
+            case 0x28u:
+                if (!store(static_cast<uint8_t>(b())))
+                    break;
+                continue;
+            case 0x29u:
+                if (!store(static_cast<uint16_t>(b())))
+                    break;
+                continue;
+            case 0x2Bu:
+                if (!store(b()))
+                    break;
+                continue;
+            default:
+                break;
+            }
+            break; // for executeInstruction
+        }
+        const uint64_t done = limit - left;
+        if (done == 0u)
+            return 0u;
+        cpu.pc = pc;
+        cpu.branchPending = next != pc + 4u;
+        cpu.branchTarget = branchLeft - left <= 2u ? branchTarget : 0u; // the branch, or its delay slot, came last
+        cpu.pendingLoad = loadReg != 0u;
+        cpu.pendingLoadReg = lastLoadReg;
+        cpu.pendingLoadValue = loadValue;
+        cpu.exception = false;
+        cpu.yielded = false;
+        return done;
     }
 }

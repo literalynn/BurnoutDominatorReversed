@@ -32,6 +32,9 @@ namespace ps2x::iop::detail
 
         // `instruction` is the word at cpu.pc, which the caller has already read. Defined in iop_cpu_execute.h.
         [[nodiscard]] inline bool executeInstruction(IopCpuState &cpu, uint32_t instruction);
+        // Runs up to `limit` common instructions that touch only registers and RAM, with executeInstruction's results,
+        // and stops before any other one. Returns how many it ran.
+        [[nodiscard]] inline uint64_t runCommon(IopCpuState &cpu, uint64_t limit);
         void raiseException(IopCpuState &cpu, uint32_t code, uint32_t faultPc, bool delaySlot, std::optional<uint32_t> badAddress = std::nullopt) const;
 
     private:

@@ -598,7 +598,7 @@ const uint8_t *ButtonPrompts::filter(uint32_t pathId, const uint8_t *data, uint3
         reset();
         return data;
     }
-    Path &path = m_paths[pathId & 3u];
+    Path path = m_paths[pathId & 3u]; // a copy: this loop reads every GIF tag of the game
     m_out.clear();
     m_patches.clear();
     // A new style: upload again the symbols in GS memory, between two GIF tags of this path
@@ -628,10 +628,10 @@ const uint8_t *ButtonPrompts::filter(uint32_t pathId, const uint8_t *data, uint3
             const uint32_t nloop = field(tag, 0, 15), flg = field(tag, 58, 2);
             path.nreg = field(tag, 60, 4) ? field(tag, 60, 4) : 16;
             path.reg = 0;
-            path.addressData = false;
-            if (flg == 0)
-                for (uint32_t i = 0; i < path.nreg; ++i)
-                    path.addressData |= ((path.regs >> (4 * i)) & 15) == 0xe;
+            // PACKED with a register 0xE (A+D) among its nreg: a nibble that is zero once compared.
+            const uint64_t others = path.regs ^ 0xeeeeeeeeeeeeeeeeull;
+            path.addressData = flg == 0 && ((others - 0x1111111111111111ull) & ~others & 0x8888888888888888ull &
+                                            (~0ull >> (64 - 4 * path.nreg))) != 0;
             path.left = flg == 0 ? nloop * path.nreg : flg == 1 ? (nloop * path.nreg + 1) / 2 : nloop;
             path.image = flg >= 2;
             // A whole host-to-GS transfer in one IMAGE tag of this packet: maybe a symbol.
@@ -654,6 +654,7 @@ const uint8_t *ButtonPrompts::filter(uint32_t pathId, const uint8_t *data, uint3
         path.left -= qwords;
         offset += qwords * 16;
     }
+    m_paths[pathId & 3u] = path;
 
     if (prefix == 0 && m_patches.empty())
         return data;

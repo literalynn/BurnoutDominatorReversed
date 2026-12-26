@@ -154,6 +154,9 @@ namespace ps2x::iop::detail
         }
         [[nodiscard]] const DualShock2 &controller(uint32_t port) const noexcept { return m_pads[port & 1u]; }
         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
+        // For IopCpuCore::runCommon: RAM, and the byte beside each of its bytes that a write sets to 1.
+        [[nodiscard]] uint8_t *ramBytes() noexcept { return m_ram.data(); }
+        [[nodiscard]] uint8_t *ownedBytes() noexcept { return m_owned.data(); }
 
         [[nodiscard]] static constexpr uint32_t physicalAddress(uint32_t address) noexcept { return address & 0x1FFFFFFFu; }
 
