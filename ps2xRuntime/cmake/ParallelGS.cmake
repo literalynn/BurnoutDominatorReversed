@@ -12,12 +12,9 @@ if(MSVC AND NOT CMAKE_MSVC_RUNTIME_LIBRARY)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 endif()
 
-FetchContent_Declare(parallel_gs
-    GIT_REPOSITORY https://github.com/Arntzen-Software/parallel-gs.git
-    GIT_TAG cc6184af7e0c03da603045ca371ffa5dae9b0655
-    GIT_SUBMODULES_RECURSE TRUE
-    EXCLUDE_FROM_ALL
-)
+# Granite's other submodules (SDL, glslang, SPIRV-Tools...) are not part of what the library compiles.
+ps2x_declare_git(parallel_gs https://github.com/Arntzen-Software/parallel-gs.git cc6184af7e0c03da603045ca371ffa5dae9b0655
+    EXCLUDE_FROM_ALL SUBMODULES Granite Granite/third_party/volk Granite/third_party/khronos/vulkan-headers)
 FetchContent_MakeAvailable(parallel_gs)
 
 # The gs/ sources come from ps2xRuntime/src/lib/gs/parallel-gs instead: that pinned commit with

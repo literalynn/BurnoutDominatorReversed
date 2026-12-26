@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -85,6 +86,41 @@ class PortableToolchainTests(unittest.TestCase):
             self.assertIn(str(folder / "Windows Kits" / "10" / "Include" / "10.0.26100.0" / "um"), env["INCLUDE"].split(os.pathsep))
             self.assertEqual(env["LIB"].split(os.pathsep)[0], str(msvc / "lib" / "x64"))
             self.assertEqual(toolchain.runtime_dlls(folder), [crt / "vcruntime140.dll"])
+
+    def test_clang_is_read_out_of_the_package_without_the_rest(self):
+        name = toolchain.CLANG_FOLDER + "lib/clang/22/include/a%20b.h"
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("other.bin", os.urandom(300_000))
+            for file in ("bin/clang-cl.exe", "bin/lld-link.exe", "bin/llvm-lib.exe", "bin/clang-tidy.exe"):
+                archive.writestr(toolchain.CLANG_FOLDER + file, file * 50)
+            archive.writestr(name, "x")
+        package, sent = data.getvalue(), []
+
+        def part(_url: str, start: int, end: int) -> bytes:
+            sent.append(end - start)
+            return package[start:end]
+
+        ninja = io.BytesIO()
+        with zipfile.ZipFile(ninja, "w") as archive:
+            archive.writestr("ninja.exe", "ninja")
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "clang"
+            wanted = {f"bin/{tool}.exe": f"bin/{tool}.exe".encode() * 50 for tool in ("clang-cl", "lld-link", "llvm-lib")}
+            wanted["lib/clang/22/include/a b.h"] = b"x"
+            response = mock.MagicMock(headers={"Content-Length": str(len(package))})
+            response.__enter__.return_value = response
+            with mock.patch.object(toolchain, "fetch_range", part), mock.patch.object(toolchain, "checked", return_value=ninja.getvalue()), \
+                    mock.patch.object(toolchain.urllib.request, "urlopen", return_value=response):
+                with mock.patch.object(toolchain, "CLANG", ("https://example.invalid/clang", "0" * 64)), self.assertRaises(ValueError):
+                    toolchain.download_clang(folder)
+                self.assertFalse(folder.exists())  # nothing is written before the check
+                with mock.patch.object(toolchain, "CLANG", ("https://example.invalid/clang", toolchain.clang_list(wanted))):
+                    toolchain.download_clang(folder)
+                    self.assertTrue(toolchain.clang_ready(folder))
+            self.assertFalse(toolchain.clang_ready(folder))  # of another version
+            files = {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+            self.assertEqual({n: b for n, b in files.items() if n != toolchain.RECORD}, {**wanted, "bin/ninja.exe": b"ninja"})
 
 
 if __name__ == "__main__":

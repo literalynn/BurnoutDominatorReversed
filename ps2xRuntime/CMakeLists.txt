@@ -42,6 +42,7 @@ if(PS2X_ENABLE_SCCACHE)
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ReleaseMode.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ClangRelease.cmake")
 
 set(PS2X_IS_VITA OFF)
 
@@ -75,7 +76,7 @@ if(PS2X_IS_VITA)
 
     include("${PS2X_VITASDK}/share/vita.cmake" REQUIRED)
 else()
-    include(FetchContent)
+    include("${CMAKE_CURRENT_LIST_DIR}/../cmake/FetchGit.cmake")
     set(FETCHCONTENT_QUIET FALSE)
     set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
@@ -84,12 +85,7 @@ else()
         set(PLATFORM "Android" CACHE STRING "" FORCE)
     endif()
 
-    FetchContent_Declare(
-        raylib
-        GIT_REPOSITORY "https://github.com/raysan5/raylib.git"
-        GIT_TAG "5.5" # we will migrate to 4.2.0 later, trust me it will be better
-        GIT_PROGRESS TRUE
-    )
+    ps2x_declare_git(raylib https://github.com/raysan5/raylib.git 5.5)
     FetchContent_MakeAvailable(raylib)
 
     if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_ANDROID)
@@ -517,7 +513,7 @@ endif()
 
 # MSVC takes up to 7.6 GB to compile a file of translated VU programs and 4 GB for one of compiled
 # routines; eight at once ran out of memory (GitHub issues 11 and 19). At most one of each kind per
-# 8 GB of memory, 4 GB left to the system.
+# 8 GB of memory, 4 GB left to the system. Clang needs no such limit.
 cmake_host_system_information(RESULT PS2X_MEMORY_MIB QUERY TOTAL_PHYSICAL_MEMORY)
 math(EXPR PS2X_VU_JOBS_FOR_MEMORY "(${PS2X_MEMORY_MIB} - 4096) / 8192")
 if(PS2X_VU_JOBS_FOR_MEMORY LESS 1)
@@ -530,6 +526,9 @@ if(NOT PS2X_VU_NATIVE_COMPILE_JOBS MATCHES "^[1-9][0-9]*$")
 endif()
 # Compiles the given sources at most PS2X_VU_NATIVE_COMPILE_JOBS at once. NAME is theirs alone.
 function(ps2x_limit_compile_jobs NAME)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        return()
+    endif()
     if(CMAKE_GENERATOR MATCHES "Ninja")
         # A source file's pool needs CMake 4.2; older versions ignore it.
         set_property(GLOBAL APPEND PROPERTY JOB_POOLS ${NAME}=${PS2X_VU_NATIVE_COMPILE_JOBS})
@@ -616,7 +615,7 @@ if(PS2X_VU_PROGRAM_PROFILES)
         # VU reads as zero) and the rounding mode ps2_vu_native::run sets. MSVC leaves a function
         # past its size limit unoptimized (C4883), one stack slot per value: GtIm3d's took 3 MiB.
         if(MSVC)
-            set(PS2X_VU_NATIVE_FP_OPTIONS /fp:strict /d2OptimizeHugeFunctions)
+            set(PS2X_VU_NATIVE_FP_OPTIONS /fp:strict $<$<CXX_COMPILER_ID:MSVC>:/d2OptimizeHugeFunctions>)
         else()
             set(PS2X_VU_NATIVE_FP_OPTIONS -fno-fast-math -frounding-math -ffp-contract=off)
             if(PS2X_VU_NATIVE_X86_64)
@@ -631,53 +630,17 @@ if(PS2X_VU_PROGRAM_PROFILES)
     add_custom_target(ps2_vu_programs DEPENDS "${PS2X_VU_PROGRAM_INCLUDE}"
                       "${PS2X_VU_PROGRAM_EXTERN_INCLUDE}" ${PS2X_VU_PROGRAM_SOURCES} ${PS2X_VU_NATIVE_SOURCES})
     add_dependencies(ps2_runtime ps2_vu_programs)
-    # Visual Studio's clang-cl (component "C++ Clang Compiler for Windows") makes code of the
-    # routines that runs about 5% faster than MSVC's: GS worker time in a race, same GIF output.
-    # Single precision without contraction to FMA, as MSVC compiles them. OFF: MSVC compiles them;
-    # another clang-cl must be recent enough for this STL.
-    if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT CMAKE_VERSION VERSION_LESS 3.21)
-        get_filename_component(PS2X_MSVC_TOOLS_DIR "${CMAKE_CXX_COMPILER}/../../../../../.." ABSOLUTE)
-        find_program(PS2X_VU_PROGRAM_CLANG_CL clang-cl PATHS "${PS2X_MSVC_TOOLS_DIR}/Llvm/x64/bin" NO_DEFAULT_PATH
-            DOC "clang-cl for the compiled VU1 routines; OFF: MSVC compiles them")
-    endif()
-    if(MSVC AND PS2X_VU_PROGRAM_CLANG_CL)
-        message(STATUS "Compiled VU1 routines: ${PS2X_VU_PROGRAM_CLANG_CL}")
-        cmake_policy(PUSH)
-        if(POLICY CMP0147)
-            cmake_policy(SET CMP0147 NEW) # MSBuild compiles them in parallel
-        endif()
-        set(PS2X_VU_DEFINITIONS "$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:ps2_runtime,COMPILE_DEFINITIONS>>")
-        set(PS2X_VU_INCLUDES "$<REMOVE_DUPLICATES:$<TARGET_PROPERTY:ps2_runtime,INCLUDE_DIRECTORIES>>")
-        foreach(SOURCE ${PS2X_VU_PROGRAM_SOURCES})
-            get_filename_component(NAME "${SOURCE}" NAME_WE)
-            set(OBJECT "${CMAKE_CURRENT_BINARY_DIR}/generated/clang-cl/$<CONFIG>/${NAME}.obj")
-            add_custom_command(
-                OUTPUT "${OBJECT}"
-                COMMAND ${PS2X_VU_PROGRAM_CLANG_CL} /nologo /c /TP /std:c++20 /EHsc /W0 /Z7 /arch:AVX2
-                        /fp:precise /clang:-ffp-contract=off /GS- /Gy /Gw /DWIN32 /D_WINDOWS
-                        "$<IF:$<CONFIG:Debug>,/Od;/MDd;/D_DEBUG,/O2;/MD;/DNDEBUG>"
-                        "$<$<BOOL:${PS2X_VU_DEFINITIONS}>:/D$<JOIN:${PS2X_VU_DEFINITIONS},;/D>>"
-                        "/I${CMAKE_CURRENT_SOURCE_DIR}/src/lib/vu"
-                        "$<$<BOOL:${PS2X_VU_INCLUDES}>:/I$<JOIN:${PS2X_VU_INCLUDES},;/I>>"
-                        "/clang:-MD" "/clang:-MF${OBJECT}.d" "/clang:-MT${OBJECT}" "/Fo${OBJECT}" "${SOURCE}"
-                DEPENDS "${SOURCE}"
-                DEPFILE "${OBJECT}.d"
-                COMMENT "Compiling ${NAME}.cpp with clang-cl"
-                COMMAND_EXPAND_LISTS VERBATIM)
-            # An .obj source goes into the library as it is.
-            target_sources(ps2_runtime PRIVATE "${OBJECT}")
-        endforeach()
-        cmake_policy(POP)
-    else()
-        target_sources(ps2_runtime PRIVATE ${PS2X_VU_PROGRAM_SOURCES})
-        ps2x_limit_compile_jobs(PS2X_VU_PROGRAM_GROUP ${PS2X_VU_PROGRAM_SOURCES})
-    endif()
+    target_sources(ps2_runtime PRIVATE ${PS2X_VU_PROGRAM_SOURCES})
+    ps2x_limit_compile_jobs(PS2X_VU_PROGRAM_GROUP ${PS2X_VU_PROGRAM_SOURCES})
     set_source_files_properties(src/lib/vu/ps2_vu1_program.cpp PROPERTIES COMPILE_DEFINITIONS
         "PS2X_VU_PROGRAM_INCLUDE=\"${PS2X_VU_PROGRAM_INCLUDE}\";PS2X_VU_PROGRAM_EXTERN_INCLUDE=\"${PS2X_VU_PROGRAM_EXTERN_INCLUDE}\"")
     set_source_files_properties(${PS2X_VU_PROGRAM_SOURCES} PROPERTIES
         SKIP_UNITY_BUILD_INCLUSION ON
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/vu")
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        # Single precision without contraction to FMA, as MSVC compiles them.
+        set_source_files_properties(${PS2X_VU_PROGRAM_SOURCES} PROPERTIES COMPILE_OPTIONS "/clang:-ffp-contract=off")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         set_source_files_properties(${PS2X_VU_PROGRAM_SOURCES} PROPERTIES COMPILE_OPTIONS "-g0")
     endif()
 endif()

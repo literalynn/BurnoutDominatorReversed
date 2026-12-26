@@ -366,6 +366,41 @@ class InstallTests(unittest.TestCase):
             self.assertEqual((chosen["fresh"], chosen["cmake"], chosen["generator"]),
                              (True, str(folder / "cmake" / "bin" / "cmake.exe"), ["--generator", "Ninja"]))
 
+    @unittest.skipUnless(os.name == "nt", "Clang is downloaded for Windows")
+    def test_clang_builds_the_game_and_microsofts_compiler_when_it_cannot(self):
+        build, folder, out = self.work / "build", self.work / "clang", io.StringIO()
+        clang = {"PATH": "clang", "CXX": str(folder / "bin" / "clang-cl.exe")}
+        studio = {"portable": None, "studio": self.root / "VS", "generator": ["--generator", "Visual Studio 18 2026"],
+                  "new_generator": ["--generator", "Visual Studio 18 2026"], "fresh": False}
+        kit = install.portable_toolchain
+        with mock.patch.multiple(kit, clang_ready=mock.Mock(return_value=True), studio_environment=mock.Mock(return_value={}),
+                                 clang_environment=mock.Mock(return_value=clang), check_clang=mock.DEFAULT) as mocks, \
+                contextlib.redirect_stdout(out):
+            def choose() -> tuple:
+                tools, env = dict(studio), {}
+                return install.use_clang(self.work, build, tools, env), tools["fresh"], tools["generator"], env.get("CXX")
+            ninja = ["--generator", "Ninja"]
+            self.assertEqual(choose(), (True, False, ninja, clang["CXX"]))  # no build tree
+            build.mkdir()
+            cache = build / "CMakeCache.txt"
+            cache.write_text("CMAKE_GENERATOR:INTERNAL=Visual Studio 18 2026\n", encoding="utf-8")
+            self.assertEqual(choose(), (True, True, ninja, clang["CXX"]))   # Visual Studio's: starts over
+            cache.write_text(f"CMAKE_CXX_COMPILER:FILEPATH={Path(clang['CXX']).as_posix()}\n", encoding="utf-8")
+            self.assertEqual(choose(), (True, False, [], clang["CXX"]))     # its own: goes on
+            mocks["check_clang"].side_effect = OSError("too old for this library")
+            self.assertEqual(choose(), (False, True, studio["generator"], None))
+            self.assertIn("too old for this library", out.getvalue())
+            cache.write_text("CMAKE_GENERATOR:INTERNAL=Visual Studio 18 2026\n", encoding="utf-8")
+            self.assertEqual(choose(), (False, False, studio["generator"], None))
+
+    def test_the_game_stays_while_its_build_tree_starts_over(self):
+        old = self.work / "build" / "ps2xRuntime" / "Release" / "burnout_dominator.exe"
+        old.parent.mkdir(parents=True)
+        for file in (old, old.with_name("avcodec.dll"), self.work / "build" / "CMakeCache.txt"):
+            file.write_bytes(b"x")
+        self.assertEqual(install.empty_build(self.work), old)
+        self.assertEqual(sorted(p.name for p in (self.work / "build").rglob("*") if p.is_file()), ["avcodec.dll", "burnout_dominator.exe"])
+
     def test_a_terminal_shows_the_licence_before_the_download(self):
         out = io.StringIO()
         terminal = mock.Mock(isatty=mock.Mock(return_value=True))

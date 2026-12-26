@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.21)
 
 project(ps2xIOP LANGUAGES CXX)
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ClangRelease.cmake")
+
 option(PS2X_IOP_BUILD_TESTS "Build ps2xIOP emulator smoke tests" OFF)
 
 add_library(ps2_iop STATIC

@@ -19,11 +19,13 @@ function(EnableFastReleaseMode TargetName)
                 /Gw # global data in COMDAT
                 /GF # string pooling
                 /Zc:inline # remove unreferenced inline
-                /fp:fast # fast math (graphics friendly)
+                # MSVC's fast math keeps the order of the operations. Clang's does not, and the game would
+                # no longer compute what it does on a console.
+                $<IF:$<CXX_COMPILER_ID:MSVC>,/fp:fast,/fp:precise>
                 /DNDEBUG
                 /arch:AVX2 # Advanced Vector Extensions 2
                 /GS- # Disable Buffer Security Check (faster)
-                /Qspectre- # Disable Spectre mitigations (faster)
+                $<$<CXX_COMPILER_ID:MSVC>:/Qspectre-> # Disable Spectre mitigations (faster)
             >
         )
 

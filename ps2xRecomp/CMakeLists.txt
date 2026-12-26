@@ -7,36 +7,18 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-include(FetchContent)
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/FetchGit.cmake")
 
-FetchContent_Declare(
-    elfio
-    GIT_REPOSITORY https://github.com/serge1/ELFIO.git
-    GIT_TAG Release_3.12
-    GIT_SHALLOW TRUE
-)
+ps2x_declare_git(elfio https://github.com/serge1/ELFIO.git Release_3.12)
 FetchContent_MakeAvailable(elfio)
 
-FetchContent_Declare(
-    toml11
-    GIT_REPOSITORY https://github.com/ToruNiina/toml11.git
-    GIT_TAG v4.4.0
-)
+ps2x_declare_git(toml11 https://github.com/ToruNiina/toml11.git v4.4.0)
 FetchContent_MakeAvailable(toml11)
 
-FetchContent_Declare(
-    fmt
-    GIT_REPOSITORY https://github.com/fmtlib/fmt.git
-    GIT_TAG 12.1.0
-)
+ps2x_declare_git(fmt https://github.com/fmtlib/fmt.git 12.1.0)
 FetchContent_MakeAvailable(fmt)
  
-FetchContent_Declare(
-    libdwarf
-    GIT_REPOSITORY https://github.com/davea42/libdwarf-code.git
-    GIT_TAG v2.2.0
-    GIT_SHALLOW TRUE
-)
+ps2x_declare_git(libdwarf https://github.com/davea42/libdwarf-code.git v2.2.0)
 
 set(BUILD_DWARFDUMP    OFF CACHE BOOL "" FORCE)
 set(BUILD_DWARFEXAMPLE OFF CACHE BOOL "" FORCE)
@@ -49,11 +31,7 @@ FetchContent_MakeAvailable(libdwarf)
 
 set(LIBDWARF_INCLUDE_DIR "${libdwarf_SOURCE_DIR}/src/lib/libdwarf")
 
-FetchContent_Declare(
-    rabbitizer
-    GIT_REPOSITORY https://github.com/Decompollaborate/rabbitizer.git
-    GIT_TAG 1.14.3
-)
+ps2x_declare_git(rabbitizer https://github.com/Decompollaborate/rabbitizer.git 1.14.3)
 FetchContent_MakeAvailable(rabbitizer)
 
 if (NOT TARGET rabbitizer)

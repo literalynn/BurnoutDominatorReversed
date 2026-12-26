@@ -59,6 +59,39 @@ jobs:
           cmake --build build/launcher
           ./build/launcher/bdr_launcher --check
 
+  # What builds the players' game on Windows: the same Clang and Ninja, downloaded the same way.
+  windows-clang:
+    name: windows-clang-x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - uses: lukka/get-cmake@latest
+
+      - uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
+
+      - name: Build
+        shell: cmd
+        run: |
+          python tools/portable_toolchain.py clang || exit /b 1
+          set PATH=%CD%\clang\bin;%PATH%
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DPS2X_IOP_BUILD_TESTS=ON || exit /b 1
+          cmake --build build || exit /b 1
+
+      - name: Tests
+        shell: cmd
+        run: |
+          .\build\ps2xTest\ps2x_tests.exe || exit /b 1
+          for %%t in (emulator import compatibility import_version) do .\build\ps2xIOP\ps2_iop_%%t_tests.exe || exit /b 1
+          .\build\ps2xIOP\ps2_iso9660_tests.exe || exit /b 1
+          .\build\ps2xIOP\ps2_spu2_tests.exe || exit /b 1
+          .\build\burnout_overrides_tests.exe || exit /b 1
+          .\build\vu1_native_tests.exe || exit /b 1
+
   windows-msvc:
     strategy:
       fail-fast: false

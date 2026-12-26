@@ -4,14 +4,9 @@ project(PS2Analyzer VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-include(FetchContent)
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/FetchGit.cmake")
 
-FetchContent_Declare(
-    nlohmann_json
-    GIT_REPOSITORY https://github.com/nlohmann/json.git
-    GIT_TAG v3.11.3
-    GIT_SHALLOW TRUE
-)
+ps2x_declare_git(nlohmann_json https://github.com/nlohmann/json.git v3.11.3)
 FetchContent_MakeAvailable(nlohmann_json)
 
 set(PS2ANALYZER_LIB_SOURCES

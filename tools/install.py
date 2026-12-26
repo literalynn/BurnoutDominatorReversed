@@ -17,6 +17,8 @@ import shutil
 import stat
 import subprocess
 import sys
+import zipfile
+import zlib
 
 import portable_toolchain
 import processes
@@ -34,6 +36,7 @@ EXTRACTION_BYTES = 4_700_000_000  # every file of the disc
 TRANSLATION_BYTES = GIB           # generated C++: about 13,500 files, 240 MB
 BUILD_BYTES = 4 * GIB             # tools, runtime and game build tree: 3.4 GiB measured with Visual Studio (December 2026)
 JOB_BYTES = 3 * GIB               # one compiler on the game's code (2.7 GB at most); CMake limits the VU programs'
+CLANG_JOB_BYTES = 3 * GIB // 4    # Clang: 0.5 GB at most, for any file
 # Inputs that project.py generate records in generation.json. The source map
 # hash is kept in install-state.json: generation.json hashes the augmented map.
 RECORDED_INPUTS = ("elf_sha256", "ps2recomp_commit", "tool_sha256", "augmenter_sha256")
@@ -99,11 +102,11 @@ def physical_memory() -> int | None:
         return None
 
 
-def default_jobs(cpu_count: int | None, memory: int | None = None) -> int:
+def default_jobs(cpu_count: int | None, memory: int | None = None, each: int = JOB_BYTES) -> int:
     # project.py gives MSBuild at most 64 jobs. More jobs than the memory holds run out of it
     # ("compiler is out of heap space", GitHub issue 11).
     jobs = min(cpu_count or 4, 64)
-    return max(1, min(jobs, memory // JOB_BYTES)) if memory else jobs
+    return max(1, min(jobs, memory // each)) if memory else jobs
 
 
 # --- Work directory ---------------------------------------------------------
@@ -213,7 +216,7 @@ def check_prerequisites(work: Path, build_dir: Path, needed: int, download_compi
     if not shutil.which("git"):
         problems.append("Git, which downloads the dependencies and the updates: in a terminal, type  "
                         "winget install Git.Git" if windows else "Git (Ubuntu: sudo apt install git).")
-    toolchain = {"cmake": cached_cmake(build_dir), "generator": [], "path": [], "portable": None, "fresh": False}
+    toolchain = {"cmake": cached_cmake(build_dir), "generator": [], "path": [], "portable": None, "studio": None, "fresh": False}
     if windows:
         studio = find_visual_studio()
         studio = studio if studio and studio[0] in GENERATORS else None
@@ -231,12 +234,14 @@ def check_prerequisites(work: Path, build_dir: Path, needed: int, download_compi
             compiler_missing = True
         else:
             major, location = studio
+            toolchain["studio"] = location
             if not toolchain["cmake"]:
                 bundled = location / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" / "CMake" / "CMake" / "bin" / "cmake.exe"
                 toolchain["cmake"] = str(bundled) if bundled.is_file() else shutil.which("cmake")
                 if not toolchain["cmake"]:
                     problems.append("CMake: tick \"C++ CMake tools for Windows\" in the Visual Studio Installer.")
             toolchain["generator"] = ["--generator", GENERATORS[major], "--arch", "x64"]
+        needed += 0 if portable_toolchain.clang_ready(work / "clang") else portable_toolchain.CLANG_DISK_BYTES
     else:
         if not toolchain["cmake"]:
             toolchain["cmake"] = shutil.which("cmake")
@@ -253,6 +258,7 @@ def check_prerequisites(work: Path, build_dir: Path, needed: int, download_compi
                 problems.append("Development libraries (Ubuntu): sudo apt install pkg-config libgl-dev libx11-dev "
                                 "libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libasound2-dev libsdl2-dev libavcodec-dev "
                                 "libavformat-dev libavutil-dev libswresample-dev libswscale-dev")
+    toolchain["new_generator"] = toolchain["generator"]  # a new build tree's
     if cache_entry(build_dir, "CMAKE_GENERATOR") and not toolchain["fresh"]:
         # An existing build tree keeps its generator; CMake rejects a different one.
         toolchain["generator"] = []
@@ -268,6 +274,34 @@ def check_prerequisites(work: Path, build_dir: Path, needed: int, download_compi
         error.compiler = compiler_missing  # the launcher offers the download itself
         raise error
     return toolchain
+
+
+def use_clang(work: Path, build_dir: Path, toolchain: dict, env: dict[str, str]) -> bool:
+    """Set `toolchain` and `env` to build with Clang and Ninja, downloaded the first time: the game takes a fifth of
+    the time to build and runs faster. When they cannot be had, or do not work here, Microsoft's compiler builds it."""
+    folder, made_by = work / "clang", cache_entry(build_dir, "CMAKE_CXX_COMPILER")
+    same_tree = made_by is not None and Path(made_by) == folder / "bin" / "clang-cl.exe"
+    try:
+        if not portable_toolchain.clang_ready(folder):
+            same_tree = False  # CMake would not see that the compiler changed
+            say(f"Downloading Clang and Ninja into {folder} (about {portable_toolchain.CLANG_MB} MB)")
+            if folder.exists():
+                remove_inside(folder, work)
+            portable_toolchain.download_clang(folder)
+        # The C++ library and the Windows SDK are Microsoft's.
+        microsoft = {} if toolchain["portable"] else portable_toolchain.studio_environment(toolchain["studio"])
+        environment = portable_toolchain.clang_environment(folder, {**env, **microsoft})
+        portable_toolchain.check_clang(folder, environment)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, zlib.error) as error:
+        say("Clang cannot be used: Microsoft's compiler builds the game, which takes longer")
+        print(f"  {error}", flush=True)
+        if made_by is not None and folder in Path(made_by).parents:
+            toolchain.update(fresh=True, generator=toolchain["new_generator"])
+        return False
+    env.update(environment)
+    tree = (build_dir / "CMakeCache.txt").is_file()
+    toolchain.update(fresh=tree and not same_tree, generator=[] if tree and same_tree else ["--generator", "Ninja"])
+    return True
 
 
 COMPILER_HINT = (f"The C++ compiler. Run the same command with --download-compiler to download Microsoft's C++ Build "
@@ -439,19 +473,18 @@ def find_recompiler(build_dir: Path) -> Path | None:
     return None
 
 
+def game_files(build_dir: Path) -> list[Path]:
+    return [file for file in (build_dir / "ps2xRuntime" / "Release" / "burnout_dominator.exe",
+                              build_dir / "ps2xRuntime" / "burnout_dominator.exe",  # Ninja
+                              build_dir / "ps2xRuntime" / "burnout_dominator") if file.is_file()]
+
+
 def find_game(build_dir: Path) -> Path | None:
-    for candidate in (build_dir / "ps2xRuntime" / "Release" / "burnout_dominator.exe",
-                      build_dir / "ps2xRuntime" / "burnout_dominator.exe",  # Ninja, the downloaded compiler
-                      build_dir / "ps2xRuntime" / "burnout_dominator"):
-        if candidate.is_file():
-            return candidate
-    return None
+    return next(iter(game_files(build_dir)), None)
 
 
-def purge(work: Path) -> None:
-    """Free the space only building needs: the translated C++, the backups of earlier translations and the build
-    tree, except the game and the libraries next to it. The game stays playable; the next installation or update
-    translates and builds it all again."""
+def empty_build(work: Path) -> Path | None:
+    """Delete the build tree except the game, which is returned, and the libraries next to it: it stays playable."""
     build = work / "build"
     game = find_game(build)
     # The runner keeps saves in <work>/local/saves; mc0 and mc1 are the runtime's fallback memory cards, kept in case.
@@ -469,14 +502,23 @@ def purge(work: Path) -> None:
             else:
                 remove_inside(entry, work)
 
+    if build.is_dir():
+        prune(build)
+    return game
+
+
+def purge(work: Path) -> None:
+    """Free the space only building needs: the translated C++, the backups of earlier translations and the build
+    tree, except the game. The next installation or update translates and builds it all again."""
+    build = work / "build"
     before = shutil.disk_usage(existing_parent(work)).free
     for folder in (work / "generated", work / "local" / "backups"):
         if folder.is_dir():
             say(f"Deleting {folder}")
             remove_inside(folder, work)
     if build.is_dir():
-        say(f"Deleting {build}" + (f", except the game and its libraries in {game.parent}" if game else ""))
-        prune(build)
+        say(f"Deleting {build}, except the game and its libraries")
+        empty_build(work)
     freed = max(shutil.disk_usage(existing_parent(work)).free - before, 0)
     say(f"{freed / GIB:.1f} GB freed. The game stays playable; the next update translates and builds it all again.")
 
@@ -525,9 +567,6 @@ def setup(args: argparse.Namespace) -> int:
     env = dict(os.environ)
     env["PATH"] = os.pathsep.join(toolchain["path"] + [env.get("PATH", "")])
     env["BDR_WORK_DIR"] = str(work)
-    if toolchain["fresh"]:
-        say("The build was made with another C++ compiler: building everything again")
-        remove_inside(build_dir, work)
     if toolchain["portable"]:
         folder = toolchain["portable"]
         if not portable_toolchain.ready(folder):
@@ -541,6 +580,15 @@ def setup(args: argparse.Namespace) -> int:
                 raise SetupError(f"The C++ Build Tools could not be downloaded: {error}\nRun the same command again "
                                  "to try again.") from None
         env.update(portable_toolchain.environment(folder, env["PATH"]))
+    clang = windows and use_clang(work, build_dir, toolchain, env)
+    if args.components:
+        say("The system components are installed." if clang or not windows else "Clang is missing: try again later.")
+        return 0 if clang or not windows else 1
+    jobs = str(args.jobs or default_jobs(os.cpu_count(), physical_memory(), CLANG_JOB_BYTES if clang else JOB_BYTES))
+    old_game = None
+    if toolchain["fresh"]:
+        say("The build was made with another C++ compiler: building everything again")
+        old_game = empty_build(work)
     cmake = ["--cmake", toolchain["cmake"]]
 
     known_iso = recorded_iso(local)
@@ -571,7 +619,7 @@ def setup(args: argparse.Namespace) -> int:
     # translator: the tests would compile the runtime once more, for a GS backend the game does not use.
     say("Building the translator (a few minutes the first time)" if not recompiler
         else "Updating the translator (only changed files are rebuilt)")
-    project(env, "build", *cmake, "--target", "ps2_recomp", "--jobs", str(args.jobs))
+    project(env, "build", *cmake, "--target", "ps2_recomp", "--jobs", jobs)
     recompiler = find_recompiler(build_dir)
     if not recompiler:
         raise SetupError(f"ps2_recomp not found in {build_dir} after the build.")
@@ -591,9 +639,14 @@ def setup(args: argparse.Namespace) -> int:
     else:
         say("Game code already translated")
 
-    say("Building the game (10 to 60 minutes depending on the processor)")
+    say("Building the game (2 to 15 minutes depending on the processor)" if clang else
+        "Building the game (10 to 60 minutes depending on the processor)")
     project(env, "configure", "--game", *cmake, *toolchain["generator"])
-    project(env, "build", "--game", *cmake, "--jobs", str(args.jobs))
+    project(env, "build", "--game", *cmake, "--jobs", jobs)
+    if old_game and any(built != old_game for built in game_files(build_dir)):
+        # Visual Studio and Ninja put it in different folders: the one from before would be started.
+        for file in (old_game, *old_game.parent.glob("*.dll")):
+            file.unlink()
     if toolchain["portable"]:
         # Visual Studio puts the C++ runtime in Windows; here the game and FFmpeg's DLLs find it next to them.
         for dll in portable_toolchain.runtime_dlls(toolchain["portable"]):
@@ -611,10 +664,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--function-map", type=Path,
                         help="Ghidra function map (default: <work>/local/analysis/ghidra/functions.ee.csv "
                              "if present, else data/functions.ee.csv)")
-    parser.add_argument("--jobs", type=int, default=default_jobs(os.cpu_count(), physical_memory()),
-                        help="Parallel compile jobs (default: processor count, at most 64 and one per 3 GB of memory)")
+    parser.add_argument("--jobs", type=int, help="Parallel compile jobs (default: processor count, as far as the memory goes)")
     parser.add_argument("--regenerate", action="store_true", help="Translate the game again even if nothing changed")
     parser.add_argument("--check", action="store_true", help="Only check the prerequisites")
+    parser.add_argument("--components", action="store_true",
+                        help="Only download what builds the game (Windows): Clang and Ninja, and with --download-compiler "
+                             "Microsoft's C++ Build Tools")
     parser.add_argument("--download-compiler", action="store_true",
                         help="Windows without Visual Studio: download Microsoft's C++ Build Tools, CMake and Ninja into "
                              "<work>/toolchain, accepting Microsoft's licence terms for the Build Tools")
