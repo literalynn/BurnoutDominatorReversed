@@ -27,43 +27,79 @@ namespace
 {
     using Clock = std::chrono::steady_clock;
 
+    // A short first page and pages of a few large rows, as the game's own pause menu and options.
     enum class Page
     {
-        Main,
+        Home,
+        Display,
+        Graphics,
+        Game,
         Controls,
+        Keys, // under Controls, a table of its own
     };
 
-    enum MainRow
+    enum Row
     {
-        RowVolume,
+        // Home
+        RowContinue,
+        RowDisplay,
+        RowGraphics,
+        RowGame,
+        RowControls,
+        RowQuit,
+        // Display
+        RowAspect,
+        RowFullscreen,
+        RowRefresh,
+        RowSmooth,
+        RowFps,
+        // Graphics
         RowResolution,
         RowAntiAliasing,
         RowAdaptive,
         RowRenderer,
-        RowAspect,
-        RowFps,
-        RowFullscreen,
-        RowSmooth,
         RowCarLights,
-        RowVibration,
-        RowSwapTriggers,
+        // Game
+        RowVolume,
+        RowLanguage,
         RowFastLoading,
         RowVideoSkip,
         RowKeepSpeed,
-        RowRefresh,
+        // Controls
+        RowSwapTriggers,
+        RowVibration,
         RowDeadzone,
         RowPrompts,
-        RowLanguage,
-        RowControls,
-        RowClose,
-        RowQuit,
-        MainRowCount,
+        RowKeys,
+        RowCount,
     };
 
-    // Controls page: the 16 buttons, then these two.
+    struct PageRows
+    {
+        const char *title;
+        Row first, end; // the page's rows, in the order of Row
+        Page parent;
+        Row opener; // the parent's row that leads here
+    };
+
+    const PageRows &pageRows(Page page)
+    {
+        static constexpr PageRows kPages[] = {
+            {"Settings", RowContinue, RowAspect, Page::Home, RowContinue},
+            {"Display", RowAspect, RowResolution, Page::Home, RowDisplay},
+            {"Graphics", RowResolution, RowVolume, Page::Home, RowGraphics},
+            {"Game", RowVolume, RowSwapTriggers, Page::Home, RowGame},
+            {"Controls", RowSwapTriggers, RowCount, Page::Home, RowControls},
+            {"Keyboard and mouse", RowCount, RowCount, Page::Controls, RowKeys},
+        };
+        return kPages[int(page)];
+    }
+
+    // Keys page: the 16 buttons, then these two. A part of them shows at once.
     constexpr int kRowReset = 16;
     constexpr int kRowBack = 17;
-    constexpr int kControlRowCount = 18;
+    constexpr int kKeyRowCount = 18;
+    constexpr int kKeyRowsShown = 9;
 
     constexpr const char *kButtonLabels[16] = {"D-pad up", "D-pad down", "D-pad left", "D-pad right",
                                                "Cross", "Circle", "Square", "Triangle",
@@ -91,13 +127,15 @@ namespace
     {
         bool open = false;
         bool releasing = false; // closed, but a key or button used in the menu may still be held
-        Page page = Page::Main;
-        int row = 0;
-        int column = 0;     // controls page: the first or second input of a button
-        int capturing = -1; // controls page: the button waiting for an input
+        Page page = Page::Home;
+        int row = 0;        // on the page
+        int column = 0;     // keys page: the input of a button
+        int firstShown = 0; // keys page: the row at the top
+        int capturing = -1; // keys page: the button waiting for an input
+        Clock::time_point pageSince = Clock::now(), rowSince = Clock::now(); // the page and the row move in from here
         bool mouseArmed = false;
         std::string notice;
-        // Where the last draw put each row (and, on the controls page, each input cell).
+        // Where the last draw put each row (and, on the keys page, each input cell).
         std::vector<Rectangle> rows;
         std::vector<Rectangle> cells;
         float valueLeft = 0.0f, valueCenter = 0.0f; // the left arrow and the value column
@@ -332,32 +370,37 @@ namespace
         return value ? "On" : "Off";
     }
 
-    std::string mainLabel(int row)
+    const char *rowLabel(Row row)
     {
         switch (row)
         {
-        case RowVolume: return "Sound volume";
+        case RowContinue: return "Continue";
+        case RowDisplay: return "Display";
+        case RowGraphics: return "Graphics";
+        case RowGame: return "Game";
+        case RowControls: return "Controls";
+        case RowQuit: return "Quit";
+        case RowAspect: return "Picture shape";
+        case RowFullscreen: return "Full screen";
+        case RowRefresh: return "Frame rate";
+        case RowSmooth: return "Smooth scaling";
+        case RowFps: return "Show FPS";
         case RowResolution: return "Resolution";
         case RowAntiAliasing: return "Anti-aliasing";
         case RowAdaptive: return "Adaptive resolution";
-        case RowRenderer: return "Graphics engine (next start)";
-        case RowAspect: return "Picture shape";
-        case RowFps: return "Show FPS";
-        case RowFullscreen: return "Full screen (F11)";
-        case RowSmooth: return "Smooth scaling";
+        case RowRenderer: return "Graphics engine";
         case RowCarLights: return "Car lights";
-        case RowVibration: return "Gamepad vibration";
-        case RowSwapTriggers: return "Drive with the triggers";
+        case RowVolume: return "Sound volume";
+        case RowLanguage: return "Language";
         case RowFastLoading: return "Fast loading";
-        case RowVideoSkip: return "Skip videos (hold Start)";
-        case RowKeepSpeed: return "Keep speed when slow (next race)";
-        case RowRefresh: return "Frame rate (next menu page)";
+        case RowVideoSkip: return "Skip videos";
+        case RowKeepSpeed: return "Keep speed when slow";
+        case RowSwapTriggers: return "Drive with the triggers";
+        case RowVibration: return "Vibration";
         case RowDeadzone: return "Stick dead zone";
         case RowPrompts: return "Button prompts";
-        case RowLanguage: return "Language (next start)";
-        case RowControls: return "Keyboard and mouse controls";
-        case RowQuit: return "Quit game";
-        default: return "Continue";
+        case RowKeys: return "Keyboard and mouse";
+        default: return "";
         }
     }
 
@@ -372,7 +415,7 @@ namespace
         return s.superSampling == 16 ? 2 : 1;
     }
 
-    std::string mainValue(int row)
+    std::string rowValue(Row row)
     {
         const ps2x::HostSettings &s = ps2x::hostSettings();
         switch (row)
@@ -421,21 +464,33 @@ namespace
         }
     }
 
-    // The line under the rows for the selected main-page row.
-    std::string mainNote(int row)
+    // The line under the rows: what the selected one does, and when a change shows.
+    std::string rowNote(Row row)
     {
-        if (row == RowQuit)
-            return "Closes the game and goes back to the desktop";
-        if (row == RowAdaptive)
-            return "Lowers the resolution while the graphics card cannot keep up";
-        if (row == RowRenderer)
-            return "Fast asks less of the graphics card; from the game's next start";
-        if (row == RowSwapTriggers)
-            return "Choose Type B too, in the game's Driver Details > Settings > Controls";
-        if (row == RowLanguage)
-            return "The game reads it when it starts; a save state keeps its own";
-        if (row != RowAspect)
-            return "Saved to settings.ini at once";
+        switch (row)
+        {
+        case RowFullscreen: return "F11 changes it at any time";
+        case RowRefresh: return "The game takes it at its next menu page";
+        case RowSmooth: return "Off: every pixel of the picture stays sharp";
+        case RowFps: return "In the corner of the window";
+        case RowResolution: return "Higher is sharper and asks more of the graphics card";
+        case RowAntiAliasing: return "Softens the edges of the picture";
+        case RowAdaptive: return "Lowers the resolution while the graphics card cannot keep up";
+        case RowRenderer: return "Fast asks less of the graphics card. From the next start";
+        case RowCarLights: return "How strong the cars' lights shine";
+        case RowVolume: return "The whole game's. Music and effects have their own in its options";
+        case RowLanguage: return "From the next start. A save state keeps its own";
+        case RowFastLoading: return "The disc answers at once";
+        case RowVideoSkip: return "Hold Start during a video to pass it";
+        case RowKeepSpeed: return "Shows fewer frames rather than slowing down. From the next race";
+        case RowSwapTriggers: return "Also choose Type B in the game's Driver Details > Settings > Controls";
+        case RowVibration: return "The gamepad's motors";
+        case RowDeadzone: return "How far the stick moves before the car turns";
+        case RowPrompts: return "The buttons the game shows. Auto follows the one you use";
+        case RowKeys: return "The keys and mouse buttons of each PS2 button";
+        case RowAspect: break;
+        default: return "";
+        }
         const std::string &aspect = ps2x::hostSettings().aspect;
         if (aspect == "stretch")
             return "The picture fills the window";
@@ -447,8 +502,36 @@ namespace
         return wide ? "Real widescreen: the game draws a wider view" : "The picture of a 4:3 television";
     }
 
-    // Changes a main-page value by one step; activate is Enter, the confirm button or a click.
-    void changeMain(int row, int step, bool activate)
+    // The row of the page at hand, its first column of the keys table; it moves in from the left.
+    void goTo(Page page, int row)
+    {
+        g_menu.page = page;
+        g_menu.row = row;
+        g_menu.column = 0;
+        g_menu.firstShown = 0;
+        g_menu.pageSince = g_menu.rowSince = Clock::now();
+        g_menu.rows.clear(); // no click before the page is drawn
+        g_menu.cells.clear();
+    }
+
+    void goBack()
+    {
+        const PageRows &page = pageRows(g_menu.page);
+        if (g_menu.page == Page::Home)
+            closeMenu();
+        else
+            goTo(page.parent, page.opener - pageRows(page.parent).first);
+    }
+
+    void selectRow(int row)
+    {
+        if (row != g_menu.row)
+            g_menu.rowSince = Clock::now();
+        g_menu.row = row;
+    }
+
+    // Changes a row's value by one step or opens its page; activate is Enter, the confirm button or a click.
+    void change(Row row, int step, bool activate)
     {
         ps2x::HostSettings &s = ps2x::hostSettings();
         switch (row)
@@ -560,21 +643,26 @@ namespace
             s.language = kLanguages[(index % 5 + (step < 0 ? 4 : 1)) % 5];
             break;
         }
-        case RowControls:
+        case RowKeys:
             if (activate || step > 0)
-            {
-                g_menu.page = Page::Controls;
-                g_menu.row = 0;
-                g_menu.column = 0;
-            }
+                goTo(Page::Keys, 0);
+            return;
+        case RowDisplay:
+        case RowGraphics:
+        case RowGame:
+        case RowControls:
+            if (activate)
+                goTo(Page(int(Page::Display) + row - RowDisplay), 0);
             return;
         case RowQuit:
             if (activate)
                 askToQuit(true);
             return;
-        default:
+        case RowContinue:
             if (activate)
                 closeMenu();
+            return;
+        default:
             return;
         }
         cue(step < 0 ? CueLeft : CueRight);
@@ -659,34 +747,36 @@ namespace
         return GetMouseDelta().x != 0.0f || GetMouseDelta().y != 0.0f;
     }
 
-    void updateMain(const Input &in)
+    void updatePage(const Input &in)
     {
         if (in.back)
         {
-            closeMenu();
+            goBack();
             return;
         }
+        const PageRows &page = pageRows(g_menu.page);
+        const int count = page.end - page.first;
         if (in.up)
-            g_menu.row = (g_menu.row + MainRowCount - 1) % MainRowCount;
+            selectRow((g_menu.row + count - 1) % count);
         if (in.down)
-            g_menu.row = (g_menu.row + 1) % MainRowCount;
-        if (in.left)
-            changeMain(g_menu.row, -1, false);
-        else if (in.right)
-            changeMain(g_menu.row, 1, false);
-        else if (in.activate)
-            changeMain(g_menu.row, 0, true);
+            selectRow((g_menu.row + 1) % count);
         const int hovered = rowUnderMouse();
         if (hovered >= 0 && mouseMoved())
-            g_menu.row = hovered;
+            selectRow(hovered);
         const float x = GetMousePosition().x;
-        if (hovered >= 0 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-            changeMain(hovered, x > g_menu.valueLeft && x < g_menu.valueCenter ? -1 : 1, true); // the left arrow lowers
+        if (in.left)
+            change(Row(page.first + g_menu.row), -1, false);
+        else if (in.right)
+            change(Row(page.first + g_menu.row), 1, false);
+        else if (in.activate)
+            change(Row(page.first + g_menu.row), 0, true);
+        else if (hovered >= 0 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+            change(Row(page.first + hovered), x > g_menu.valueLeft && x < g_menu.valueCenter ? -1 : 1, true); // the left arrow lowers
         else if (hovered >= 0 && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT))
-            changeMain(hovered, -1, false);
+            change(Row(page.first + hovered), -1, false);
     }
 
-    void updateControls(const Input &in)
+    void updateKeys(const Input &in)
     {
         if (g_menu.capturing >= 0)
         {
@@ -698,14 +788,16 @@ namespace
         }
         if (in.back)
         {
-            g_menu.page = Page::Main;
-            g_menu.row = RowControls;
+            goBack();
             return;
         }
+        const float wheel = GetMouseWheelMove();
         if (in.up)
-            g_menu.row = (g_menu.row + kControlRowCount - 1) % kControlRowCount;
+            selectRow((g_menu.row + kKeyRowCount - 1) % kKeyRowCount);
         if (in.down)
-            g_menu.row = (g_menu.row + 1) % kControlRowCount;
+            selectRow((g_menu.row + 1) % kKeyRowCount);
+        if (wheel != 0.0f)
+            selectRow(std::clamp(g_menu.row + (wheel > 0.0f ? -1 : 1), 0, kKeyRowCount - 1));
         if (in.left)
             g_menu.column = (g_menu.column + 2) % 3;
         if (in.right)
@@ -720,8 +812,7 @@ namespace
         }
         else if (in.activate)
         {
-            g_menu.page = Page::Main;
-            g_menu.row = RowControls;
+            goBack();
             return;
         }
         if (g_menu.row < 16 && in.clear)
@@ -736,35 +827,34 @@ namespace
         for (size_t i = 0; i < g_menu.cells.size(); ++i)
             if (CheckCollisionPointRec(mouse, g_menu.cells[i]))
             {
+                const int row = g_menu.firstShown + int(i / 3), column = int(i % 3);
                 if (moved)
                 {
-                    g_menu.row = int(i / 3);
-                    g_menu.column = int(i % 3);
+                    selectRow(row);
+                    g_menu.column = column;
                 }
                 if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-                    startCapture(int(i / 3), int(i % 3));
+                    startCapture(row, column);
                 else if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT))
                 {
-                    ps2x::hostSettings().keys[i / 3][i % 3] = 0;
+                    ps2x::hostSettings().keys[row][column] = 0;
                     cue(CueBack);
                     save();
                 }
                 return;
             }
         const int hovered = rowUnderMouse();
-        if (hovered >= 0 && moved)
-            g_menu.row = hovered;
-        if (hovered == kRowReset && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+        const int row = hovered < 0 ? -1 : g_menu.firstShown + hovered;
+        if (row >= 0 && moved)
+            selectRow(row);
+        if (row == kRowReset && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
         {
             ps2x::hostSettings().keys = ps2x::HostSettings::defaultKeys();
             cue(CueSelect);
             save();
         }
-        else if (hovered == kRowBack && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-        {
-            g_menu.page = Page::Main;
-            g_menu.row = RowControls;
-        }
+        else if (row == kRowBack && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+            goBack();
     }
 
     void updateQuitQuestion(const Input &in)
@@ -1019,7 +1109,7 @@ namespace
     {
         const float c = std::cos(angle * DEG2RAD), s = std::sin(angle * DEG2RAD);
         const auto at = [&](float u, float v) { return Vector2{origin.x + u * c - v * s, origin.y + u * s + v * c}; };
-        quad(at(0.0f, 0.0f), at(length, 0.0f), at(length, thickness), at(0.0f, thickness), Color{8, 8, 8, 235});
+        quad(at(0.0f, 0.0f), at(length, 0.0f), at(length, thickness), at(0.0f, thickness), Color{8, 8, 8, 255});
         const float inset = thickness * 0.1f;
         if (const Texture2D &stripes = art().stripes; stripes.id != 0) // the game's, repeated
         {
@@ -1071,77 +1161,76 @@ namespace
         return l;
     }
 
-    // The tilted bar across the top with the title on it, as the game's pause menu.
-    void drawHeader(const Layout &l, const std::string &title, const std::string &subtitle)
+    // 0 to 1 over duration after since, fast then slow: how the game's rows and titles come in.
+    float arrived(Clock::time_point since, float seconds, float delay = 0.0f)
     {
-        const float thickness = 7.5f * l.unit;
-        const float angle = -std::atan2(12.0f * l.unit, l.width) * RAD2DEG;
-        const Vector2 origin{-0.05f * l.width, 10.5f * l.unit};
+        const float t = std::clamp((std::chrono::duration<float>(Clock::now() - since).count() - delay) / seconds, 0.0f, 1.0f);
+        return 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+    }
+
+    // The game's torn band of ink, its torn side up or down; across the window and tilted by rise at the right.
+    void drawTornEdge(float left, float right, float top, float thickness, float rise, bool tornUp)
+    {
+        const Texture2D &band = art().inkBand;
+        if (band.id == 0)
+            return;
+        const float across = (right - left) / (thickness * float(band.width) / float(band.height));
+        const float phase = tornUp ? 0.3f : 0.65f; // two edges that face each other differ
+        for (const float start : {phase, phase + 0.55f}) // it thins out at its ends: the second covers those of the first
+            texturedQuad(band, {start, tornUp ? 0.0f : 1.0f}, {start + across, tornUp ? 1.0f : 0.0f},
+                         {Vector2{left, top}, {left, top + thickness}, {right, top + thickness - rise}, {right, top - rise}},
+                         Fade(WHITE, 0.95f));
+    }
+
+    // The tilted bar across the top with the title on it, as the game's pause menu.
+    void drawHeader(const Layout &l, const std::string &title)
+    {
+        const float thickness = 8.2f * l.unit, rise = 18.0f * l.unit;
+        const float angle = -std::atan2(rise, l.width) * RAD2DEG;
+        const Vector2 origin{-0.05f * l.width, 11.6f * l.unit + 0.05f * rise};
         const float c = std::cos(angle * DEG2RAD), s = std::sin(angle * DEG2RAD);
-        // Black above the bar, as on the game's results screens.
         const float slope = s / c;
+        // Black above the bar, torn ink under it.
         quad({0.0f, 0.0f}, {l.width, 0.0f}, {l.width, origin.y + (l.width - origin.x) * slope},
              {0.0f, origin.y - origin.x * slope}, BLACK);
+        drawTornEdge(0.0f, 0.5f * l.width, origin.y - origin.x * slope + thickness - 0.6f * l.unit, 4.5f * l.unit, 0.5f * rise, false);
         drawStripes(origin, l.width * 1.15f, thickness, angle);
         const auto along = [&](float x, float v) // a point at x across the window, v down from the bar's top
         {
             const float u = (x - origin.x) / c;
             return Vector2{origin.x + u * c - v * s, origin.y + u * s + v * c};
         };
-        drawInk(art().inkSplash, along(0.45f * l.width, 0.6f * thickness), 1.5f * thickness, false);
-        drawInk(art().inkSplash, along(0.68f * l.width, 0.45f * thickness), 2.0f * thickness, true);
-        drawInk(art().inkSplash, along(0.93f * l.width, 0.5f * thickness), 1.6f * thickness, false);
-        const float size = 7.5f * l.unit, u = l.left + 0.05f * l.span - origin.x;
-        drawText(capitals(title), {origin.x + u * c + 0.6f * size * s, origin.y + u * s - 0.6f * size * c}, size, WHITE,
-                 angle, true);
-        if (!subtitle.empty())
-        {
-            const float v = 0.45f * size;
-            drawText(capitals(subtitle), {origin.x + u * c - v * s, origin.y + u * s + v * c}, 3.2f * l.unit, WHITE, angle,
-                     true);
-        }
+        drawInk(art().inkSplash, along(0.4f * l.width, 0.6f * thickness), 1.3f * thickness, false);
+        drawInk(art().inkSplash, along(0.55f * l.width, 0.4f * thickness), 1.7f * thickness, true);
+        drawInk(art().inkSplash, along(0.93f * l.width, 0.5f * thickness), 1.4f * thickness, false);
+        const float size = 5.9f * l.unit, entering = (1.0f - arrived(g_menu.pageSince, 0.25f)) * 0.5f * l.span;
+        drawText(capitals(title), along(l.left + 0.045f * l.span - entering, 0.25f * thickness - 0.5f * size), size, WHITE, angle, true);
     }
 
     // A thin light line that fades out at both ends, above and below the game's panels.
     void drawRule(const Layout &l, float y)
     {
-        const int thick = std::max(2, int(0.35f * l.unit));
-        const int half = int(l.width / 2.0f);
-        const Color edge{235, 235, 240, 0}, middle{235, 235, 240, 230};
-        DrawRectangleGradientH(0, int(y) - thick / 2, half, thick, edge, middle);
-        DrawRectangleGradientH(half, int(y) - thick / 2, int(l.width) - half, thick, middle, edge);
+        const int thick = std::max(2, int(0.45f * l.unit));
+        const int width = int(l.width), fade = width / 5, top = int(y) - thick / 2;
+        const Color edge{240, 240, 245, 0}, middle{240, 240, 245, 245};
+        DrawRectangleGradientH(0, top, fade, thick, edge, middle);
+        DrawRectangle(fade, top, width - 2 * fade, thick, middle);
+        DrawRectangleGradientH(width - fade, top, fade, thick, middle, edge);
     }
 
-    // The game's dark band between two light lines. As on its results screens, the band goes on past
-    // the lines, darker and darker, and ends in black stripes and torn ink, ink running down under it.
-    void drawPanel(const Layout &l, float top, float bottom, float alpha = 0.72f)
+    // The game's dark band between two light lines. As in its options, the band goes on past the lines and
+    // ends in black stripes and torn ink, some of it splashed around.
+    void drawPanel(const Layout &l, float top, float bottom, float margin)
     {
-        const float margin = 3.5f * l.unit, rise = top - margin, fall = bottom + margin;
-        const int width = int(l.width), y0 = int(rise), y1 = int(top), y2 = int(bottom), y3 = int(fall);
-        const Color inner = Fade(BLACK, alpha), outer = Fade(BLACK, 0.95f);
-        DrawRectangleGradientV(0, y0, width, y1 - y0, outer, inner);
-        DrawRectangle(0, y1, width, y2 - y1, inner);
-        DrawRectangleGradientV(0, y2, width, y3 - y2, inner, outer);
-        const float stripe = 3.2f * l.unit;
-        drawBlackStripes(0.55f * l.width, l.width, rise - stripe, stripe);
-        drawBlackStripes(0.0f, 0.35f * l.width, fall, stripe);
-        drawInk(art().inkDrips, {0.5f * l.width, fall + 4.0f * l.unit}, 8.0f * l.unit, false);
-        drawInk(art().inkDrips, {0.8f * l.width, fall + 3.5f * l.unit}, 7.0f * l.unit, true);
-        if (const Texture2D &band = art().inkBand; band.id != 0)
-        {
-            const Color ink = Fade(WHITE, 0.95f);
-            const float thickness = 6.0f * l.unit, inside = 0.15f * thickness;
-            const float across = l.width / (thickness * float(band.width) / float(band.height));
-            const float above = rise + inside - thickness, below = fall - inside;
-            texturedQuad(band, {0.3f, 0.0f}, {0.3f + across, 1.0f},
-                         {Vector2{0.0f, above}, {0.0f, above + thickness}, {l.width, above + thickness}, {l.width, above}},
-                         ink);
-            texturedQuad(band, {0.0f, 1.0f}, {across, 0.0f},
-                         {Vector2{0.0f, below}, {0.0f, below + thickness}, {l.width, below + thickness}, {l.width, below}},
-                         ink);
-        }
-        drawInk(art().inkSplash, {0.55f * l.width, rise - 0.5f * stripe}, 2.4f * stripe, false);
-        drawInk(art().inkSplash, {0.35f * l.width, fall + 0.5f * stripe}, 2.4f * stripe, true);
+        const float rise = top - margin, fall = bottom + margin, stripe = 2.4f * l.unit, torn = 5.0f * l.unit;
+        DrawRectangleRec({0.0f, rise, l.width, fall - rise}, Fade(BLACK, 0.97f));
+        drawBlackStripes(0.06f * l.width, 0.25f * l.width, rise - stripe, stripe);
+        drawBlackStripes(0.74f * l.width, l.width, fall, stripe);
+        drawTornEdge(0.0f, l.width, rise - 0.85f * torn, torn, 0.0f, true);
+        drawTornEdge(0.0f, l.width, fall - 0.15f * torn, torn, 0.0f, false);
+        drawInk(art().inkSplash, {0.47f * l.width, rise - 0.4f * stripe}, 2.2f * stripe, false);
+        drawInk(art().inkSplash, {0.35f * l.width, fall + 0.5f * stripe}, 2.2f * stripe, true);
+        drawInk(art().inkDrips, {0.6f * l.width, fall + 3.0f * l.unit}, 6.0f * l.unit, false);
         drawRule(l, top);
         drawRule(l, bottom);
     }
@@ -1252,12 +1341,14 @@ namespace
     // The bottom bar of stripes splashed with ink, the buttons to press on it, as on the game's results screens.
     void drawFooter(const Layout &l, const std::vector<Hint> &hints)
     {
-        const float top = 90.0f * l.unit, thickness = 10.5f * l.unit; // past the window's bottom
+        const float top = 87.2f * l.unit, thickness = 14.5f * l.unit; // past the window's bottom
+        drawTornEdge(0.0f, l.width, top - 3.6f * l.unit, 5.0f * l.unit, 0.0f, true);
         drawStripes({-thickness, top}, l.width + 2.0f * thickness, thickness, 0.0f);
-        drawInk(art().inkSplash, {0.62f * l.width, top + 0.45f * thickness}, 1.4f * thickness, true);
-        drawInk(art().inkSplash, {0.9f * l.width, top + 0.35f * thickness}, 1.7f * thickness, false);
-        const float r = 2.4f * l.unit, size = 3.1f * l.unit, gap = 2.5f * l.unit, y = 95.0f * l.unit;
-        float x = l.left + 0.04f * l.span;
+        drawInk(art().inkSplash, {0.32f * l.width, top + 0.4f * thickness}, 0.9f * thickness, false);
+        drawInk(art().inkDrips, {0.5f * l.width, top + 0.45f * thickness}, 0.8f * thickness, false);
+        drawInk(art().inkSplash, {0.83f * l.width, top + 0.4f * thickness}, 1.0f * thickness, true);
+        const float r = 2.7f * l.unit, size = 3.4f * l.unit, gap = 4.0f * l.unit, y = 94.3f * l.unit;
+        float x = l.left + 0.025f * l.span;
         for (const Hint &hint : hints)
         {
             const std::string label = capitals(hint.label);
@@ -1267,23 +1358,11 @@ namespace
         }
     }
 
-    // Under the band, on its dark edge.
+    // Between the band's lower line and its end.
     void drawNote(const Layout &l, const std::string &note, float y)
     {
-        const float size = 2.8f * l.unit;
-        drawText(note, {(l.width - textWidth(note, size)) / 2.0f, y}, size, Color{205, 205, 210, 255});
-    }
-
-    // Large faded chevrons at the right of the band, as behind the game's results.
-    void drawBackChevrons(const Layout &l, float y)
-    {
-        if (const Texture2D &arrow = art().arrow; arrow.id != 0)
-            for (int i = 0; i < 3; ++i)
-            {
-                const float side = 15.0f * l.unit, x = l.width - 0.6f * side * float(i + 1);
-                DrawTexturePro(arrow, {0.0f, 0.0f, -float(arrow.width), float(arrow.height)},
-                               {x - side / 2.0f, y - side / 2.0f, side, side}, {0.0f, 0.0f}, 0.0f, Fade(kAmber, 0.2f));
-            }
+        const float size = 2.7f * l.unit;
+        drawText(note, {(l.width - textWidth(note, size)) / 2.0f, y - size / 2.0f}, size, Color{205, 205, 210, 255});
     }
 
     void drawChevron(Vector2 c, float size, bool right, bool selected)
@@ -1303,50 +1382,145 @@ namespace
         DrawCircleV(tip, t / 2.0f, color);
     }
 
-    // The value of a main-page row between its arrows; the volume as slanted bars like the game's.
-    void drawValue(int row, float y, float size, float half, bool selected)
+    // The value of a row between its arrows, which move apart when it is selected; the volume as the game's bars.
+    void drawValue(const Layout &l, Row row, float y, float size, float selection)
     {
-        const float center = g_menu.valueCenter;
-        const float spread = selected ? half + size * 0.15f : half;
-        if (row == RowControls)
+        const float center = g_menu.valueCenter, arrow = 4.0f * l.unit;
+        const bool selected = selection > 0.0f;
+        if (row == RowKeys)
         {
-            drawChevron({center + spread, y}, size, true, selected);
+            drawChevron({center + (13.5f + 3.0f * selection) * l.unit, y}, arrow, true, selected);
             return;
         }
-        if (row > RowControls)
-            return;
-        drawChevron({center - spread, y}, size, false, selected);
-        drawChevron({center + spread, y}, size, true, selected);
-        if (row == RowVolume)
+        const std::string text = row == RowVolume ? std::string() : row == RowResolution ? rowValue(row) : capitals(rowValue(row));
+        const float half = row == RowVolume ? 20.0f * l.unit : std::max(13.5f * l.unit, 0.5f * textWidth(text, size) + 4.0f * l.unit);
+        const float spread = half + 3.0f * selection * l.unit;
+        drawChevron({center - spread, y}, arrow, false, selected);
+        drawChevron({center + spread, y}, arrow, true, selected);
+        if (row != RowVolume)
         {
-            const int steps = 20, filled = ps2x::hostSettings().volume / 5;
-            const float step = (half - size * 0.7f) * 2.0f / float(steps), w = step * 0.62f, h = size * 0.42f;
-            float x = center - step * float(steps) / 2.0f;
-            const Texture2D &full = art().stepFull, &empty = art().stepEmpty;
-            for (int i = 0; i < steps; ++i, x += step)
+            drawText(text, {center - textWidth(text, size) / 2.0f, y - size / 2.0f}, size, selected ? kOrange : WHITE);
+            return;
+        }
+        const int volume = ps2x::hostSettings().volume;
+        const float step = 3.15f * l.unit, side = 6.0f * l.unit;
+        const Texture2D &full = art().stepFull, &empty = art().stepEmpty;
+        for (int i = 0; i < 10; ++i)
+        {
+            const float x = center + (float(i) - 4.5f) * step;
+            const bool filled = volume >= 10 * i + 5; // a step of 5% fills half a bar, a dimmer one
+            const Color tint = filled && volume < 10 * i + 10 ? Color{150, 150, 150, 255} : WHITE;
+            if (full.id != 0 && empty.id != 0)
             {
-                if (full.id != 0 && empty.id != 0) // the game's steps: their bar is 22 of 32 texels high
-                {
-                    const Texture2D &texture = i < filled ? full : empty;
-                    const float side = 2.0f * h * 32.0f / 22.0f;
-                    DrawTexturePro(texture, {0.0f, 0.0f, float(texture.width), float(texture.height)},
-                                   {x + step / 2.0f - side / 2.0f, y - side / 2.0f, side, side}, {0.0f, 0.0f}, 0.0f,
-                                   i < filled ? WHITE : Color{110, 110, 116, 255});
-                }
-                else
-                    quad({x + h * 0.5f, y - h}, {x + h * 0.5f + w, y - h}, {x + w, y + h}, {x, y + h},
-                         i < filled ? Color{240, 92, 30, 255} : Color{86, 86, 92, 255});
+                const Texture2D &texture = filled ? full : empty;
+                DrawTexturePro(texture, {0.0f, 0.0f, float(texture.width), float(texture.height)},
+                               {x - side / 2.0f, y - side / 2.0f, side, side}, {0.0f, 0.0f}, 0.0f, tint);
+                continue;
             }
-            return;
+            const float h = 2.0f * l.unit, w = 0.62f * step, left = x - 0.5f * step;
+            quad({left + h * 0.5f, y - h}, {left + h * 0.5f + w, y - h}, {left + w, y + h}, {left, y + h},
+                 !filled ? Color{86, 86, 92, 255} : volume < 10 * i + 10 ? Color{150, 58, 20, 255} : Color{240, 92, 30, 255});
         }
-        const std::string value = mainValue(row);
-        drawText(value, {center - textWidth(value, size) / 2.0f, y - size / 2.0f}, size, WHITE);
+    }
+
+    // A row's name: in capitals, larger and orange when it is selected.
+    void drawLabel(const Layout &l, const char *label, float x, float y, float size, float growth, float selection, int order)
+    {
+        const float entering = (1.0f - arrived(g_menu.pageSince, 0.25f, 0.03f * float(order))) * 0.6f * l.span;
+        const float grown = size * (1.0f + growth * selection);
+        drawText(capitals(label), {x - entering, y - grown / 2.0f}, grown, selection > 0.0f ? kOrange : WHITE, 0.0f, true);
+    }
+
+    // The first page, as the game's pause menu: the rows over the darkened picture.
+    void drawHome(const Layout &l)
+    {
+        const PageRows &page = pageRows(Page::Home);
+        DrawRectangleGradientH(0, 0, int(0.55f * l.width), int(l.height), Fade(BLACK, 0.7f), Fade(BLACK, 0.0f));
+        const float pitch = 6.4f * l.unit;
+        for (int i = 0; i < page.end - page.first; ++i)
+        {
+            const float y = 28.5f * l.unit + float(i) * pitch;
+            g_menu.rows.push_back({l.left, y - pitch / 2.0f, 0.5f * l.span, pitch});
+            drawLabel(l, rowLabel(Row(page.first + i)), l.left + 0.075f * l.span, y, 4.2f * l.unit, 0.48f,
+                      i == g_menu.row ? arrived(g_menu.rowSince, 0.12f) : 0.0f, i);
+        }
+    }
+
+    // Rows and their values on the band, which is as high as they need.
+    void drawRows(const Layout &l)
+    {
+        const PageRows &page = pageRows(g_menu.page);
+        const int count = page.end - page.first;
+        const float pitch = 5.9f * l.unit, half = (0.5f * float(count) * 5.9f + 2.6f) * l.unit, middle = 49.5f * l.unit;
+        drawPanel(l, middle - half, middle + half, 8.5f * l.unit);
+        g_menu.valueCenter = l.left + 0.69f * l.span;
+        g_menu.valueLeft = g_menu.valueCenter - 25.0f * l.unit;
+        for (int i = 0; i < count; ++i)
+        {
+            const Row row = Row(page.first + i);
+            const float y = middle + (float(i) - 0.5f * float(count - 1)) * pitch;
+            const float selection = i == g_menu.row ? arrived(g_menu.rowSince, 0.12f) : 0.0f;
+            g_menu.rows.push_back({l.left, y - pitch / 2.0f, l.span, pitch});
+            drawLabel(l, rowLabel(row), l.left + 0.05f * l.span, y, 3.5f * l.unit, 0.16f, selection, i);
+            drawValue(l, row, y, 3.3f * l.unit, selection);
+        }
+        drawNote(l, rowNote(Row(page.first + g_menu.row)), middle + half + 4.0f * l.unit);
+    }
+
+    // The three inputs of each PS2 button; the rows scroll.
+    void drawKeys(const Layout &l)
+    {
+        const float pitch = 5.2f * l.unit, half = (0.5f * float(kKeyRowsShown) * 5.2f + 1.6f) * l.unit, middle = 52.0f * l.unit;
+        drawPanel(l, middle - half, middle + half, 11.0f * l.unit); // down to the bottom bar
+        g_menu.firstShown = std::clamp(g_menu.firstShown, std::max(0, g_menu.row - kKeyRowsShown + 1),
+                                       std::min(g_menu.row, kKeyRowCount - kKeyRowsShown));
+        for (int i = 0; i < kKeyRowsShown; ++i)
+        {
+            const int row = g_menu.firstShown + i;
+            const float y = middle + (float(i) - 0.5f * float(kKeyRowsShown - 1)) * pitch;
+            const bool selected = row == g_menu.row;
+            g_menu.rows.push_back({l.left, y - pitch / 2.0f, l.span, pitch});
+            drawLabel(l, row == kRowReset ? "Reset to defaults" : row == kRowBack ? "Back" : kButtonLabels[row],
+                      l.left + 0.05f * l.span, y, 3.3f * l.unit, 0.12f,
+                      selected && g_menu.capturing < 0 ? arrived(g_menu.rowSince, 0.12f) : 0.0f, i);
+            if (row >= 16)
+                continue;
+            const float gap = 0.012f * l.span, cellsLeft = l.left + 0.32f * l.span;
+            const float cellWidth = (l.left + 0.96f * l.span - cellsLeft - 2.0f * gap) / 3.0f, size = 2.8f * l.unit;
+            for (int column = 0; column < 3; ++column)
+            {
+                const Rectangle cell{cellsLeft + float(column) * (cellWidth + gap), y - 0.42f * pitch, cellWidth, 0.84f * pitch};
+                g_menu.cells.push_back(cell);
+                const bool current = selected && column == g_menu.column;
+                DrawRectangleRec(cell, current ? Color{255, 140, 16, 60} : Color{255, 255, 255, 16});
+                if (current)
+                    DrawRectangleLinesEx(cell, std::max(1.0f, 0.25f * l.unit), kOrange);
+                const int input = ps2x::hostSettings().keys[size_t(row)][size_t(column)];
+                std::string text = capitals(g_menu.capturing == row && current ? "Press..." : input == 0 ? "-" : ps2x::inputName(input));
+                std::replace(text.begin(), text.end(), '_', ' ');
+                const float textSize = std::min(size, size * (cellWidth - size) / std::max(1.0f, textWidth(text, size)));
+                drawText(text, {cell.x + (cellWidth - textWidth(text, textSize)) / 2.0f, y - textSize / 2.0f}, textSize,
+                         current ? kOrange : Color{215, 215, 220, 255});
+            }
+        }
+        // More rows above or below.
+        const float x = l.left + 0.98f * l.span, h = 1.1f * l.unit;
+        if (g_menu.firstShown > 0)
+            triangle({x - h, middle - half + 3.6f * l.unit}, {x + h, middle - half + 3.6f * l.unit}, {x, middle - half + 2.0f * l.unit}, WHITE);
+        if (g_menu.firstShown + kKeyRowsShown < kKeyRowCount)
+            triangle({x - h, middle + half - 3.6f * l.unit}, {x + h, middle + half - 3.6f * l.unit}, {x, middle + half - 2.0f * l.unit}, WHITE);
+        drawNote(l, g_menu.capturing < 0      ? "A key presses one button only. Gamepads keep their own layout"
+                    : g_menu.notice.empty() ? "Press a key, a mouse button or turn the wheel"
+                                            : g_menu.notice,
+                 middle + half + 3.2f * l.unit);
     }
 
     std::vector<Hint> pageHints()
     {
-        if (g_menu.page == Page::Main)
-            return {{Glyph::Confirm, "Select"}, {Glyph::Change, "Change"}, {Glyph::Back, "Back"}};
+        if (g_menu.page == Page::Home)
+            return {{Glyph::Confirm, "Select"}, {Glyph::Back, "Continue"}};
+        if (g_menu.page != Page::Keys)
+            return {{Glyph::Change, "Change"}, {Glyph::Back, "Back"}};
         if (g_menu.capturing >= 0)
             return {{Glyph::Back, "Cancel"}};
         return {{Glyph::Confirm, "Change"}, {Glyph::Change, "Input"}, {Glyph::Clear, "Clear"}, {Glyph::Back, "Back"}};
@@ -1356,66 +1530,15 @@ namespace
     {
         const Layout l = layout();
         DrawRectangle(0, 0, int(l.width), int(l.height), Fade(BLACK, 0.5f));
-        const bool controls = g_menu.page == Page::Controls;
-        const float top = 21.0f * l.unit, bottom = 82.5f * l.unit;
-        drawPanel(l, top, bottom);
-        drawBackChevrons(l, top);
-        drawHeader(l, controls ? "Controls" : "Settings", controls ? "Keyboard and mouse" : ""); // over the band's top
-        const int rowCount = controls ? kControlRowCount : MainRowCount;
-        const float rowHeight = (bottom - top - 2.0f * l.unit) / float(rowCount);
-        const float size = std::min(rowHeight * 0.6f, 4.0f * l.unit);
-        const float labelX = l.left + 0.07f * l.span, half = 0.15f * l.span;
-        g_menu.valueCenter = l.left + 0.72f * l.span;
-        g_menu.valueLeft = g_menu.valueCenter - half - size;
-        g_menu.rows.assign(size_t(rowCount), Rectangle{});
+        g_menu.rows.clear();
         g_menu.cells.clear();
-        for (int row = 0; row < rowCount; ++row)
-        {
-            const float rowTop = top + l.unit + float(row) * rowHeight, y = rowTop + rowHeight / 2.0f;
-            g_menu.rows[size_t(row)] = Rectangle{l.left + 0.04f * l.span, rowTop, 0.92f * l.span, rowHeight};
-            const bool selected = row == g_menu.row;
-            const float labelSize = selected && g_menu.capturing < 0 ? size * 1.12f : size;
-            const std::string label = !controls ? mainLabel(row)
-                                      : row == kRowReset ? "Reset to defaults"
-                                      : row == kRowBack ? "Back"
-                                                        : kButtonLabels[row];
-            drawText(label, {labelX, y - labelSize / 2.0f}, labelSize, selected ? kOrange : WHITE);
-            if (!controls)
-            {
-                drawValue(row, y, size, half, selected);
-                continue;
-            }
-            if (row >= 16)
-                continue;
-            // Three inputs a button.
-            const float gap = 0.012f * l.span, cellsLeft = l.left + 0.38f * l.span;
-            const float cellWidth = (l.left + 0.96f * l.span - cellsLeft - 2.0f * gap) / 3.0f;
-            for (int column = 0; column < 3; ++column)
-            {
-                const Rectangle cell{cellsLeft + float(column) * (cellWidth + gap), rowTop + rowHeight * 0.1f, cellWidth,
-                                     rowHeight * 0.8f};
-                g_menu.cells.push_back(cell);
-                const bool current = selected && column == g_menu.column;
-                DrawRectangleRec(cell, current ? Color{255, 140, 16, 60} : Color{255, 255, 255, 16});
-                if (current)
-                    DrawRectangleLinesEx(cell, std::max(1.0f, 0.25f * l.unit), kOrange);
-                const int input = ps2x::hostSettings().keys[size_t(row)][size_t(column)];
-                const std::string text = g_menu.capturing == row && current ? "Press..."
-                                         : input == 0                        ? "-"
-                                                                             : ps2x::inputName(input);
-                const float textSize = textWidth(text, size * 0.85f) > cellWidth - size ? size * 0.6f : size * 0.85f;
-                drawText(text, {cell.x + (cellWidth - textWidth(text, textSize)) / 2.0f, y - textSize / 2.0f}, textSize,
-                         current ? kOrange : Color{215, 215, 220, 255});
-            }
-        }
-        std::string note;
-        if (!controls)
-            note = mainNote(g_menu.row);
-        else if (g_menu.capturing >= 0)
-            note = g_menu.notice.empty() ? "Press a key, a mouse button or turn the wheel" : g_menu.notice;
+        if (g_menu.page == Page::Home)
+            drawHome(l);
+        else if (g_menu.page == Page::Keys)
+            drawKeys(l);
         else
-            note = "A key presses one button only. Gamepads keep their own layout";
-        drawNote(l, note, bottom + 0.35f * l.unit);
+            drawRows(l);
+        drawHeader(l, pageRows(g_menu.page).title);
         drawFooter(l, pageHints());
     }
 
@@ -1425,7 +1548,7 @@ namespace
         const Layout l = layout();
         // Over the menu, darker: its rows would show through the panel's edges.
         DrawRectangle(0, 0, int(l.width), int(l.height), Fade(BLACK, g_quitFromMenu ? 0.7f : 0.5f));
-        drawPanel(l, 36.0f * l.unit, 66.0f * l.unit, 0.92f); // hides the menu's rows behind it
+        drawPanel(l, 36.0f * l.unit, 66.0f * l.unit, 6.0f * l.unit);
         const std::string question = "Quit the game and go back to the desktop?";
         const std::string detail = "Anything the game has not saved will be lost";
         const float size = 4.0f * l.unit, small = 2.9f * l.unit;
@@ -1447,7 +1570,7 @@ namespace
     void drawSaving()
     {
         const Layout l = layout();
-        drawPanel(l, 70.0f * l.unit, 82.0f * l.unit, 0.92f);
+        drawPanel(l, 70.0f * l.unit, 82.0f * l.unit, 3.5f * l.unit);
         const std::string title = "Saving to the memory card", detail = "The game closes when the save is done";
         const float size = 3.6f * l.unit, small = 2.8f * l.unit;
         drawText(title, {(l.width - textWidth(title, size)) / 2.0f, 72.5f * l.unit}, size, kOrange);
@@ -1540,18 +1663,18 @@ namespace ps2x
             closeMenu();
         else if (g_menu.open)
         {
-            if (g_menu.page == Page::Main)
-                updateMain(in);
+            if (g_menu.page == Page::Keys)
+                updateKeys(in);
             else
-                updateControls(in);
+                updatePage(in);
         }
-        // The front end's sounds for what changed (a changed value plays its own in changeMain).
+        // The front end's sounds for what changed (a changed value plays its own in change).
         if (g_quitQuestion != wasAsking)
             cue(g_quitQuestion || g_waitingForSave ? CueSelect : CueBack);
         else if (g_menu.open != wasOpen)
             cue(g_menu.open ? CueSelect : CueBack);
         else if (g_menu.open && g_menu.page != page)
-            cue(g_menu.page == Page::Controls ? CueSelect : CueBack);
+            cue(g_menu.page > page ? CueSelect : CueBack);
         else if (g_menu.capturing >= 0 && capturing < 0)
             cue(CueSelect);
         if (!g_menu.open && g_menu.releasing && !menuKeyHeld())

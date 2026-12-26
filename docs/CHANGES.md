@@ -2,6 +2,11 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The F1 menu has the pages of the game's own pause menu (December 26, 2026)
+
+- `ps2xRuntime/src/lib/settings_menu.cpp`: the menu was one page of 22 small rows, which no menu of Burnout looks like. It now opens on a short list over the darkened picture (Continue, Display, Graphics, Game, Controls, Quit), as the game's pause menu, and each of the four subjects is a page of five large rows on a black band, as the game's pause options. Sizes, places, the slope of the title bar, the band's margins and the ten bars of a volume were measured on pictures of the two. Labels are in capitals, the selected one larger and orange, its value too, its chevrons white and further apart; titles and rows slide in from the left. What a label said in brackets ("next start") is in the line under the rows, which now explains every setting. The keyboard and mouse page shows nine of its rows and scrolls.
+- Settings, keys, gamepad buttons and sounds are unchanged. Tried with the keyboard and the mouse in windows of 1024x768, 1280x720, 1440x1080, 1600x900 and 1720x720.
+
 ## The hardware renderer reads its target in place (December 22, 2026)
 
 - `ps2xRuntime/src/lib/gs/hardware/` (`gs_renderer.cpp`, `vk_device.cpp`, `gpu_internal.h`): a batch the shader blends itself (the target's alpha as the factor: the cars' reflections) read a copy of its target, made outside the rendering pass, so the pass ended for each: 144 of a race's 186 copies a frame. Where the driver has `VK_EXT_attachment_feedback_loop_layout` and `VK_KHR_dynamic_rendering_local_read`, the batch now reads the target's own pixel, after a barrier inside the pass. Without them, on the older Vulkan paths and with `PS2HOST_READ_IN_PLACE=0`, it copies as before. A target used as its own texture is still copied: it reads other pixels than the one it draws.
