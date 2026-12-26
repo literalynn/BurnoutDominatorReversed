@@ -146,6 +146,7 @@ namespace ps2x::iop::detail
             if (traceSio2)
                 memory.setSio2TraceHook([this](uint32_t port, const std::vector<uint8_t> &sent, const std::vector<uint8_t> &received)
                                         { traceSio2Command(port, sent, received); });
+            memory.spu().setClock(&totalCycles);
             memory.spu().raiseIrq = [this]
             {
                 pendingDmaInterrupts[kSpu2Irq] = totalCycles;
@@ -885,8 +886,10 @@ namespace ps2x::iop::detail
             servicingGuestCallbacks = false;
         }
 
-        void runCycles(uint64_t cycles) noexcept
+        // Returns the cycle before which nothing is due, or 0 when that is not known.
+        uint64_t runCycles(uint64_t cycles) noexcept
         {
+            uint64_t idleUntilCycle = 0;
             try
             {
                 const uint64_t target = totalCycles + cycles;
@@ -897,7 +900,7 @@ namespace ps2x::iop::detail
                     servicePendingDmaInterrupts();
                     servicePendingGuestCallbacks();
                     timrman.serviceDue(totalCycles, *this);
-                    uint64_t nextWake = target;
+                    uint64_t nextWake = UINT64_MAX;
                     IopThread *next = kernel.beginNextReady(totalCycles, nextWake);
                     if (!next)
                     {
@@ -908,8 +911,10 @@ namespace ps2x::iop::detail
                         nextWake = std::min(nextWake, memory.spu().dueCycle());
                         nextWake = timrman.nextEventCycle(nextWake);
                         totalCycles = std::max(totalCycles + 1u, std::min(target, nextWake));
+                        idleUntilCycle = nextWake;
                         continue;
                     }
+                    idleUntilCycle = 0;
                     const uint64_t before = totalCycles;
                     runCpu(next->cpu, static_cast<uint32_t>(std::min<uint64_t>(kDefaultSlice, target - totalCycles)));
                     kernel.endTimeslice(*next, kThreadReturnSentinel);
@@ -920,8 +925,22 @@ namespace ps2x::iop::detail
             catch (...)
             {
                 // Runtime scheduling must never throw through EeScheduler::accountCycles().
+                return 0;
             }
+            return idleUntilCycle;
         }
+
+        // Around a call from the EE that can give the IOP something to do.
+        struct EeCall
+        {
+            Impl &impl;
+            explicit EeCall(Impl &owner) : impl(owner)
+            {
+                ++impl.eeCalls;
+                impl.idleUntil = 0;
+            }
+            ~EeCall() { --impl.eeCalls; }
+        };
 
         ModuleLoadResult loadImage(std::string path, std::span<const uint8_t> image, const void *arguments, uint32_t argumentSize)
         {
@@ -1048,6 +1067,8 @@ namespace ps2x::iop::detail
         uint32_t nextModuleId = 1;
         uint32_t moduleCursor = kModuleLoadBase;
         uint64_t totalCycles = 0;
+        uint64_t idleUntil = 0; // no thread, interrupt, callback, timer nor sound sample is due before
+        uint32_t eeCalls = 0;
         uint64_t totalInstructions = 0;
         uint64_t eeCycleCarry = 0;
         // The IOP cycle the EE's clock has reached (EE cycles / 8). Calls run synchronously
@@ -1117,21 +1138,25 @@ namespace ps2x::iop::detail
 
     void IopEmulator::reset()
     {
+        const Impl::EeCall call{*m_impl};
         m_impl->reset();
     }
 
     ModuleLoadResult IopEmulator::loadModule(std::string_view path, const void *arguments, uint32_t argumentSize)
     {
+        const Impl::EeCall call{*m_impl};
         return m_impl->loadModule(path, arguments, argumentSize);
     }
 
     ModuleLoadResult IopEmulator::loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize)
     {
+        const Impl::EeCall call{*m_impl};
         return m_impl->loadModuleBuffer(guestAddress, arguments, argumentSize);
     }
 
     bool IopEmulator::stopModule(int32_t moduleId, int32_t *result)
     {
+        const Impl::EeCall call{*m_impl};
         return m_impl->stopModule(moduleId, result);
     }
 
@@ -1151,17 +1176,26 @@ namespace ps2x::iop::detail
         constexpr uint64_t kMaxLead = kIopClockHz / 50u;
         if (m_impl->totalCycles > m_impl->eeTime + kMaxLead)
             m_impl->eeTime = m_impl->totalCycles - kMaxLead;
-        if (m_impl->totalCycles < m_impl->eeTime)
-            m_impl->runCycles(m_impl->eeTime - m_impl->totalCycles);
+        if (m_impl->totalCycles >= m_impl->eeTime)
+            return;
+        if (m_impl->eeTime <= m_impl->idleUntil)
+        {
+            m_impl->totalCycles = m_impl->eeTime;
+            return;
+        }
+        const uint64_t idleUntil = m_impl->runCycles(m_impl->eeTime - m_impl->totalCycles);
+        m_impl->idleUntil = m_impl->eeCalls == 0u ? idleUntil : 0u;
     }
 
     RpcResult IopEmulator::handleRpc(const RpcRequest &request)
     {
+        const Impl::EeCall call{*m_impl};
         return m_impl->rpc.handleRpc(request, *m_impl);
     }
 
     bool IopEmulator::deliverSifCommand(const void *packet, size_t packetSize)
     {
+        const Impl::EeCall call{*m_impl};
         return m_impl->rpc.deliverSifCommand(packet, packetSize, *m_impl);
     }
 
@@ -1172,6 +1206,7 @@ namespace ps2x::iop::detail
 
     void IopEmulator::onSifTransfer(const SifTransfer &transfer)
     {
+        const Impl::EeCall call{*m_impl};
         m_impl->rpc.onSifTransfer(transfer);
     }
 
@@ -1308,6 +1343,7 @@ namespace ps2x::iop::detail
     void IopEmulator::serialize(StateArchive &archive)
     {
         Impl &impl = *m_impl;
+        const Impl::EeCall call{impl};
         archive.tag("IEMU");
         archive.map(impl.modules, [](StateArchive &a, Impl::Module &module)
         {

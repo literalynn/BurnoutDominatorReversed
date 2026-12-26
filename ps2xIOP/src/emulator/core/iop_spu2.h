@@ -16,7 +16,9 @@ namespace ps2x::iop::detail
 {
     // SPU2 sound processor: 2 MiB of sound RAM, two cores of 24 ADPCM voices, the register
     // file at 0x1F900000 and the transfer paths (TSA + PIO data port, DMA). Time is driven by the
-    // IOP cycle count: one output sample every CyclesPerSample cycles (48 kHz).
+    // IOP cycle count: one output sample every CyclesPerSample cycles (48 kHz). Samples are made in
+    // batches, before anything can tell: an access to a register or to sound RAM they change, and
+    // the first one that may raise the IRQ (dueCycle).
     //
     // Modelled: ADPCM decode with Gaussian interpolation across blocks, ADSR envelopes, volume
     // sweeps, pitch, key on/off, loop addresses (a written loop address holds until the next
@@ -97,11 +99,12 @@ namespace ps2x::iop::detail
 
         // Run emulated time up to the given IOP cycle.
         void advanceTo(uint64_t cycle);
-        // First cycle at which advanceTo() has something to do (UINT64_MAX when no voice plays).
-        [[nodiscard]] uint64_t dueCycle() const noexcept
-        {
-            return (m_activeVoices != 0u || m_enabledCores != 0u) ? m_nextSampleCycle : kNever;
-        }
+        // The latest cycle at which advanceTo() must be called: at most a batch of samples waits, and
+        // none that may raise the IRQ (UINT64_MAX when no voice plays).
+        [[nodiscard]] uint64_t dueCycle() const noexcept { return m_dueCycle; }
+        // The owner's cycle count: register and transfer accesses first make the samples due by it.
+        // Without it, the owner calls advanceTo() before every access.
+        void setClock(const uint64_t *cycle) noexcept { m_clock = cycle; }
 
         // Called when a core asserts its IRQ line (once per assertion); the owner raises IOP IRQ 9.
         std::function<void()> raiseIrq;
@@ -205,19 +208,36 @@ namespace ps2x::iop::detail
             bool right = false;    // this output sample computes the right side
         };
 
-        void tickSample();
-        void reverbSample(int core, const int32_t (&input)[2], int32_t (&output)[2]);
+        static constexpr uint32_t kBatch = 128u; // samples made at once, at most (2.7 ms)
+
+        // One core's voices over a batch.
+        struct VoiceMix
+        {
+            std::array<std::array<int32_t, kBatch>, 2> dry, wet; // left, right
+            std::array<std::array<int32_t, kBatch>, 2> memory;   // voices 1 and 3, for the memory output
+        };
+
+        void writeRegister(uint32_t offset, uint16_t value);
+        void runSamples(uint32_t count, bool quiet);
+        void runVoice(int core, int index, uint32_t count, VoiceMix &mix);
+        [[nodiscard]] uint32_t quietSamples() noexcept;
+        [[nodiscard]] bool changesQuiet(uint32_t offset, uint16_t value) const noexcept;
+        void sync();
+        void changed() noexcept;
+        void reverbSample(int core, const int32_t (&input)[2], int32_t (&output)[2], bool quiet);
         void keyOn(int core, int voice);
         void keyOff(int core, int voice);
         void stopVoice(int core, int voice);
         void fetchBlock(int core, int voice);
-        void stepEnvelope(Voice &voice) const;
+        static uint32_t runEnvelope(Voice &voice, uint32_t count, int32_t *levels) noexcept;
         void testIrqRange(int core, uint32_t firstWord, uint32_t words);
         void testIrqAllCores(uint32_t wordAddress);
-        void memoryOutWrite(uint32_t wordAddress, int16_t value);
         void assertIrq(int core);
         void refreshActiveCount() noexcept;
         [[nodiscard]] uint32_t maskOf(int core, uint32_t offset) const noexcept;
+        [[nodiscard]] uint32_t addressPair(int core, uint32_t offset) const noexcept;
+        [[nodiscard]] uint32_t reverbEnd(int core) const noexcept;
+        [[nodiscard]] bool reverbRuns(int core) const noexcept;
         void loadVersion2(ps2x::StateArchive &archive);
 
         std::vector<uint16_t> m_ram;
@@ -228,6 +248,10 @@ namespace ps2x::iop::detail
         uint32_t m_activeVoices = 0;
         uint32_t m_enabledCores = 0; // bit per core whose ATTR enable bit is set
         uint64_t m_nextSampleCycle = 0;
+        uint64_t m_dueCycle = kNever;
+        uint32_t m_quiet = 0; // coming samples known to raise no IRQ and to be the same made in a batch
+        bool m_pitchMatters = false; // a voice's pitch decides when the next IRQ comes
+        const uint64_t *m_clock = nullptr;
 
         mutable std::mutex m_audioMutex;
         std::vector<int16_t> m_audio; // interleaved ring

@@ -1328,6 +1328,7 @@ int main()
                 "The IOP did not run once the EE's clock passed it")) return 1;
 
     iop.reset();
+    iop.runEeCycles(8u * 64u); // nothing to do: the module's interrupt must be seen all the same
     writeSifDmaIntrIrx(host, 0x100u);
     const ModuleLoadResult sifDmaIntrModule = iop.loadModuleBuffer(0x100u);
     uint32_t sifDmaIntrPayload = 0u;
@@ -1395,6 +1396,20 @@ int main()
                 "Could not read the IOP scheduling marker")) return 1;
     if (!expect(lowPriorityMarker == 1u,
                 "WaitVblankEnd returned immediately and starved a lower-priority IOP thread")) return 1;
+    // The IOP's idle time is skipped: in small steps or at once, it runs the same instructions.
+    const auto vblankRun = [&](uint64_t steps)
+    {
+        iop.reset();
+        writeVblankSchedulingIrx(host, 0x100u);
+        (void)iop.loadModuleBuffer(0x100u);
+        for (uint64_t step = 0u; step < steps; ++step)
+            iop.runEeCycles(8u * 1966080u / steps);
+        const DebugSnapshot snapshot = iop.debugSnapshot();
+        return std::pair(snapshot.emulatorCycles, snapshot.emulatorInstructions);
+    };
+    const auto atOnce = vblankRun(1u);
+    if (!expect(atOnce.second > 20u && vblankRun(2048u) == atOnce,
+                "The IOP ran differently when its time came in small steps")) return 1;
 
     iop.reset();
     host.logs.clear();

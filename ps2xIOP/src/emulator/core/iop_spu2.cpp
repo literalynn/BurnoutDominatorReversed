@@ -221,6 +221,7 @@ namespace ps2x::iop::detail
         m_activeVoices = 0u;
         m_enabledCores = 0u;
         m_nextSampleCycle = 0u;
+        changed();
         std::lock_guard<std::mutex> lock(m_audioMutex);
         m_audioHead = 0u;
         m_audioCount = 0u;
@@ -231,6 +232,25 @@ namespace ps2x::iop::detail
     {
         const uint32_t base = static_cast<uint32_t>(core) * 0x400u + offset;
         return static_cast<uint32_t>(m_raw[base >> 1]) | (static_cast<uint32_t>(m_raw[(base + 2u) >> 1] & 0xFFu) << 16u);
+    }
+
+    uint32_t Spu2::addressPair(int core, uint32_t offset) const noexcept
+    {
+        const uint32_t word = (static_cast<uint32_t>(core) * 0x400u + offset) >> 1;
+        return ((static_cast<uint32_t>(m_raw[word]) & 0xFu) << 16u) | m_raw[word + 1u];
+    }
+
+    uint32_t Spu2::reverbEnd(int core) const noexcept
+    {
+        return ((static_cast<uint32_t>(m_raw[(static_cast<uint32_t>(core) * 0x400u + RegEea) >> 1]) & 0xFu) << 16u) | 0xFFFFu;
+    }
+
+    // Whether a core's reverb has a work area, and writes it or is heard.
+    bool Spu2::reverbRuns(int core) const noexcept
+    {
+        const uint32_t evol = (RegEvol + static_cast<uint32_t>(core) * 0x28u) >> 1;
+        const bool writes = (m_cores[static_cast<size_t>(core)].attr & AttrEffectEnable) != 0u;
+        return addressPair(core, RegEsa) < reverbEnd(core) && (writes || m_raw[evol] != 0u || m_raw[evol + 1u] != 0u);
     }
 
     uint32_t Spu2::voiceNextAddress(int core, int voice) const noexcept
@@ -249,7 +269,10 @@ namespace ps2x::iop::detail
             {
                 const uint32_t mvolx = RegMvolx + static_cast<uint32_t>(core) * 0x28u;
                 if (offset == mvolx || offset == mvolx + 2u)
+                {
+                    sync();
                     return static_cast<uint16_t>(m_cores[static_cast<size_t>(core)].master[(offset - mvolx) / 2u].level);
+                }
             }
             return m_raw[offset >> 1];
         }
@@ -260,6 +283,8 @@ namespace ps2x::iop::detail
 
         if (c < 0x180u)
         {
+            if ((c & 0xFu) >= 0xAu)
+                sync();
             const Voice &voice = state.voices[c / 0x10u];
             switch (c & 0xFu)
             {
@@ -271,6 +296,7 @@ namespace ps2x::iop::detail
         }
         if (c >= RegVoiceAddress && c < 0x2E0u)
         {
+            sync();
             const uint32_t relative = c - RegVoiceAddress;
             const Voice &voice = state.voices[relative / 12u];
             switch (relative % 12u)
@@ -288,8 +314,10 @@ namespace ps2x::iop::detail
         switch (c)
         {
         case RegEndx:
+            sync();
             return static_cast<uint16_t>(state.endx & 0xFFFFu);
         case RegEndx + 2u:
+            sync();
             return static_cast<uint16_t>((state.endx >> 16u) & 0xFFu);
         case RegStatx:
             if (state.dmaBusy)
@@ -301,6 +329,7 @@ namespace ps2x::iop::detail
             return static_cast<uint16_t>(state.transferAddress & 0xFFFFu);
         case RegData:
         {
+            sync();
             const uint16_t value = m_ram[state.transferAddress & RamMask];
             state.transferAddress = (state.transferAddress + 1u) & RamMask;
             return value;
@@ -313,6 +342,54 @@ namespace ps2x::iop::detail
     void Spu2::write16(uint32_t physical, uint16_t value)
     {
         const uint32_t offset = (physical - RegBase) & 0x7FEu;
+        sync();
+        const bool matters = changesQuiet(offset, value);
+        writeRegister(offset, value);
+        if (matters)
+            changed();
+    }
+
+    // Whether quietSamples() can come out lower after a register takes this value. A sound driver
+    // writes hundreds of registers a frame, most of them volumes, envelopes and transfer modes.
+    bool Spu2::changesQuiet(uint32_t offset, uint16_t value) const noexcept
+    {
+        if (offset >= RegMvol)
+        {
+            const uint32_t evol = (offset - RegMvol) % 0x28u + RegMvol;
+            return offset < RegMvol + 0x50u && (evol == RegEvol || evol == RegEvol + 2u); // it can make a reverb run
+        }
+        const uint32_t c = offset & 0x3FFu;
+        const bool same = m_raw[offset >> 1] == value;
+        if (c < 0x180u)
+            return (c & 0xFu) == 0x4u && !same && m_pitchMatters;
+        if (c >= RegVoiceAddress && c < 0x2E0u)
+        {
+            // Playing moves these two: the last value written says nothing.
+            const uint32_t relative = c - RegVoiceAddress, field = relative % 12u;
+            const Voice &voice = m_cores[offset >> 10u].voices[relative / 12u];
+            const uint32_t address = field < 8u ? voice.loopAddress : voice.nextAddress;
+            return voice.active && field >= 4u && ((field & 2u) != 0u ? withLow(address, value) : withHigh(address, value)) != address;
+        }
+        switch (c)
+        {
+        case RegAttr:
+            return ((m_cores[offset >> 10u].attr ^ value) & (AttrEnable | AttrEffectEnable | AttrIrqEnable)) != 0u;
+        case RegIrqa:
+        case RegIrqa + 2u:
+        case RegEsa:
+        case RegEsa + 2u:
+        case RegEea:
+            return !same;
+        case RegKon:
+        case RegKon + 2u:
+            return value != 0u;
+        default:
+            return false;
+        }
+    }
+
+    void Spu2::writeRegister(uint32_t offset, uint16_t value)
+    {
         m_raw[offset >> 1] = value;
         if (offset >= RegMvol)
         {
@@ -440,6 +517,7 @@ namespace ps2x::iop::detail
 
     void Spu2::dmaWrite(int core, const uint8_t *source, uint32_t bytes)
     {
+        sync();
         Core &state = m_cores[static_cast<size_t>(core)];
         const uint32_t words = bytes / 2u;
         uint32_t address = state.transferAddress & RamMask;
@@ -455,6 +533,7 @@ namespace ps2x::iop::detail
 
     void Spu2::dmaRead(int core, uint8_t *destination, uint32_t bytes)
     {
+        sync();
         Core &state = m_cores[static_cast<size_t>(core)];
         const uint32_t words = bytes / 2u;
         const uint32_t address = state.transferAddress & RamMask;
@@ -498,12 +577,6 @@ namespace ps2x::iop::detail
             if ((state.attr & AttrIrqEnable) != 0u && state.irqAddress == (wordAddress & RamMask))
                 assertIrq(core);
         }
-    }
-
-    void Spu2::memoryOutWrite(uint32_t wordAddress, int16_t value)
-    {
-        m_ram[wordAddress & RamMask] = static_cast<uint16_t>(value);
-        testIrqAllCores(wordAddress);
     }
 
     void Spu2::assertIrq(int core)
@@ -622,248 +695,387 @@ namespace ps2x::iop::detail
         voice.nextAddress = (address + 8u) & RamMask;
     }
 
-    // Inline in tickSample, its one caller, for every voice at every sample.
-#if defined(_MSC_VER)
-    __forceinline
-#else
-    inline __attribute__((always_inline))
-#endif
-    void Spu2::stepEnvelope(Voice &voice) const
+    // The envelope over count samples: its level at each, and how many come before it ends.
+    uint32_t Spu2::runEnvelope(Voice &voice, uint32_t count, int32_t *levels) noexcept
     {
-        bool increase = false;
-        bool exponential = false;
-        int shift = 0;
-        int step = 0;
-        switch (voice.phase)
+        for (uint32_t done = 0u;;)
         {
-        case Phase::Attack:
-            exponential = (voice.adsr1 & 0x8000u) != 0u;
-            shift = (voice.adsr1 >> 10) & 0x1F;
-            step = 7 - ((voice.adsr1 >> 8) & 3);
-            increase = true;
-            break;
-        case Phase::Decay:
-            exponential = true;
-            shift = (voice.adsr1 >> 4) & 0xF;
-            step = -8;
-            break;
-        case Phase::Sustain:
-            exponential = (voice.adsr2 & 0x8000u) != 0u;
-            increase = (voice.adsr2 & 0x4000u) == 0u;
-            shift = (voice.adsr2 >> 8) & 0x1F;
-            step = (voice.adsr2 >> 6) & 3;
-            step = increase ? 7 - step : -8 + step;
-            break;
-        case Phase::Release:
-            exponential = (voice.adsr2 & 0x20u) != 0u;
-            shift = voice.adsr2 & 0x1F;
-            step = -8;
-            break;
-        case Phase::Off:
-            return;
-        }
-
-        uint32_t cycles = 1u << std::max(0, shift - 11);
-        if (exponential && increase && voice.level > 0x6000)
-            cycles *= 4u;
-        if (++voice.counter < cycles)
-            return;
-        voice.counter = 0u;
-        int32_t amount = step * (1 << std::max(0, 11 - shift));
-        if (exponential && !increase)
-            amount = (amount * voice.level) >> 15;
-        // Not std::clamp, which returns a reference: MSVC put the bounds on the stack.
-        const int32_t level = voice.level + amount;
-        voice.level = level < 0 ? 0 : (level > 0x7FFF ? 0x7FFF : level);
-
-        switch (voice.phase)
-        {
-        case Phase::Attack:
-            if (voice.level >= 0x7FFF)
+            bool increase = false;
+            bool exponential = false;
+            int shift = 0;
+            int step = 0;
+            switch (voice.phase)
             {
-                voice.level = 0x7FFF;
-                voice.phase = Phase::Decay;
-                // A sustain level at full scale needs no decay.
-                if (std::min(((voice.adsr1 & 0xF) + 1) * 0x800, 0x7FFF) >= voice.level)
-                    voice.phase = Phase::Sustain;
+            case Phase::Attack:
+                exponential = (voice.adsr1 & 0x8000u) != 0u;
+                shift = (voice.adsr1 >> 10) & 0x1F;
+                step = 7 - ((voice.adsr1 >> 8) & 3);
+                increase = true;
+                break;
+            case Phase::Decay:
+                exponential = true;
+                shift = (voice.adsr1 >> 4) & 0xF;
+                step = -8;
+                break;
+            case Phase::Sustain:
+                exponential = (voice.adsr2 & 0x8000u) != 0u;
+                increase = (voice.adsr2 & 0x4000u) == 0u;
+                shift = (voice.adsr2 >> 8) & 0x1F;
+                step = (voice.adsr2 >> 6) & 3;
+                step = increase ? 7 - step : -8 + step;
+                break;
+            case Phase::Release:
+                exponential = (voice.adsr2 & 0x20u) != 0u;
+                shift = voice.adsr2 & 0x1F;
+                step = -8;
+                break;
+            case Phase::Off:
+                return done;
             }
-            break;
-        case Phase::Decay:
-        {
+
+            uint32_t cycles = 1u << std::max(0, shift - 11);
+            if (exponential && increase && voice.level > 0x6000)
+                cycles *= 4u;
+            if (voice.phase == Phase::Sustain && voice.level == (increase ? 0x7FFF : 0))
+            {
+                // It stays there: only the counter runs.
+                std::fill_n(levels + done, count - done, voice.level);
+                const uint32_t counter = voice.counter < cycles ? voice.counter : cycles - 1u;
+                voice.counter = (counter + count - done) & (cycles - 1u);
+                return count;
+            }
+            // The level holds until the sample that ends the step.
+            const uint32_t held = std::min(count - done, voice.counter + 1u < cycles ? cycles - 1u - voice.counter : 0u);
+            std::fill_n(levels + done, held, voice.level);
+            voice.counter += held;
+            done += held;
+            if (done == count)
+                return count;
+            voice.counter = 0u;
+            int32_t amount = step * (1 << std::max(0, 11 - shift));
+            if (exponential && !increase)
+                amount = (amount * voice.level) >> 15;
+            // Not std::clamp, which returns a reference: MSVC put the bounds on the stack.
+            const int32_t level = voice.level + amount;
+            voice.level = level < 0 ? 0 : (level > 0x7FFF ? 0x7FFF : level);
+
             const int32_t sustainLevel = std::min(((voice.adsr1 & 0xF) + 1) * 0x800, 0x7FFF);
-            if (voice.level <= sustainLevel)
+            if (voice.phase == Phase::Attack && voice.level >= 0x7FFF) // at full scale: no decay is needed
+                voice.phase = sustainLevel >= voice.level ? Phase::Sustain : Phase::Decay;
+            else if (voice.phase == Phase::Decay && voice.level <= sustainLevel)
                 voice.phase = Phase::Sustain;
-            break;
-        }
-        case Phase::Release:
-            if (voice.level == 0)
+            else if (voice.phase == Phase::Release && voice.level == 0)
+            {
                 voice.phase = Phase::Off;
-            break;
-        default:
-            break;
+                return done;
+            }
+            levels[done++] = voice.level;
+            if (done == count)
+                return count;
         }
     }
 
-    void Spu2::tickSample()
+    // One voice over count samples, added to its core's mix.
+    void Spu2::runVoice(int core, int index, uint32_t count, VoiceMix &mix)
     {
-        // Core 0's output enters core 1 as its external input; core 1's output is the SPU2's.
-        int32_t external[2] = {0, 0};
-        int32_t output[2] = {0, 0};
-        for (int core = 0; core < CoreCount; ++core)
-        {
-            Core &state = m_cores[static_cast<size_t>(core)];
-            const uint32_t dryMask[2] = {maskOf(core, RegVmixl), maskOf(core, RegVmixr)};
-            const uint32_t wetMask[2] = {maskOf(core, RegVmixel), maskOf(core, RegVmixer)};
-            int32_t voices[2] = {0, 0};
-            int32_t wet[2] = {0, 0};
-            int32_t voice1Output = 0;
-            int32_t voice3Output = 0;
-            for (int index = 0; index < VoiceCount; ++index)
-            {
-                Voice &voice = state.voices[static_cast<size_t>(index)];
-                voice.volume[0].step();
-                voice.volume[1].step();
-                if (!voice.active)
-                    continue;
-                if (voice.needBlock)
+        constexpr uint32_t kBlockEnd = 28u << 12u;
+        Voice &voice = m_cores[static_cast<size_t>(core)].voices[static_cast<size_t>(index)];
+        const bool sweeps = ((voice.volume[0].reg | voice.volume[1].reg) & 0x8000u) != 0u;
+        std::array<std::array<int32_t, kBatch>, 2> volumes;
+        if (sweeps)
+            for (uint32_t i = 0u; i < count; ++i)
+                for (size_t channel = 0; channel < 2u; ++channel)
                 {
-                    fetchBlock(core, index);
-                    voice.needBlock = false;
-                    voice.position = 0u;
-                    if (!voice.active)
-                        continue;
+                    voice.volume[channel].step();
+                    volumes[channel][i] = voice.volume[channel].level;
                 }
-
-                // In a race more than half of the voices play at zero volume on both sides: they
-                // add nothing to the mix, so their sample is neither computed nor mixed. Voices 1
-                // and 3 also feed the memory output buffers.
-                const bool heard = voice.volume[0].level != 0 || voice.volume[1].level != 0 || index == 1 || index == 3;
-                int32_t sample = 0;
-                if (heard)
+        if (!voice.active)
+            return;
+        if (voice.needBlock)
+        {
+            fetchBlock(core, index);
+            voice.needBlock = false;
+            voice.position = 0u;
+        }
+        // In a race more than half of the voices play at zero volume on both sides: they add nothing
+        // to the mix, so their samples are neither computed nor mixed. Voices 1 and 3 also feed the
+        // memory output buffers.
+        const bool heard = sweeps || voice.volume[0].level != 0 || voice.volume[1].level != 0 || index == 1 || index == 3;
+        const uint32_t pitch = std::min<uint32_t>(voice.pitch, 0x3FFFu);
+        // From one block to the next.
+        for (uint32_t done = 0u; done < count && voice.active;)
+        {
+            uint32_t run = count - done;
+            if (voice.position >= kBlockEnd)
+                run = 1u;
+            else if (pitch != 0u)
+                run = std::min(run, (kBlockEnd - voice.position + pitch - 1u) / pitch);
+            std::array<int32_t, kBatch> samples; // the envelope's levels, then the voice's samples
+            const uint32_t played = runEnvelope(voice, run, samples.data());
+            if (heard)
+            {
+                for (uint32_t i = 0u; i < played; ++i)
                 {
                     // The hardware's Gaussian interpolation over the current sample and the three
                     // before it, weighted by bits 4 to 11 of the pitch counter.
-                    const uint32_t current = std::min<uint32_t>(voice.position >> 12u, 27u);
-                    const int16_t *taps = voice.samples.data() + current;
-                    const uint32_t i = (voice.position >> 4u) & 0xFFu;
-                    sample = ((kGauss[0xFFu - i] * taps[0]) >> 15) + ((kGauss[0x1FFu - i] * taps[1]) >> 15) +
-                             ((kGauss[0x100u + i] * taps[2]) >> 15) + ((kGauss[i] * taps[3]) >> 15);
+                    const uint32_t position = voice.position + i * pitch;
+                    const int16_t *taps = voice.samples.data() + std::min<uint32_t>(position >> 12u, 27u);
+                    const uint32_t g = (position >> 4u) & 0xFFu;
+                    const int32_t sample = ((kGauss[0xFFu - g] * taps[0]) >> 15) + ((kGauss[0x1FFu - g] * taps[1]) >> 15) +
+                                           ((kGauss[0x100u + g] * taps[2]) >> 15) + ((kGauss[g] * taps[3]) >> 15);
+                    samples[i] = (sample * samples[i]) >> 15;
                 }
-
-                stepEnvelope(voice);
-                if (voice.phase == Phase::Off)
+                if (index == 1 || index == 3)
+                    std::copy_n(samples.data(), played, mix.memory[index == 1 ? 0u : 1u].data() + done);
+                const uint32_t bit = 1u << index;
+                for (int channel = 0; channel < 2; ++channel)
                 {
-                    stopVoice(core, index);
-                    continue;
-                }
-                if (heard)
-                {
-                    sample = (sample * voice.level) >> 15;
-                    if (index == 1)
-                        voice1Output = sample;
-                    else if (index == 3)
-                        voice3Output = sample;
-                    for (int channel = 0; channel < 2; ++channel)
-                    {
-                        const int32_t value = (sample * voice.volume[static_cast<size_t>(channel)].level) >> 15;
-                        if ((dryMask[channel] & (1u << index)) != 0u)
-                            voices[channel] += value;
-                        if ((wetMask[channel] & (1u << index)) != 0u)
-                            wet[channel] += value;
-                    }
-                }
-
-                voice.position += std::min<uint32_t>(voice.pitch, 0x3FFFu);
-                while ((voice.position >> 12u) >= 28u)
-                {
-                    voice.position -= 28u << 12u;
-                    fetchBlock(core, index);
-                    if (!voice.active)
-                        break;
+                    const size_t side = static_cast<size_t>(channel);
+                    const bool dry = (maskOf(core, channel == 0 ? RegVmixl : RegVmixr) & bit) != 0u;
+                    const bool wet = (maskOf(core, channel == 0 ? RegVmixel : RegVmixer) & bit) != 0u;
+                    const int32_t level = voice.volume[side].level;
+                    std::array<int32_t, kBatch> values;
+                    if (sweeps)
+                        for (uint32_t i = 0u; i < played; ++i)
+                            values[i] = (samples[i] * volumes[side][done + i]) >> 15;
+                    else
+                        for (uint32_t i = 0u; i < played; ++i)
+                            values[i] = (samples[i] * level) >> 15;
+                    if (dry)
+                        for (uint32_t i = 0u; i < played; ++i)
+                            mix.dry[side][done + i] += values[i];
+                    if (wet)
+                        for (uint32_t i = 0u; i < played; ++i)
+                            mix.wet[side][done + i] += values[i];
                 }
             }
+            voice.position += played * pitch;
+            done += played;
+            if (played != run)
+                stopVoice(core, index); // the envelope ended
+            while (voice.active && voice.position >= kBlockEnd)
+            {
+                voice.position -= kBlockEnd;
+                fetchBlock(core, index);
+            }
+        }
+    }
 
-            state.master[0].step();
-            state.master[1].step();
-            if ((state.attr & AttrEnable) == 0u)
-                continue;
+    // Makes count samples; quiet: quietSamples() covers them.
+    void Spu2::runSamples(uint32_t count, bool quiet)
+    {
+        // Core 0's output enters core 1 as its external input; core 1's output is the SPU2's.
+        std::array<std::array<int32_t, 2>, kBatch> external{};
+        std::array<std::array<int16_t, 2>, kBatch> output{};
+        for (int core = 0; core < CoreCount; ++core)
+        {
+            Core &state = m_cores[static_cast<size_t>(core)];
+            VoiceMix mix;
+            for (size_t side = 0; side < 2u; ++side)
+            {
+                std::fill_n(mix.dry[side].data(), count, 0);
+                std::fill_n(mix.wet[side].data(), count, 0);
+                std::fill_n(mix.memory[side].data(), count, 0);
+            }
+            for (int index = 0; index < VoiceCount; ++index)
+                runVoice(core, index, count, mix);
 
             // MMIX gates (core 0 has no external input): bits 11/10 voices, 3/2 external input
             // to the dry mix; bits 9/8 voices, 1/0 external input to the reverb. The sound data
             // input (ADMA) is not modelled.
             const uint32_t mmix = m_raw[(static_cast<uint32_t>(core) * 0x400u + RegMmix) >> 1] & (core == 0 ? 0xFF0u : 0xFFFu);
-            const int32_t dry[2] = {((mmix & 0x800u) ? voices[0] : 0) + ((mmix & 0x008u) ? external[0] : 0),
-                                    ((mmix & 0x400u) ? voices[1] : 0) + ((mmix & 0x004u) ? external[1] : 0)};
-            const int32_t wetInput[2] = {((mmix & 0x200u) ? wet[0] : 0) + ((mmix & 0x002u) ? external[0] : 0),
-                                         ((mmix & 0x100u) ? wet[1] : 0) + ((mmix & 0x001u) ? external[1] : 0)};
-            int32_t effect[2] = {0, 0};
-            reverbSample(core, wetInput, effect);
             const uint32_t evol = (RegEvol + static_cast<uint32_t>(core) * 0x28u) >> 1;
-            const int32_t dryLeft = clamp16(dry[0]);
-            const int32_t dryRight = clamp16(dry[1]);
-            const int32_t mixLeft = clamp16(dry[0] + ((effect[0] * static_cast<int16_t>(m_raw[evol])) >> 15));
-            const int32_t mixRight = clamp16(dry[1] + ((effect[1] * static_cast<int16_t>(m_raw[evol + 1u])) >> 15));
-            const int32_t outLeft = (mixLeft * state.master[0].level) >> 15;
-            const int32_t outRight = (mixRight * state.master[1].level) >> 15;
-
-            // The mixer streams its results into sound RAM every sample (the memory output
-            // buffers, 0x200 words each). Software uses them as a clock by putting IRQA inside
-            // one of them. All offsets are in 16-bit words.
-            const uint32_t position = state.outPosition;
+            const uint32_t bvol = (RegBvol + 0x28u) >> 1; // core 1's: the external input volume, a plain signed level
             const uint32_t voiceBase = core == 0 ? 0x400u : 0xC00u;
             const uint32_t mixBase = core == 0 ? 0x1000u : 0x1800u;
-            memoryOutWrite(voiceBase + position, static_cast<int16_t>(voice1Output));
-            memoryOutWrite(voiceBase + 0x200u + position, static_cast<int16_t>(voice3Output));
-            memoryOutWrite(mixBase + position, static_cast<int16_t>(dryLeft));
-            memoryOutWrite(mixBase + 0x200u + position, static_cast<int16_t>(dryRight));
-            memoryOutWrite(mixBase + 0x400u + position, static_cast<int16_t>(clamp16(wet[0])));
-            memoryOutWrite(mixBase + 0x600u + position, static_cast<int16_t>(clamp16(wet[1])));
-            if (core == 0)
+            for (uint32_t i = 0u; i < count; ++i)
             {
-                memoryOutWrite(0x800u + position, static_cast<int16_t>(clamp16(outLeft)));
-                memoryOutWrite(0xA00u + position, static_cast<int16_t>(clamp16(outRight)));
-                // Core 1's BVOL: the external input volume, a plain signed level.
-                const uint32_t bvol = (RegBvol + 0x28u) >> 1;
-                external[0] = (clamp16(outLeft) * static_cast<int16_t>(m_raw[bvol])) >> 15;
-                external[1] = (clamp16(outRight) * static_cast<int16_t>(m_raw[bvol + 1u])) >> 15;
+                state.master[0].step();
+                state.master[1].step();
+                if ((state.attr & AttrEnable) == 0u)
+                    continue;
+                const int32_t wet[2] = {mix.wet[0][i], mix.wet[1][i]};
+                const int32_t dry[2] = {((mmix & 0x800u) ? mix.dry[0][i] : 0) + ((mmix & 0x008u) ? external[i][0] : 0),
+                                        ((mmix & 0x400u) ? mix.dry[1][i] : 0) + ((mmix & 0x004u) ? external[i][1] : 0)};
+                const int32_t wetInput[2] = {((mmix & 0x200u) ? wet[0] : 0) + ((mmix & 0x002u) ? external[i][0] : 0),
+                                             ((mmix & 0x100u) ? wet[1] : 0) + ((mmix & 0x001u) ? external[i][1] : 0)};
+                int32_t effect[2] = {0, 0};
+                reverbSample(core, wetInput, effect, quiet);
+                const int32_t mixLeft = clamp16(dry[0] + ((effect[0] * static_cast<int16_t>(m_raw[evol])) >> 15));
+                const int32_t mixRight = clamp16(dry[1] + ((effect[1] * static_cast<int16_t>(m_raw[evol + 1u])) >> 15));
+                const int32_t outLeft = clamp16((mixLeft * state.master[0].level) >> 15);
+                const int32_t outRight = clamp16((mixRight * state.master[1].level) >> 15);
+
+                // The mixer streams its results into sound RAM every sample (the memory output
+                // buffers, 0x200 words each). Software uses them as a clock by putting IRQA inside
+                // one of them. All offsets are in 16-bit words.
+                const uint32_t position = state.outPosition;
+                const auto store = [&](uint32_t word, int32_t value) {
+                    m_ram[word + position] = static_cast<uint16_t>(value);
+                    if (!quiet)
+                        testIrqAllCores(word + position);
+                };
+                store(voiceBase, mix.memory[0][i]);
+                store(voiceBase + 0x200u, mix.memory[1][i]);
+                store(mixBase, clamp16(dry[0]));
+                store(mixBase + 0x200u, clamp16(dry[1]));
+                store(mixBase + 0x400u, clamp16(wet[0]));
+                store(mixBase + 0x600u, clamp16(wet[1]));
+                if (core == 0)
+                {
+                    store(0x800u, outLeft);
+                    store(0xA00u, outRight);
+                    external[i][0] = (outLeft * static_cast<int16_t>(m_raw[bvol])) >> 15;
+                    external[i][1] = (outRight * static_cast<int16_t>(m_raw[bvol + 1u])) >> 15;
+                }
+                else
+                {
+                    output[i] = {static_cast<int16_t>(outLeft), static_cast<int16_t>(outRight)};
+                }
+                state.outPosition = (position + 1u) & 0x1FFu;
             }
-            else
-            {
-                output[0] = outLeft;
-                output[1] = outRight;
-            }
-            state.outPosition = (position + 1u) & 0x1FFu;
         }
 
-        const int16_t left = static_cast<int16_t>(clamp16(output[0]));
-        const int16_t right = static_cast<int16_t>(clamp16(output[1]));
-        m_silentFrames = (left == 0 && right == 0) ? m_silentFrames + 1u : 0u;
         std::lock_guard<std::mutex> lock(m_audioMutex);
-        if (m_audioCount == kAudioCapacityFrames)
+        for (uint32_t i = 0u; i < count; ++i)
         {
-            m_audioHead = (m_audioHead + 1u) % kAudioCapacityFrames;
-            --m_audioCount;
+            m_silentFrames = (output[i][0] == 0 && output[i][1] == 0) ? m_silentFrames + 1u : 0u;
+            if (m_audioCount == kAudioCapacityFrames)
+            {
+                m_audioHead = (m_audioHead + 1u) % kAudioCapacityFrames;
+                --m_audioCount;
+            }
+            const size_t slot = (m_audioHead + m_audioCount) % kAudioCapacityFrames;
+            m_audio[slot * 2u] = output[i][0];
+            m_audio[slot * 2u + 1u] = output[i][1];
+            ++m_audioCount;
+            ++m_producedFrames;
         }
-        const size_t slot = (m_audioHead + m_audioCount) % kAudioCapacityFrames;
-        m_audio[slot * 2u] = left;
-        m_audio[slot * 2u + 1u] = right;
-        ++m_audioCount;
-        ++m_producedFrames;
     }
 
-    void Spu2::reverbSample(int core, const int32_t (&input)[2], int32_t (&output)[2])
+    // How many of the coming samples raise no IRQ and come out the same voice by voice as sample by
+    // sample: no voice nor reverb reads what another one, or the memory output, writes. Counts too few
+    // rather than too many; 0 asks for one sample in the hardware's order.
+    uint32_t Spu2::quietSamples() noexcept
+    {
+        m_pitchMatters = false;
+        constexpr uint32_t kHorizon = 512u;
+        constexpr uint32_t kOutFirst = 0x400u, kOutWords = 0x1C00u; // the memory output buffers
+        constexpr uint32_t kBlockEnd = 28u << 12u;
+        if (m_enabledCores == 0u)
+            return 0u; // the clock stops with the last voice
+        const auto meet = [](uint32_t a, uint32_t aWords, uint32_t b, uint32_t bWords) {
+            return ((b - a) & RamMask) < aWords || ((a - b) & RamMask) < bWords;
+        };
+
+        struct Area
+        {
+            uint32_t first = 0u, words = 0u;
+            bool written = false;
+        };
+        std::array<Area, CoreCount> reverbs{};
+        for (int core = 0; core < CoreCount; ++core)
+        {
+            if ((m_enabledCores & (1u << core)) == 0u || !reverbRuns(core))
+                continue;
+            const uint32_t first = addressPair(core, RegEsa);
+            reverbs[static_cast<size_t>(core)] = {first, reverbEnd(core) - first + 1u,
+                                                  (m_cores[static_cast<size_t>(core)].attr & AttrEffectEnable) != 0u};
+            if (first < kOutFirst + kOutWords)
+                return 0u;
+        }
+        if ((reverbs[0].written || reverbs[1].written) && reverbs[0].words != 0u && reverbs[1].words != 0u &&
+            meet(reverbs[0].first, reverbs[0].words, reverbs[1].first, reverbs[1].words))
+            return 0u;
+
+        uint32_t quiet = kHorizon;
+        for (const Core &core : m_cores)
+        {
+            const bool irq = (core.attr & AttrIrqEnable) != 0u;
+            const uint32_t irqAddress = core.irqAddress;
+            if (irq)
+            {
+                for (const Area &area : reverbs)
+                    if (area.written && irqAddress - area.first < area.words)
+                        return 0u;
+                if (irqAddress - kOutFirst < kOutWords)
+                {
+                    // 0x400-0xBFF and 0x1000-0x17FF are core 0's.
+                    const uint32_t owner = irqAddress < 0xC00u || (irqAddress >= 0x1000u && irqAddress < 0x1800u) ? 0u : 1u;
+                    if ((m_enabledCores & (1u << owner)) != 0u)
+                        quiet = std::min(quiet, (irqAddress - m_cores[owner].outPosition) & 0x1FFu);
+                }
+            }
+            for (const Voice &voice : core.voices)
+            {
+                if (!voice.active)
+                    continue;
+                // The blocks it can take: on from the next one, or on from the loop address once a
+                // block has ended the loop. A loop address set on the way is one of these. At the
+                // highest pitch: drivers change it all the time.
+                const uint32_t position = voice.needBlock ? 0u : voice.position;
+                const uint32_t first = voice.needBlock ? 1u : 0u;
+                const uint32_t blocks = first + (position + 0x3FFFu * kHorizon) / kBlockEnd;
+                const uint32_t next = voice.nextAddress & RamMask, loop = voice.loopAddress & RamMask;
+                for (const uint32_t from : {next, loop})
+                {
+                    if (meet(from, blocks * 8u, kOutFirst, kOutWords))
+                        return 0u;
+                    for (const Area &area : reverbs)
+                        if (area.written && meet(from, blocks * 8u, area.first, area.words))
+                            return 0u;
+                }
+                if (!irq)
+                    continue;
+                const uint32_t hit = std::min(((irqAddress - next) & RamMask) / 8u,
+                                              ((irqAddress - loop) & RamMask) / 8u + ((voice.blockFlags & 1u) != 0u ? 0u : 1u));
+                if (hit >= blocks)
+                    continue;
+                if (hit < first)
+                    return 0u;
+                m_pitchMatters = true;
+                const uint32_t pitch = std::min<uint32_t>(voice.pitch, 0x3FFFu);
+                if (pitch != 0u)
+                    quiet = std::min(quiet, ((hit - first + 1u) * kBlockEnd - position + pitch - 1u) / pitch - 1u);
+            }
+        }
+        return quiet;
+    }
+
+    // Before an access: the samples due by now.
+    void Spu2::sync()
+    {
+        if (m_clock != nullptr && *m_clock >= m_nextSampleCycle && (m_activeVoices != 0u || m_enabledCores != 0u))
+            advanceTo(*m_clock);
+    }
+
+    // Looks at the coming samples again.
+    void Spu2::changed() noexcept
+    {
+        if (m_activeVoices == 0u && m_enabledCores == 0u)
+        {
+            m_quiet = 0u;
+            m_dueCycle = kNever;
+            return;
+        }
+        m_quiet = quietSamples();
+        m_dueCycle = m_nextSampleCycle + std::min(m_quiet, kBatch - 1u) * CyclesPerSample;
+    }
+
+    void Spu2::reverbSample(int core, const int32_t (&input)[2], int32_t (&output)[2], bool quiet)
     {
         // The resampling filter (psx-spx): odd taps are zero but the centre one. Its gain is one
         // going down (>> 15) and two coming up (>> 14), half of each side's output being zeros.
-        static constexpr int32_t kFir[39] = {-1, 0, 2, 0, -10, 0, 35, 0, -103, 0, 266, 0, -616, 0, 1332, 0, -2960, 0, 10246, 16384,
+        // All 39 are multiplied, and a zero: compilers make it five vector multiplications.
+        static constexpr int16_t kFir[40] = {-1, 0, 2, 0, -10, 0, 35, 0, -103, 0, 266, 0, -616, 0, 1332, 0, -2960, 0, 10246, 16384,
                                              10246, 0, -2960, 0, 1332, 0, -616, 0, 266, 0, -103, 0, 35, 0, -10, 0, 2, 0, -1};
         Reverb &reverb = m_reverb[static_cast<size_t>(core)];
         const uint32_t slot = reverb.slot;
         const uint32_t first = (slot + 64u - 38u) & 63u; // the 39 samples that end at this one
         const auto fir = [&](const std::array<int16_t, 128> &history) {
             const int16_t *samples = history.data() + first;
-            int32_t sum = samples[19] * kFir[19];
-            for (int tap = 0; tap < 39; tap += 2)
+            int32_t sum = 0;
+            for (int tap = 0; tap < 40; ++tap)
                 sum += samples[tap] * kFir[tap];
             return sum;
         };
@@ -871,24 +1083,19 @@ namespace ps2x::iop::detail
         reverb.slot = (slot + 1u) & 63u;
         reverb.right = !right;
 
-        const uint32_t base = static_cast<uint32_t>(core) * 0x400u;
-        const auto pair = [&](uint32_t offset) {
-            return ((static_cast<uint32_t>(m_raw[(base + offset) >> 1]) & 0xFu) << 16u) | m_raw[(base + offset + 2u) >> 1];
-        };
-        const uint32_t start = pair(RegEsa);
-        const uint32_t end = ((static_cast<uint32_t>(m_raw[(base + RegEea) >> 1]) & 0xFu) << 16u) | 0xFFFFu;
+        const auto pair = [&](uint32_t offset) { return addressPair(core, offset); };
         const uint32_t volumes = (RegReverbVolumes + static_cast<uint32_t>(core) * 0x28u) >> 1;
         const auto volume = [&](uint32_t index) { return static_cast<int32_t>(static_cast<int16_t>(m_raw[volumes + index])); };
-        const uint32_t evol = (RegEvol + static_cast<uint32_t>(core) * 0x28u) >> 1;
         const bool writes = (m_cores[static_cast<size_t>(core)].attr & AttrEffectEnable) != 0u;
-        if (start >= end || (!writes && m_raw[evol] == 0u && m_raw[evol + 1u] == 0u))
+        if (!reverbRuns(core))
         {
             // No work area, or a reverb that neither writes nor is heard: only the clock moves.
             if (right)
                 ++reverb.position;
             return;
         }
-        const uint32_t size = end - start + 1u;
+        const uint32_t start = pair(RegEsa);
+        const uint32_t size = reverbEnd(core) - start + 1u;
         if (reverb.position >= size)
             reverb.position = 0u;
         const uint32_t position = reverb.position;
@@ -912,7 +1119,7 @@ namespace ps2x::iop::detail
             else if (x < 0)
                 x = x + length >= 0 ? x + length : (x % length + length) % length;
             const uint32_t word = (start + static_cast<uint32_t>(x)) & RamMask;
-            if (writes)
+            if (writes && !quiet)
                 testIrqAllCores(word);
             return word;
         };
@@ -971,16 +1178,29 @@ namespace ps2x::iop::detail
 
     void Spu2::advanceTo(uint64_t cycle)
     {
-        while ((m_activeVoices != 0u || m_enabledCores != 0u) && m_nextSampleCycle <= cycle)
+        const auto runs = [this] { return m_activeVoices != 0u || m_enabledCores != 0u; };
+        while (runs() && m_nextSampleCycle <= cycle)
         {
-            tickSample();
-            m_nextSampleCycle += CyclesPerSample;
+            if (m_quiet == 0u)
+                m_quiet = quietSamples();
+            const uint64_t due = (cycle - m_nextSampleCycle) / CyclesPerSample + 1u;
+            const uint32_t count = static_cast<uint32_t>(std::min<uint64_t>(due, std::clamp(m_quiet, 1u, kBatch)));
+            runSamples(count, m_quiet != 0u);
+            m_quiet -= std::min(m_quiet, count);
+            m_nextSampleCycle += count * CyclesPerSample;
         }
-        if (m_activeVoices == 0u && m_enabledCores == 0u && m_nextSampleCycle <= cycle)
+        if (!runs())
         {
             // The SPU2 is off: keep the sample phase without generating frames.
-            m_nextSampleCycle += ((cycle - m_nextSampleCycle) / CyclesPerSample + 1u) * CyclesPerSample;
+            if (m_nextSampleCycle <= cycle)
+                m_nextSampleCycle += ((cycle - m_nextSampleCycle) / CyclesPerSample + 1u) * CyclesPerSample;
+            m_dueCycle = kNever;
+            return;
         }
+        if (m_quiet == 0u)
+            changed();
+        else
+            m_dueCycle = m_nextSampleCycle + std::min(m_quiet, kBatch - 1u) * CyclesPerSample;
     }
 
     size_t Spu2::readAudio(int16_t *destination, size_t frames)
@@ -1086,6 +1306,7 @@ namespace ps2x::iop::detail
         archive.value(m_producedFrames);
         if (archive.loading())
         {
+            changed();
             // Samples already mixed are host output, not machine state.
             std::lock_guard<std::mutex> lock(m_audioMutex);
             m_audioHead = 0;

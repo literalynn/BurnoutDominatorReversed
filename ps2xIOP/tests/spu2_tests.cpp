@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -469,6 +470,103 @@ namespace
             }
         }
     }
+
+    // The same accesses at the same cycles, on an SPU2 that makes its samples one by one and on one
+    // that makes them in batches at dueCycle(): same values read, same IRQ cycles, same output.
+    void testBatchesMatchSingleSamples()
+    {
+        for (uint32_t seed = 1u; seed <= 12u; ++seed)
+        {
+            std::array<std::vector<uint64_t>, 2> seen;
+            for (size_t batches = 0; batches < 2u; ++batches)
+            {
+                std::mt19937 rng(seed);
+                const bool reverb = seed % 2u == 0u;
+                uint64_t cycle = 1u;
+                Spu2 spu;
+                spu.advanceTo(cycle);
+                if (batches == 1u)
+                    spu.setClock(&cycle);
+                spu.raiseIrq = [&]
+                { seen[batches].push_back(cycle); };
+                // Sounds in the first 64 Ki words, short loops and one-shots among them.
+                for (uint32_t a = 0u; a < 0x10000u; a += 8u)
+                {
+                    const uint32_t kind = rng() % 32u;
+                    putBlock(spu, a, static_cast<uint8_t>((rng() % 13u) | ((rng() % 5u) << 4u)),
+                             kind == 0u ? 4u : kind == 1u ? 3u : kind == 2u ? 1u : kind == 3u ? 7u : 0u, static_cast<uint8_t>(rng() & 0xFu));
+                }
+                const uint16_t attr = Spu2::AttrEnable | Spu2::AttrIrqEnable | (reverb ? Spu2::AttrEffectEnable : 0u);
+                for (uint32_t core = 0u; core < 2u; ++core)
+                {
+                    for (const uint32_t mask : {Spu2::RegVmixl, Spu2::RegVmixr, Spu2::RegVmixel, Spu2::RegVmixer})
+                        write(spu, core, mask, 0xFFFFu);
+                    write(spu, core, Spu2::RegMmix, 0xFFFu);
+                    for (const uint32_t volume : {Spu2::RegMvol, Spu2::RegMvol + 2u, Spu2::RegEvol, Spu2::RegEvol + 2u, Spu2::RegBvol, Spu2::RegBvol + 2u})
+                        spu.write16(Base + core * 0x28u + volume, reverb || (volume & 4u) == 0u || volume >= Spu2::RegBvol ? 0x3FFFu : 0u);
+                    setAddress(spu, core, Spu2::RegEsa, core == 0u ? 0xE1000u : 0xFA910u);
+                    write(spu, core, Spu2::RegEea, core == 0u ? 0xEu : 0xFu);
+                    for (uint32_t offset = Spu2::RegEsa + 4u; offset < Spu2::RegEea; offset += 4u)
+                        setAddress(spu, core, offset, rng() % 0x5000u);
+                    for (uint32_t index = 0u; index < 10u; ++index)
+                        spu.write16(Base + core * 0x28u + Spu2::RegReverbVolumes + 2u * index, static_cast<uint16_t>(rng()));
+                    write(spu, core, Spu2::RegAttr, attr);
+                }
+                for (int step = 0; step < 1200; ++step)
+                {
+                    const uint64_t until = cycle + 1u + (rng() % 4u == 0u ? rng() % 200000u : rng() % 60u);
+                    while (cycle < until)
+                    {
+                        cycle = std::min(until, std::max(cycle + 1u, batches == 1u ? spu.dueCycle() : cycle / Spu2::CyclesPerSample * Spu2::CyclesPerSample + Spu2::CyclesPerSample));
+                        if (batches == 0u || cycle >= spu.dueCycle())
+                            spu.advanceTo(cycle);
+                    }
+                    const uint32_t core = rng() & 1u, voice = rng() % 24u, reg = voice * 0x10u;
+                    const uint32_t address = Spu2::RegVoiceAddress + 12u * voice, half = voice < 16u ? 0u : 2u;
+                    const uint32_t event = rng() % 12u;
+                    if (event < 3u)
+                    {
+                        setAddress(spu, core, address, (rng() % 0x10000u) & ~7u);
+                        for (const uint32_t offset : {0u, 2u})
+                            write(spu, core, reg + offset, static_cast<uint16_t>(rng() % 4u == 0u ? 0x8000u | (rng() & 0x7F7Fu) : rng() % 2u * 0x3FFFu));
+                        write(spu, core, reg + 4u, static_cast<uint16_t>(rng() % 0x3000u));
+                        write(spu, core, reg + 6u, static_cast<uint16_t>(rng()));
+                        write(spu, core, reg + 8u, static_cast<uint16_t>(rng()));
+                        write(spu, core, Spu2::RegKon + half, static_cast<uint16_t>(1u << (voice & 15u)));
+                    }
+                    else if (event == 3u)
+                        write(spu, core, Spu2::RegKoff + half, static_cast<uint16_t>(1u << (voice & 15u)));
+                    else if (event == 4u)
+                        write(spu, core, reg + 4u, static_cast<uint16_t>(rng() % 0x4000u));
+                    else if (event == 5u) // the clock of a sound driver
+                        setAddress(spu, core, Spu2::RegIrqa, 0x400u + rng() % 0x1C00u);
+                    else if (event == 6u) // a stream's half: just ahead of a voice
+                        setAddress(spu, core, Spu2::RegIrqa, read(spu, core, address + 10u) + rng() % 300u);
+                    else if (event == 7u)
+                    {
+                        write(spu, core, Spu2::RegAttr, static_cast<uint16_t>(attr & ~Spu2::AttrIrqEnable));
+                        write(spu, core, Spu2::RegAttr, attr);
+                    }
+                    else if (event == 8u)
+                        setAddress(spu, core, address + 4u, (rng() % 0x10000u) & ~7u);
+                    else
+                        for (const uint32_t offset : {reg + 0xAu, reg + 0xCu, address + 6u, address + 10u, Spu2::RegEndx + half})
+                            seen[batches].push_back(read(spu, core, offset));
+                    if (step % 100 == 99)
+                    {
+                        spu.advanceTo(cycle);
+                        std::vector<int16_t> frames(2u * Spu2::SampleRate);
+                        const size_t count = spu.readAudio(frames.data(), Spu2::SampleRate);
+                        for (size_t i = 0; i < count * 2u; ++i)
+                            seen[batches].push_back(static_cast<uint16_t>(frames[i]));
+                    }
+                }
+                for (uint32_t a = 0u; a < Spu2::RamWords; ++a)
+                    seen[batches].push_back(spu.soundRam(a));
+            }
+            require(seen[0] == seen[1], "samples made in batches differ from samples made one by one");
+        }
+    }
 }
 
 int main()
@@ -487,6 +585,7 @@ int main()
         testVolumeSweeps();
         testCoreRouting();
         testReverb();
+        testBatchesMatchSingleSamples();
         std::cout << "spu2 tests passed\n";
         return 0;
     }
