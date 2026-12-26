@@ -22,6 +22,11 @@ else()
         # Code that changed since the recording is compiled without it, which is no reason for a warning.
         list(APPEND BDR_CLANG_OPTIONS "-fprofile-use=${BDR_CLANG_PROFILE}"
              -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+        # Another profile compiles everything again: the linker refuses a mix of two, and the build tool
+        # sees only the command, where the path stays the same.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${BDR_CLANG_PROFILE}")
+        file(SHA256 "${BDR_CLANG_PROFILE}" BDR_CLANG_PROFILE_ID)
+        list(APPEND BDR_CLANG_OPTIONS "-DBDR_CLANG_PROFILE_ID=${BDR_CLANG_PROFILE_ID}")
     endif()
 endif()
 # A static function is recorded under its file's name; the folder in front differs on every PC.
