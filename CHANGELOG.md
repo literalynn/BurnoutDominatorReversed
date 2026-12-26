@@ -2,6 +2,21 @@
 
 What changes for players, newest first. The launcher shows the entries an update brings before installing it, and each version is a release on GitHub. Technical details are in `docs/CHANGES.md` and the commit log.
 
+## 1.7.0 (December 26, 2026)
+
+- **A second graphics engine for small graphics chips**: with Graphics engine set to Fast, in the launcher's settings or the F1 menu, the game asks much less of the graphics card, for a picture very close to the PS2's. On a small AMD integrated chip at the PS2's resolution, a race goes from about 70 to 140 frames a second, a crash from 75 to 110. The usual engine, Accurate, stays the default: the new one has not been tried on Intel chips or on Linux yet. It applies from the game's next start.
+- **Faster on every PC**: the game's own code, its sound and the graphics units' programs all take less processor time. With an RTX 5090, 10 to 20% more frames a second when nothing else limits them.
+- **Smooth crashes**: your crashes now run at the frame rate of the race. The PS2 halves it there; turn Smooth crashes off to get that back.
+- **The race display in its right proportions in 16:9**: the speedometer, the boost bar and the messages are no longer stretched by a third. Turn Stretched HUD on for the PS2's look. The menus and the results are still stretched.
+- **Field of view** up to 120, **detail distance** up to 400%, and **bloom** and **motion blur** that can be turned off: all in the F1 menu and the launcher's settings.
+- **The F1 menu looks like the game's own pause menu**, with a short list and one page a subject.
+- **A new launcher**: pages on the left, one big button to install, play or stop, the installation in four steps with its progress, and the reason when it fails. No more console windows opening and closing around it. In a Git copy on Windows, double-click `Launcher.pyw`.
+- **Drive with the triggers**: a setting for the controls of the Xbox versions, with the right trigger to accelerate and the left one to brake. Also choose Type B in the game's Driver Details, Settings, Controls: A then boosts. GitHub issue 16.
+- **No more crash at start with recording or overlay programs** such as OBS or Medal, which add themselves to every game's graphics. GitHub issue 19.
+- **The sun's glare is as strong as on a PS2**: it was often missing or at full strength.
+- **The game starts again after *Free up disk space***: Play failed until the next complete build. The installer also asks for 5 GB of free space to build the game instead of 12: that is what it takes.
+- **A slightly shorter installation**: 14 and a half minutes instead of 17 on a Ryzen 7 9800X3D. This update rebuilds the whole game, which takes longer than usual the first time.
+
 ## 1.6.1 (November 19, 2026)
 
 - **Faster graphics, above all on small graphics chips**: several steps of the graphics card's work now do less. The program that colours the pixels is built in a way the drivers run faster, and texture copies, the search for the parts of each texture a frame reads, the sorting of triangles into screen tiles and the preparation of textures read from the sharper frame skip needless work. On a small AMD integrated chip, a race frame takes 19% less time at 1 sample a pixel (14.0 ms instead of 17.2, now under the 16.7 ms of 60 frames a second) and 22% less at the default 4 samples (48 ms instead of 62). Big graphics cards work about 5% less (an RTX 5090 at 16 samples). The picture is the same, pixel for pixel.
