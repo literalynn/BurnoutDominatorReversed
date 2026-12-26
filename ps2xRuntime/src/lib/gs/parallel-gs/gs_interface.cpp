@@ -852,19 +852,35 @@ void GSInterface::handle_miptbl_gen(uint32_t ctx_index)
 // Burnout: a vertex's attributes in one 16-byte and one 8-byte store, which the copies of the
 // vertex in drawing_kick_append and shift_vertex_queue read back whole (store forwarding needs
 // a load that one store covers).
-static inline void bdr_store_vertex_attribute(VertexAttribute &attr, uint32_t s, uint32_t t, uint32_t q, uint32_t rgba,
-                                              float fog, uint32_t u, uint32_t v)
+// st: S and T; rgbaq: RGBA, then Q; uv: U in the low half, V in the high one (the registers' words).
+static inline void bdr_store_vertex_attribute(VertexAttribute &attr, uint64_t st, uint64_t rgbaq, float fog, uint32_t uv)
 {
+	const uint64_t q_rgba = rgbaq >> 32 | rgbaq << 32;
+#if defined(_M_X64) || defined(__x86_64__)
+	_mm_storeu_si128(reinterpret_cast<__m128i *>(&attr), _mm_set_epi64x(int64_t(q_rgba), int64_t(st)));
+	// Put together in a vector register: from general ones, Clang makes two 4-byte stores of it.
+	_mm_storel_epi64(reinterpret_cast<__m128i *>(&attr.fog),
+	                 _mm_unpacklo_epi32(_mm_castps_si128(_mm_set_ss(fog)), _mm_cvtsi32_si128(int(uv & 0x3FFF3FFFu))));
+#else
 	uint32_t fog_bits;
 	memcpy(&fog_bits, &fog, sizeof(fog_bits));
-	const uint64_t tail = fog_bits | uint64_t(u) << 32 | uint64_t(v) << 48;
-#if defined(_M_X64) || defined(__x86_64__)
-	_mm_storeu_si128(reinterpret_cast<__m128i *>(&attr), _mm_setr_epi32(int(s), int(t), int(q), int(rgba)));
-#else
-	const uint32_t head[4] = { s, t, q, rgba };
+	const uint64_t head[2] = { st, q_rgba };
+	const uint64_t tail = fog_bits | uint64_t(uv & 0x3FFF3FFFu) << 32;
 	memcpy(&attr, head, sizeof(head));
-#endif
 	memcpy(&attr.fog, &tail, sizeof(tail));
+#endif
+}
+
+// [Burnout] What a vertex takes from the registers. Volatile: Clang otherwise loads ST and UV, neighbours,
+// as 16 bytes, right after packed_ST has stored 8 of them, which store forwarding cannot serve.
+struct BDRVertexRegisters
+{
+	uint64_t st, rgbaq;
+	uint32_t uv;
+};
+static inline BDRVertexRegisters bdr_vertex_registers(const volatile RegisterState &registers)
+{
+	return { registers.st.bits, registers.rgbaq.bits, registers.uv.words[0] };
 }
 
 // [Burnout] The vertex positions too: shift_vertex_queue and drawing_kick_append read them in 16- and 8-byte words.
@@ -894,14 +910,14 @@ void GSInterface::shift_vertex_queue()
 
 void GSInterface::vertex_kick_xyz(Reg64<XYZBits> xyz)
 {
+	const BDRVertexRegisters bdr = bdr_vertex_registers(registers);
 	shift_vertex_queue();
 	auto &pos = vertex_queue.pos[vertex_queue.count];
 	auto &attr = vertex_queue.attr[vertex_queue.count];
 
 	bdr_store_vertex_position(pos, int(xyz.desc.X) - render_pass.ofx, int(xyz.desc.Y) - render_pass.ofy, xyz.desc.Z);
 
-	bdr_store_vertex_attribute(attr, registers.st.words[0], registers.st.words[1], registers.rgbaq.words[1],
-	                           registers.rgbaq.words[0], float(registers.fog.desc.FOG), registers.uv.desc.U, registers.uv.desc.V);
+	bdr_store_vertex_attribute(attr, bdr.st, bdr.rgbaq, float(registers.fog.desc.FOG), bdr.uv);
 
 	vertex_queue.count++;
 	TRACE_INDEXED("VERT", vertex_queue.count, xyz);
@@ -909,6 +925,7 @@ void GSInterface::vertex_kick_xyz(Reg64<XYZBits> xyz)
 
 void GSInterface::vertex_kick_xyzf(Reg64<XYZFBits> xyzf)
 {
+	const BDRVertexRegisters bdr = bdr_vertex_registers(registers);
 	shift_vertex_queue();
 
 	auto &pos = vertex_queue.pos[vertex_queue.count];
@@ -916,8 +933,7 @@ void GSInterface::vertex_kick_xyzf(Reg64<XYZFBits> xyzf)
 
 	bdr_store_vertex_position(pos, int(xyzf.desc.X) - render_pass.ofx, int(xyzf.desc.Y) - render_pass.ofy, xyzf.desc.Z);
 
-	bdr_store_vertex_attribute(attr, registers.st.words[0], registers.st.words[1], registers.rgbaq.words[1],
-	                           registers.rgbaq.words[0], float(xyzf.desc.F), registers.uv.desc.U, registers.uv.desc.V);
+	bdr_store_vertex_attribute(attr, bdr.st, bdr.rgbaq, float(xyzf.desc.F), bdr.uv);
 
 	vertex_queue.count++;
 	TRACE_INDEXED("VERT", vertex_queue.count, xyzf);
@@ -4090,9 +4106,18 @@ void GSInterface::packed_a_d_forward(const void *words)
 
 void GSInterface::packed_RGBAQ(const void *words)
 {
-	auto &rgba = *static_cast<const PackedRGBAQBits *>(words);
-	registers.rgbaq.words[0] = uint32_t(rgba.R) | uint32_t(rgba.G) << 8 | uint32_t(rgba.B) << 16 | uint32_t(rgba.A) << 24;
-	registers.rgbaq.desc.Q = registers.internal_q;
+	// [Burnout] One 8-byte store, as the vertex kicks read it; volatile, or Clang makes two of it.
+#if defined(_M_X64) || defined(__x86_64__)
+	const __m128i lanes = _mm_and_si128(_mm_loadu_si128(static_cast<const __m128i *>(words)), _mm_set1_epi32(0xFF));
+	const __m128i halves = _mm_packs_epi32(lanes, lanes);
+	const auto rgba = uint32_t(_mm_cvtsi128_si32(_mm_packus_epi16(halves, halves)));
+#else
+	auto &bits = *static_cast<const PackedRGBAQBits *>(words);
+	const uint32_t rgba = uint32_t(bits.R) | uint32_t(bits.G) << 8 | uint32_t(bits.B) << 16 | uint32_t(bits.A) << 24;
+#endif
+	uint32_t q;
+	memcpy(&q, &registers.internal_q, sizeof(q));
+	static_cast<volatile uint64_t &>(registers.rgbaq.bits) = rgba | uint64_t(q) << 32;
 
 	TRACE("RGBAQ", registers.rgbaq);
 }
