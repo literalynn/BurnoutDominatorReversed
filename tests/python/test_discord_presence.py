@@ -67,7 +67,7 @@ class DiscordPresenceTests(unittest.TestCase):
 
     def test_without_discord_it_carries_on_and_tries_again_later(self):
         discord = FakeDiscord()
-        attempts = []
+        attempts, said = [], queue.Queue()
 
         def connect():
             attempts.append(1)
@@ -76,11 +76,14 @@ class DiscordPresenceTests(unittest.TestCase):
             return discord.connect()
 
         with mock.patch.object(discord_presence, "RETRY", 0.05):
-            presence = discord_presence.Presence("1234", connect=connect)
+            presence = discord_presence.Presence("1234", connect=connect, report=said.put)
             presence.show(1_800_000_000)  # returns at once: a thread of its own sends it
             self.assertEqual(discord.next()[0], discord_presence.HANDSHAKE)
             self.assertEqual(discord.next()[1]["args"]["pid"], os.getpid())
-        self.assertEqual(len(attempts), 2)
+            self.assertIn("not shown (Discord is not running)", said.get(timeout=10))
+            self.assertIn("on your profile", said.get(timeout=10))
+            discord.next()  # the same activity again RETRY seconds later: nothing new to say
+        self.assertEqual((len(attempts), said.qsize()), (2, 0))
 
     def test_an_unknown_application_is_refused_without_an_exception(self):
         ours, theirs = socket.socketpair()

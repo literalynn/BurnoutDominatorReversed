@@ -236,7 +236,7 @@
     "Launcher language": "ランチャーの言語",
     "The launcher's own text: the game keeps its language.": "ランチャーの表示だけが変わります。ゲームの言語はそのままです。",
     "Discord status": "Discordのステータス",
-    "While the game runs, your Discord profile shows that you are playing Burnout Dominator, and for how long. Discord must be open on this computer.": "ゲームの実行中、Burnout Dominatorをプレイ中であることとプレイ時間をDiscordのプロフィールに表示します。このPCでDiscordを起動しておく必要があります。",
+    "While the game runs (not the launcher alone), your Discord profile shows that you are playing Burnout Dominator, and for how long. Discord must be open on this computer and allowed to share your activity, in its privacy settings.": "ゲームの実行中（ランチャーだけでは表示されません）、Burnout Dominatorをプレイ中であることとプレイ時間をDiscordのプロフィールに表示します。このPCでDiscordを起動し、Discordのプライバシー設定でアクティビティの共有を許可しておく必要があります。",
     "Up": "上",
     "Down": "下",
     "Left": "左",

@@ -3,7 +3,9 @@
 It talks to the Discord app on this computer over its local IPC: a named pipe on Windows, a Unix socket elsewhere,
 carrying frames of a little-endian opcode and length, then JSON. It sends the activity and nothing else (no profile
 name, no path), from a thread of its own: when Discord is not running or quits, the launcher and the game carry on,
-and it tries again RETRY seconds later. Python's standard library only.
+and it tries again RETRY seconds later. `report` is told, once each time it changes, whether Discord took the activity:
+whether other people see it depends on Discord's own privacy settings, which it does not tell. Python's standard
+library only.
 """
 from __future__ import annotations
 
@@ -66,8 +68,8 @@ def connect():
 class Presence:
     """The activity Discord shows for the application `client_id` (its name is what the profile says is played)."""
 
-    def __init__(self, client_id: str, connect=connect, pid: int | None = None) -> None:
-        self.client_id, self.connect, self.pid = client_id, connect, pid or os.getpid()
+    def __init__(self, client_id: str, connect=connect, pid: int | None = None, report=lambda text: None) -> None:
+        self.client_id, self.connect, self.pid, self.report = client_id, connect, pid or os.getpid(), report
         self.changed = threading.Condition()
         self.since: float | None = None  # when the game started; None: nothing to show
         self.stream = None
@@ -79,23 +81,30 @@ class Presence:
             self.changed.notify()
 
     def run(self) -> None:
-        shown = None
+        shown, said = None, ""
         while True:
             with self.changed:
                 # A change, or every RETRY seconds while the game runs: a Discord started or restarted since gets it.
                 self.changed.wait_for(lambda: self.since != shown, RETRY if self.since else None)
                 shown = self.since
+            outcome = ""
             try:
                 if shown:
                     if not self.stream:
                         self.stream = self.connect()
                         self.send(HANDSHAKE, {"v": 1, "client_id": self.client_id})
                     self.activity({"timestamps": {"start": int(shown)}})
+                    outcome = "Discord status: on your profile. If you do not see it, let Discord share your activity in its privacy settings."
                 elif self.stream:
                     self.activity(None)
                     self.close()
-            except (OSError, ValueError, struct.error):
+            except (OSError, ValueError, struct.error) as error:
                 self.close()
+                if shown:
+                    outcome = f"Discord status: not shown ({error}). Trying again every {RETRY} seconds."
+            if outcome and outcome != said:
+                self.report(outcome)
+            said = outcome
 
     def activity(self, activity: dict | None) -> None:
         """Show `activity` for this process (Discord clears it when the process ends), or clear it with None."""

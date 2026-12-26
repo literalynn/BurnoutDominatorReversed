@@ -2,6 +2,11 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The launcher says whether Discord shows the game (December 26, 2026)
+
+- Outside the upstream tree. The Discord status failed without a word: nothing told a closed Discord from one that took the activity but does not share it. `tools/discord_presence.py` now reports each change, and the launcher writes it to its console. The setting's help says that the status needs the game running, not the launcher alone, and Discord's permission to share the activity.
+- Checked with Discord Canary on Windows, from the Play button to Discord's answer, with a stand-in for the game: Discord accepts the application and returns the activity. Whether the profile shows it was not looked at.
+
 ## A new frame rate in the menus reaches everything (December 26, 2026)
 
 - Outside the upstream tree. After `refresh_rate` changed in F1 while the menus were open, the video behind them played too fast or too slow, and so did the menus from one rate above 60 to another: 59 video frames a second instead of 30 from 240 to 480, 14 from 480 to 240, 4 from 480 to 60. `unlimited`, which changes the rate between pages by itself, did the same. A game started at its rate was right.

@@ -146,7 +146,7 @@ class Launcher:
         self.components: list[dict] = []  # what builds the game on Windows, and whether it is there
         self.window_build = threading.Lock()  # one at a time
         self.game_started: float | None = None
-        self.presence = discord_presence.Presence(DISCORD_APPLICATION_ID) if DISCORD_APPLICATION_ID else None
+        self.presence = discord_presence.Presence(DISCORD_APPLICATION_ID, report=lambda text: self.write(text + "\n")) if DISCORD_APPLICATION_ID else None
         self.check()
 
     def check(self) -> None:

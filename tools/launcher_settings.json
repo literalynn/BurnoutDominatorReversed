@@ -46,7 +46,7 @@
         {"key": "gamepad_mappings", "label": "Extra mappings file", "help": "A gamecontrollerdb.txt for a pad the game does not recognise. Usually empty.", "text": true}]},
       {"title": "Launcher", "rows": [
         {"key": "launcher_language", "label": "Launcher language", "help": "The launcher's own text: the game keeps its language.", "select": [], "unit": ""},
-        {"key": "discord", "label": "Discord status", "help": "While the game runs, your Discord profile shows that you are playing Burnout Dominator, and for how long. Discord must be open on this computer."}]}
+        {"key": "discord", "label": "Discord status", "help": "While the game runs (not the launcher alone), your Discord profile shows that you are playing Burnout Dominator, and for how long. Discord must be open on this computer and allowed to share your activity, in its privacy settings."}]}
     ]
   ],
   "buttons": [
