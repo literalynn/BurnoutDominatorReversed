@@ -8,6 +8,7 @@ the settings in the same folder: the folder can be moved. Without cmake, or if t
 built, the launcher opens as a page in the browser instead.
 The game's build needs git, cmake, a C++ compiler and the libraries listed in the README.
 """
+import http.client
 import io
 import os
 from pathlib import Path
@@ -59,7 +60,7 @@ def main() -> int:
         try:
             with urllib.request.urlopen(url, timeout=120) as response:
                 archive = zipfile.ZipFile(io.BytesIO(response.read()))
-        except (OSError, zipfile.BadZipFile) as error:
+        except (OSError, http.client.HTTPException, zipfile.BadZipFile) as error:
             print(f"The download did not go through: {error}", file=sys.stderr)
             return 1
         for name in archive.namelist():

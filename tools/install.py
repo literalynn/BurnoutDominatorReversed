@@ -293,7 +293,7 @@ def use_clang(work: Path, build_dir: Path, toolchain: dict, env: dict[str, str])
         microsoft = {} if toolchain["portable"] else portable_toolchain.studio_environment(toolchain["studio"])
         environment = portable_toolchain.clang_environment(folder, {**env, **microsoft})
         portable_toolchain.check_clang(folder, environment)
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile, zlib.error) as error:
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, zlib.error) as error:
         say("Clang cannot be used: Microsoft's compiler builds the game, which takes longer")
         print(f"  {error}", flush=True)
         if made_by is not None and folder in Path(made_by).parents:

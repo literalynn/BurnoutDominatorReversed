@@ -201,7 +201,7 @@ void testPcTexts() {
 // Stand-in for the game functions wrapped by src/burnout_frame_rate.cpp: records what the
 // wrapper hands on, and returns 1200 as the VBlank counter read by 0x1B9F80.
 struct Seen {
-    int32_t a0 = 0;
+    int32_t a0 = 0, a2 = 0;
     float f12 = 0.0f, f13 = 0.0f, duration = 0.0f;
     uint8_t palFlag = 0;
 };
@@ -209,6 +209,7 @@ Seen g_seen;
 
 void recordCall(uint8_t* rdram, R5900Context* ctx, PS2Runtime*) {
     g_seen.a0 = static_cast<int32_t>(getRegU32(ctx, 4));
+    g_seen.a2 = static_cast<int32_t>(getRegU32(ctx, 6));
     g_seen.f12 = ctx->f[12];
     g_seen.f13 = ctx->f[13];
     g_seen.palFlag = rdram[0x432E98];
@@ -222,9 +223,9 @@ bool closeTo(float value, float expected) {
 
 void testFrameRate() {
     constexpr uint32_t kSetRate = 0x1E68A0, kSetStep = 0x1E6668, kCamera = 0x169998, kPowf = 0x37C5A8,
-                       kMenuBox = 0x24A260, kVBlankCount = 0x1B9F80;
+                       kMenuBox = 0x24A260, kVBlankCount = 0x1B9F80, kGovernor = 0x1E6728;
     const auto runtime = std::make_unique<PS2Runtime>();
-    for (const uint32_t address : {kSetRate, kSetStep, kCamera, kPowf, kMenuBox, kVBlankCount})
+    for (const uint32_t address : {kSetRate, kSetStep, kCamera, kPowf, kMenuBox, kVBlankCount, kGovernor})
         runtime->registerFunction(address, &recordCall);
     burnout::installFrameRate(*runtime);
     std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0);
@@ -248,6 +249,9 @@ void testFrameRate() {
     check(g_seen.a0 == 60 && floatAt(0x3C18C0) == 0.0f, "without a VBlank rate the step rate is the game's");
     call(kCamera);
     check(g_seen.palFlag == 0, "without a VBlank rate the camera keeps the 60 Hz branch");
+    setReg(ctx, 6, 4);
+    call(kGovernor);
+    check(g_seen.a2 == 4, "without a VBlank rate a race runs four steps a frame at most");
     call(kVBlankCount);
     check(getRegU32(&ctx, 2) == 1200u, "without a VBlank rate the VBlank count is the game's");
 
@@ -287,10 +291,21 @@ void testFrameRate() {
     call(kPowf);
     check(g_seen.f13 == 1.2f, "other powf calls are unchanged");
 
-    check(burnout::unlimitedRate(0.0, 0) == 120, "an unlimited rate starts at 120");
-    check(burnout::unlimitedRate(400.0, 240) == 500, "then follows what the last race could draw, a quarter above");
-    check(burnout::unlimitedRate(380.0, 500) == 500, "a small difference changes nothing");
-    check(burnout::unlimitedRate(60.0, 240) == 120 && burnout::unlimitedRate(5000.0, 240) == 1000, "between 120 and 1000");
+    for (const auto [rate, steps] : {std::pair{75u, 5}, {120u, 8}, {500u, 8}}) {
+        ps2x::setVBlankRate(rate);
+        setReg(ctx, 6, 4);
+        call(kGovernor);
+        check(g_seen.a2 == steps, "a late frame of a race moves it on as far as at 60, in at most eight steps");
+    }
+
+    check(burnout::unlimitedRate(0.0, 0.0, 0) == 120, "an unlimited rate starts at 120");
+    check(burnout::unlimitedRate(0.0, 800.0, 120) == 600, "then guesses from the menus");
+    check(burnout::unlimitedRate(400.0, 900.0, 240) == 500, "then follows what the last race could draw, a quarter above");
+    check(burnout::unlimitedRate(380.0, 900.0, 500) == 500, "a small difference changes nothing");
+    check(burnout::unlimitedRate(400.0, 300.0, 120) == 300, "within what the menus draw");
+    check(burnout::unlimitedRate(30.0, 400.0, 240) == 120 && burnout::unlimitedRate(5000.0, 5000.0, 240) == 1000, "between 120 and 1000");
+    check(burnout::unlimitedRate(60.0, 90.0, 120) == 60 && burnout::unlimitedRate(60.0, 130.0, 0) == 60 && burnout::unlimitedRate(60.0, 130.0, 120) == 120,
+          "a host too slow for the menus at 120 keeps the console's rate");
 
     ps2x::setVBlankRate(0);
     for (const uint32_t address : {kSetRate, kSetStep, kCamera, kPowf, kMenuBox, kVBlankCount})

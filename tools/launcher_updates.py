@@ -11,6 +11,7 @@ import urllib.request
 import zipfile
 
 from launcher_paths import PORTABLE, ROOT
+import portable_toolchain
 import processes
 
 CHANGELOG = ROOT / "CHANGELOG.md"
@@ -56,8 +57,8 @@ def git(*arguments: str) -> subprocess.CompletedProcess:
 
 def fetch(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "BurnoutDominatorReversed-launcher"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read()
+    with portable_toolchain.opened(request) as response:
+        return portable_toolchain.read_all(response)
 
 
 def update_state(download=fetch) -> dict:

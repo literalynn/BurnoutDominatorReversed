@@ -10,7 +10,9 @@ namespace burnout {
 // call the original.
 void installFrameRate(PS2Runtime& runtime);
 
-// refresh_rate = unlimited: the VBlank rate for the next races, somewhat above what the host could draw in the last ones.
-double raceCapacity(); // frames a second it could draw in a race, guessed from the menus before the first; 0: not measured
-uint32_t unlimitedRate(double capacity, uint32_t current);
+// refresh_rate = unlimited: the VBlank rate for the next races, somewhat above what the host could draw in the last ones
+// (60, the console's, for a host whose menus would be slow at 120).
+uint32_t unlimitedRate(double race, double menu, uint32_t current);
+double raceCapacity(); // frames a second the host could draw in a race; 0: not measured
+double menuCapacity(); // the same in the front end
 } // namespace burnout

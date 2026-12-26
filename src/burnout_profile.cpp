@@ -65,6 +65,11 @@ HANDLE openGameThread() {
     return openThread(wanted && wanted[0] ? wanted : "GameThread");
 }
 
+// Clang covers calls inside __try, not a load written there.
+__declspec(noinline) uint64_t stackSlot(uint64_t address) {
+    return *reinterpret_cast<const volatile uint64_t*>(address);
+}
+
 // The return addresses of a context, walked with the loaded modules' unwind tables only.
 int unwind(CONTEXT context, uint64_t* pcs, int capacity) {
     int depth = 0;
@@ -75,7 +80,7 @@ int unwind(CONTEXT context, uint64_t* pcs, int capacity) {
             RUNTIME_FUNCTION* function = RtlLookupFunctionEntry(context.Rip, &imageBase, nullptr);
             if (!function) {
                 // A leaf function: the return address is at the top of the stack.
-                context.Rip = *reinterpret_cast<const uint64_t*>(context.Rsp);
+                context.Rip = stackSlot(context.Rsp);
                 context.Rsp += 8;
                 continue;
             }

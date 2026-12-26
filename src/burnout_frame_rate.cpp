@@ -6,7 +6,7 @@
 // call the original function. The few places that assume 60 or 50 steps a second and change what
 // the player sees get the rate too, so the game moves as it does at 60 Hz (FINDINGS.md E021). The
 // front end's Apt movies keep the console's pace instead (FINDINGS.md E029).
-// Without a VBlank rate every wrapper only calls the original.
+// Without a VBlank rate every wrapper only calls the original (the governor's still measures the host).
 #include "burnout_frame_rate.h"
 
 #include "burnout_wrap.h"
@@ -38,8 +38,14 @@ PS2Runtime::RecompiledFunction g_aptInput = nullptr;
 PS2Runtime::RecompiledFunction g_aptPages = nullptr;
 PS2Runtime::RecompiledFunction g_governor = nullptr;
 
-// Frames a second the host could draw in the races and in the front end, smoothed; 0: not measured.
-double g_raceCapacity = 0.0, g_menuCapacity = 0.0;
+// The host's time for a frame (a VBlank's) in the races and in the front end: a mean over about ten seconds.
+struct FrameCost {
+    double seconds = 0.0;
+    uint32_t frames = 0;
+    double capacity() const { return frames >= 120 ? 1.0 / seconds : 0.0; } // frames a second; 0: not measured yet
+};
+FrameCost g_raceCost, g_menuCost;
+uint32_t g_framesWithoutGpu = 0;
 
 // Apt's pace (aptStep): console steps since Apt last ran, in units of 1 / (steps a second).
 uint32_t g_aptElapsed = 0;
@@ -126,19 +132,26 @@ void vblankCount(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
         SET_GPR_U32(ctx, 2, static_cast<uint32_t>(uint64_t(GPR_U32(ctx, 2)) * consoleRate(rdram) / rate));
 }
 
-// 0x1E6728(a0 = governor), once a frame, says how many steps it runs. The game thread's work for a frame against
-// the VBlank period, and the GPU's time for one, give how many the host could draw: averaged over about two seconds.
+// 0x1E6728(a0 = governor, a1 = 1, a2 = 4), once a frame, says how many steps it runs in a race: a1, or up to a2 when
+// the frames come late. Four steps are 1/15 s on a console and much less at a higher rate, where the race would slow
+// down: a2 is scaled up to 8, what the game itself asks in its other mode (a1 = 2, a2 = 8; FINDINGS.md E019).
+// The game thread's work for a frame against the VBlank period, and the GPU's time for one, give how many the host
+// could draw.
 void governor(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
-    const uint32_t rate = ps2x::vblankRate();
+    const uint32_t rate = ps2x::vblankRate() ? ps2x::vblankRate() : consoleRate(rdram);
     uint32_t state = 0;
     std::memcpy(&state, rdram + kGameState, sizeof(state));
-    double* const measured = state == 0x4C1B70u ? &g_raceCapacity : state == 0x4C1B38u ? &g_menuCapacity : nullptr;
-    const double load = rate && measured ? runtime->eeScheduler().frameLoad() : 0.0;
-    if (load > 0.0) {
-        const double gpu = ps2x::g_gpuFrameSeconds;
-        const double capacity = std::min(rate / load, gpu > 0.0 ? 1.0 / gpu : 1e9);
-        *measured += (capacity - *measured) * (*measured > 0.0 ? std::min(1.0, 0.5 / rate) : 1.0);
+    FrameCost* const cost = state == 0x4C1B70u ? &g_raceCost : state == 0x4C1B38u ? &g_menuCost : nullptr;
+    const double load = cost ? runtime->eeScheduler().frameLoad() : 0.0;
+    const double gpu = ps2x::g_gpuFrameSeconds;
+    // The GPU's time comes after a second; some drivers never give it.
+    if (load > 0.0 && (gpu > 0.0 || ++g_framesWithoutGpu > 240)) {
+        const double seconds = std::max(load / rate, gpu); // a VBlank's: the front end draws a frame every other one
+        ++cost->frames;
+        cost->seconds += (seconds - cost->seconds) * std::max(1.0 / cost->frames, std::max(seconds, 1.0 / rate) / 10.0);
     }
+    if (ps2x::vblankRate() && GPR_S32(ctx, 6) < 8)
+        SET_GPR_S32(ctx, 6, std::min<int32_t>(8, GPR_S32(ctx, 6) * rate / consoleRate(rdram)));
     g_governor(rdram, ctx, runtime);
 }
 
@@ -204,20 +217,21 @@ void aptPages(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 }
 } // namespace
 
-// Above what the host can draw, frames come late and the governor runs more steps in some of them, three at most:
+// Above what the host can draw, frames come late and the governor runs more steps in some of them, eight at most:
 // that costs little (FINDINGS.md E023), while a rate below it wastes frames. A small change is not worth one.
-uint32_t unlimitedRate(double capacity, uint32_t current) {
-    if (capacity <= 0.0)
+// Before the first race, a guess from the menus, whose frames are lighter. The menus themselves run one step a frame,
+// so they slow down under the rate: it stays within what they draw, and at the console's 60 when that is not 120.
+uint32_t unlimitedRate(double race, double menu, uint32_t current) {
+    if (race <= 0.0 && menu <= 0.0)
         return 120;
-    const double wanted = std::clamp(capacity * 1.25, 120.0, 1000.0);
+    if (menu > 0.0 && menu < (current ? 110.0 : 150.0))
+        return 60;
+    const double wanted = std::clamp(std::min(race > 0.0 ? race * 1.25 : menu * 0.75, menu > 0.0 ? menu : 1000.0), 120.0, 1000.0);
     return std::abs(wanted - current) < current * 0.15 ? current : static_cast<uint32_t>(std::lround(wanted / 10.0)) * 10u;
 }
 
-// Before the first race, a guess from the menus, whose frames are lighter: they can be six times as light before
-// the race runs under its speed (three steps a frame, for a rate half of theirs).
-double raceCapacity() {
-    return g_raceCapacity > 0.0 ? g_raceCapacity : g_menuCapacity * 0.4;
-}
+double raceCapacity() { return g_raceCost.capacity(); }
+double menuCapacity() { return g_menuCost.capacity(); }
 
 void installFrameRate(PS2Runtime& runtime) {
     wrap(runtime, 0x1E68A0, g_setRate, setRate);

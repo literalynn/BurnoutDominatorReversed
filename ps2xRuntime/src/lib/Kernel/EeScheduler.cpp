@@ -244,8 +244,9 @@ namespace
     // 0x1E6728) then runs more simulation steps per drawn frame and keeps its
     // speed when the host cannot keep up. Only the lag the VBlank schedule drops
     // counts (it may trail real time by one period), at most two periods per
-    // VBlank and none after a pause or a long stall, where the game waits instead
-    // of jumping ahead. (Adding the game thread's waits for the GS worker counted
+    // VBlank (at a higher rate, up to the same 50 ms with the VBlank's own, or the
+    // eight steps Burnout runs in a frame) and none after a pause or a long stall,
+    // where the game waits instead of jumping ahead. (Adding the game thread's waits for the GS worker counted
     // time twice when the wait ended before the VBlank: the race ran up to 60%
     // fast.) Replays (BDR_DETERMINISTIC) count EE cycles only. Without keep_speed
     // Count is left alone (FINDINGS.md E019).
@@ -2404,7 +2405,9 @@ void EeScheduler::processDueDeadlines()
                 if (m_clock.countRuns && !deterministicTiming() && !m_fastForward &&
                     dropped > std::chrono::nanoseconds::zero() && dropped < kCountStallLimit)
                 {
-                    const uint64_t lag = hostDurationToEeCycles(std::min<std::chrono::nanoseconds>(dropped, 2 * period));
+                    const std::chrono::nanoseconds limit = std::max<std::chrono::nanoseconds>(
+                        2 * period, std::min<std::chrono::nanoseconds>(7 * period, std::chrono::milliseconds(50) - period));
+                    const uint64_t lag = hostDurationToEeCycles(std::min(dropped, limit));
                     m_clock.countLag += lag;
                     // The IOP runs through the lag too: on a console it never waits for the EE's frames.
                     // Otherwise the SPU2 played at the emulated speed while the race kept its own, its
@@ -2811,9 +2814,9 @@ void EeScheduler::updateFastForward()
     if (m_lastVBlankHost != std::chrono::steady_clock::time_point{})
     {
         const auto worked = (now - m_lastVBlankHost) - m_waitedSinceVBlank;
-        const double load = std::clamp(std::chrono::duration<double>(worked).count() /
-                                           std::chrono::duration<double>(period).count(),
-                                       0.0, 4.0);
+        // Four of the console's periods at most, whatever the rate.
+        const double load = std::clamp(std::chrono::duration<double>(worked).count(), 0.0, 4.0 / 60.0) /
+                            std::chrono::duration<double>(period).count();
         m_frameLoad += (load - m_frameLoad) * 0.125;
     }
     m_lastVBlankHost = now;

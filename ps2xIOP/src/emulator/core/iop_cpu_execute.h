@@ -139,9 +139,9 @@ namespace ps2x::iop::detail
                 newBranchTarget = cpu.gpr[rs];
                 break;
             case 0x09:
-                write(rd ? rd : 31u, pc + 8u);
                 newBranch = true;
-                newBranchTarget = cpu.gpr[rs];
+                newBranchTarget = cpu.gpr[rs]; // before the write: both may be the same register
+                write(rd ? rd : 31u, pc + 8u);
                 break;
             case 0x0C:
                 raiseException(cpu, 8u, pc, wasDelaySlot);

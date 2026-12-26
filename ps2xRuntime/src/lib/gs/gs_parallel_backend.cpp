@@ -650,13 +650,14 @@ namespace parallel_backend
             gs.flush();
             const ps2x::HostSettings &settings = ps2x::hostSettings();
             // paraLLEl-GS times its passes only while something reads the times, and for
-            // adaptive_resolution and an unlimited rate one frame in four: each timestamp is driver work on this thread
+            // adaptive_resolution and an unlimited rate one VBlank in five (odd: the front end draws every
+            // other one, both kinds must count): each timestamp is driver work on this thread
             // (timing every frame cost it 6% in a race). Granite returns no query on a GPU without
             // timestamps.
             static const bool gpuTimes = [] { const char *v = std::getenv("BDR_PGS_TIMESTAMPS"); return v && *v && *v != '0'; }();
             const bool timed = (settings.adaptiveResolution || settings.refreshRate == "unlimited" || gpuTimes) &&
                                vulkan.device.get_gpu_properties().limits.timestampComputeAndGraphics;
-            const bool timestamps = timed && (gpuTimes || presents++ % 4 == 0);
+            const bool timestamps = timed && (gpuTimes || presents++ % 5 == 0);
             adaptiveFrames += timed;
             adaptiveTimedFrames += timestamps;
             if (timestamps != timestampsOn)
@@ -756,7 +757,11 @@ namespace parallel_backend
                 if (!previous.pending)
                     return {};
                 previous.pending = false;
-                return readBack(previous);
+                PresentationFrame frame = readBack(previous);
+                // Read back for want of a free slot: the window may already show the shared frame after it.
+                if (share)
+                    frame.view.reset();
+                return frame;
             }
             current.pending = previous.pending = false;
             if (deferred)

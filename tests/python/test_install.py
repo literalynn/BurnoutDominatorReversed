@@ -398,6 +398,8 @@ class InstallTests(unittest.TestCase):
             self.assertIn("too old for this library", out.getvalue())
             cache.write_text("CMAKE_GENERATOR:INTERNAL=Visual Studio 18 2026\n", encoding="utf-8")
             self.assertEqual(choose(), (False, False, studio["generator"], None))
+            mocks["check_clang"].side_effect = TypeError("int(None)")  # a proxy's answer without a Content-Length
+            self.assertEqual(choose(), (False, False, studio["generator"], None))
 
     def test_the_game_stays_while_its_build_tree_starts_over(self):
         build = self.work / "build"

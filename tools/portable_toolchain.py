@@ -63,16 +63,23 @@ DISK_BYTES = 1_300_000_000  # 1.25 GB measured once unpacked and pruned
 RECORD = "toolchain.json"  # written last: the folder is complete
 
 
+def opened(request: urllib.request.Request) -> http.client.HTTPResponse:
+    try:
+        return urllib.request.urlopen(request, timeout=120)
+    except http.client.HTTPException as error:  # not an OSError, unlike everything else a bad connection raises
+        raise OSError(f"{urllib.parse.urlsplit(request.full_url).hostname} gave a bad answer: {error}") from error
+
+
 def read_all(response: http.client.HTTPResponse) -> bytes:
     try:
         return response.read()
-    except http.client.HTTPException as error:  # not an OSError, unlike everything else a bad connection raises
+    except http.client.HTTPException as error:
         raise OSError(f"the download from {urllib.parse.urlsplit(response.url).hostname} was cut: {error}") from error
 
 
 def fetch(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "BurnoutDominatorReversed-installer"})
-    with urllib.request.urlopen(request, timeout=120) as response:
+    with opened(request) as response:
         return read_all(response)
 
 
@@ -220,7 +227,7 @@ def studio_environment(studio: Path) -> dict[str, str]:
 def fetch_range(url: str, start: int, end: int) -> bytes:
     """Bytes start to end (excluded) of a file."""
     request = urllib.request.Request(url, headers={"User-Agent": "BurnoutDominatorReversed-installer", "Range": f"bytes={start}-{end - 1}"})
-    with urllib.request.urlopen(request, timeout=120) as response:
+    with opened(request) as response:
         if response.status != 206:
             raise OSError(f"{urllib.parse.urlsplit(url).hostname} cannot send a part of a file")
         return read_all(response)
@@ -231,7 +238,7 @@ class RemoteFile(io.RawIOBase):
 
     def __init__(self, url: str) -> None:
         self.url, self.at = url, 0
-        with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=120) as response:
+        with opened(urllib.request.Request(url, method="HEAD")) as response:
             self.size = int(response.headers["Content-Length"])
 
     def readable(self) -> bool:

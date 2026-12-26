@@ -75,6 +75,9 @@ class PortableToolchainTests(unittest.TestCase):
         response = mock.Mock(url="https://example.invalid/x", read=mock.Mock(side_effect=http.client.IncompleteRead(b"half", 100)))
         with self.assertRaisesRegex(OSError, "example.invalid was cut"):
             toolchain.read_all(response)
+        with mock.patch.object(toolchain.urllib.request, "urlopen", side_effect=http.client.BadStatusLine("garbage")):
+            with self.assertRaisesRegex(OSError, "example.invalid gave a bad answer"):
+                toolchain.fetch("https://example.invalid/x")
 
     def test_environment_points_at_the_folder(self):
         with tempfile.TemporaryDirectory() as temp:
