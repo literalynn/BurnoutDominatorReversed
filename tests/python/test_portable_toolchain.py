@@ -1,6 +1,7 @@
 """tools/portable_toolchain.py without downloads: package choice, archives, the compiler's environment."""
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
@@ -69,6 +70,11 @@ class PortableToolchainTests(unittest.TestCase):
                 archive.writestr("Contents/../../escape.txt", "x")
             with self.assertRaises(ValueError):
                 toolchain.unzip(evil.getvalue(), Path(temp) / "inner", "Contents/")
+
+    def test_a_cut_download_is_an_oserror(self):
+        response = mock.Mock(url="https://example.invalid/x", read=mock.Mock(side_effect=http.client.IncompleteRead(b"half", 100)))
+        with self.assertRaisesRegex(OSError, "example.invalid was cut"):
+            toolchain.read_all(response)
 
     def test_environment_points_at_the_folder(self):
         with tempfile.TemporaryDirectory() as temp:

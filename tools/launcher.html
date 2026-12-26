@@ -433,7 +433,7 @@ function control(row) {
     input.setAttribute("aria-label", label);
     input.addEventListener("change", () => {
       input.value = Math.min(high, Math.max(low, Math.round(Number(input.value)) || 0));
-      saveSetting(name, input.value, !!row.custom);
+      saveSetting(name, input.value, !!row.custom && row.select.includes(input.value));
     });
     return input;
   };
@@ -472,7 +472,8 @@ function control(row) {
       select.add(new Option((key === "launcher_language" ? label : t(label)) + (/^\d/.test(option) ? row.unit : ""), option, false, option === values[key]));
     }
     if (row.custom) select.add(new Option(t("Custom"), own ? values[key] : row.custom, false, own));
-    select.addEventListener("change", () => saveSetting(key, select.value, !!row.custom));
+    // Redrawn, and the focus with it, only when the box for the player's own number comes or goes.
+    select.addEventListener("change", () => saveSetting(key, select.value, !!row.custom && row.select.includes(select.value) === own));
     return own && row.custom ? [select, number(key, row.label)] : [select];
   }
   if (row.number) {
@@ -611,7 +612,6 @@ function renderSettings(items) {
 
 // --- The Play page: the one thing to do next, then the installation's steps or what is installed.
 
-const LASTS = ["", "4.7 GB, a few minutes", "A few minutes", "2 to 15 minutes"]; // how long each step does
 let press = null; // what the main button does
 const typed = () => $("iso").value.trim();
 
@@ -620,7 +620,7 @@ function now(s) {
   if (s.playing) return {title: "Burnout Dominator", text: t("The game is running."), ...stop};
   if (s.running) return {title: s.running, text: s.phase, ...stop};
   if (s.ready) return {title: "Burnout Dominator", text: t("Ready."), button: t("Play"), icon: "play", primary: true, run: () => act("play", {profile: $("profile").value})};
-  return {title: t("Install the game"), text: t("Choose your disc image: the launcher does the rest, in 10 to 30 minutes."),
+  return {title: t("Install the game"), text: t(s.windows ? "Choose your disc image: the launcher does the rest, in 10 to 30 minutes." : "Choose your disc image: the launcher does the rest, in 30 to 90 minutes."),
           button: s.compiler.text ? t("Accept the licence and download") : t("Install"), icon: "updates", primary: true,
           disabled: !typed() || (s.compiler.text && !s.compiler.licence), run: () => install(typed())};
 }
@@ -653,13 +653,14 @@ function renderMain(s) {
 }
 function renderSteps(s) {
   const installing = !s.ready || s.step >= 0, disc = $("disc"), focused = document.activeElement === $("iso");
+  const lasts = ["", "4.7 GB, a few minutes", "A few minutes", s.windows ? "2 to 15 minutes" : "10 to 60 minutes"];
   $("installing").hidden = !installing;
   $("installed").hidden = installing;
   $("disc-fold").append(disc); // out of the list before it is made again
   $("steps").replaceChildren(...Object.entries(s.steps).map(([name, done], at) => {
     const current = at === s.step, step = element("li", current ? "current" : done ? "done" : ""), line = element("div");
     line.append(element("span", "", at === 0 && !done && !current ? t("Game disc") : name), // "ISO found" over an empty box
-                element("small", "", current ? (s.progress >= 0 ? s.progress + " %" : "") : done || !LASTS[at] ? "" : t(LASTS[at])));
+                element("small", "", current ? (s.progress >= 0 ? s.progress + " %" : "") : done || !lasts[at] ? "" : t(lasts[at])));
     step.append(line);
     if (installing && at === 0 && !s.running) step.append(disc);
     return step;

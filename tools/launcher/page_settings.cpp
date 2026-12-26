@@ -171,6 +171,14 @@ namespace launcher
                 const int i = dropdown(key, {x, y, width, u(kControl)}, labels, custom ? std::string(tr("Custom")) : optionLabel(row, current));
                 if (custom)
                     numberBox(key, x + width + u(kNear), y, row["number"]);
+                else if (!row["custom"].text.empty())
+                {
+                    // The box is gone: what was typed in it, too.
+                    Field &f = fieldOf(key);
+                    f.commit = false;
+                    if (g_focus == &f)
+                        g_focus = nullptr;
+                }
                 if (i >= int(other) && size_t(i) - other < options.items.size())
                     saveSetting(key, options[size_t(i) - other].text);
                 else if (i >= int(other) && !custom)

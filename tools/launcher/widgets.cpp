@@ -299,7 +299,9 @@ namespace launcher
                 width = std::max(width, measure(F(fText), label) + u(34));
             const float height = u(kItem) * float(labels.size()) + u(10);
             const float below = r.y + r.height + u(4), above = r.y - u(4) - height;
-            g_popup = {id, snap({r.x, below + height > float(GetScreenHeight()) && above > 0 ? above : below, width, height}), labels, -1, true};
+            const float screen = float(GetScreenHeight());
+            const float y = below + height <= screen ? below : above > 0 ? above : std::max(u(4), screen - height - u(4));
+            g_popup = {id, snap({r.x, y, width, height}), labels, -1, true};
         }
         if (g_draw)
         {

@@ -385,8 +385,14 @@ class InstallTests(unittest.TestCase):
             cache = build / "CMakeCache.txt"
             cache.write_text("CMAKE_GENERATOR:INTERNAL=Visual Studio 18 2026\n", encoding="utf-8")
             self.assertEqual(choose(), (True, True, ninja, clang["CXX"]))   # Visual Studio's: starts over
-            cache.write_text(f"CMAKE_CXX_COMPILER:FILEPATH={Path(clang['CXX']).as_posix()}\n", encoding="utf-8")
-            self.assertEqual(choose(), (True, False, [], clang["CXX"]))     # its own: goes on
+            own = f"CMAKE_CXX_COMPILER:FILEPATH={Path(clang['CXX']).as_posix()}\nCMAKE_COMMAND:INTERNAL="
+            cache.write_text(own + "C:/gone/cmake.exe\n", encoding="utf-8")
+            self.assertEqual(choose(), (True, True, ninja, clang["CXX"]))   # its own, but its CMake was uninstalled
+            cache.write_text(own + Path(__file__).as_posix() + "\n", encoding="utf-8")
+            self.assertEqual(choose(), (True, False, ninja, clang["CXX"]))  # its own: goes on
+            studio["fresh"] = True
+            self.assertEqual(choose(), (True, True, ninja, clang["CXX"]))   # Microsoft's half changed
+            studio["fresh"] = False
             mocks["check_clang"].side_effect = OSError("too old for this library")
             self.assertEqual(choose(), (False, True, studio["generator"], None))
             self.assertIn("too old for this library", out.getvalue())
@@ -394,12 +400,23 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(choose(), (False, False, studio["generator"], None))
 
     def test_the_game_stays_while_its_build_tree_starts_over(self):
-        old = self.work / "build" / "ps2xRuntime" / "Release" / "burnout_dominator.exe"
+        build = self.work / "build"
+        old, new = (build / "ps2xRuntime" / folder / "burnout_dominator.exe" for folder in ("Release", "."))
         old.parent.mkdir(parents=True)
-        for file in (old, old.with_name("avcodec.dll"), self.work / "build" / "CMakeCache.txt"):
+        (build / "_deps").mkdir()
+        for file in (old, old.with_name("avcodec.dll"), build / "CMakeCache.txt", build / "_deps" / "x"):
             file.write_bytes(b"x")
-        self.assertEqual(install.empty_build(self.work), old)
-        self.assertEqual(sorted(p.name for p in (self.work / "build").rglob("*") if p.is_file()), ["avcodec.dll", "burnout_dominator.exe"])
+        with mock.patch.object(install, "remove_inside", side_effect=PermissionError), self.assertRaises(PermissionError):
+            install.empty_build(self.work)
+        self.assertTrue((build / "CMakeCache.txt").is_file())  # interrupted: the next run starts over again
+        install.empty_build(self.work)
+        self.assertEqual(sorted(p.name for p in build.rglob("*") if p.is_file()), ["avcodec.dll", "burnout_dominator.exe"])
+        self.assertEqual(install.remove_old_game(build), old)  # still the only one
+        # Whichever run builds the new one, after a stop or a purge too, it is the one played and the old one goes.
+        os.utime(old, (1, 1))
+        new.write_bytes(b"y")
+        self.assertEqual(install.remove_old_game(build).resolve(), new.resolve())
+        self.assertEqual([p.name for p in build.rglob("*") if p.is_file()], ["burnout_dominator.exe"])
 
     def test_a_terminal_shows_the_licence_before_the_download(self):
         out = io.StringIO()

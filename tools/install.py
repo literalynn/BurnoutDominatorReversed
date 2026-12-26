@@ -8,6 +8,7 @@ Usage: python tools/install.py --iso "<path to the original ISO>"
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -299,8 +300,9 @@ def use_clang(work: Path, build_dir: Path, toolchain: dict, env: dict[str, str])
             toolchain.update(fresh=True, generator=toolchain["new_generator"])
         return False
     env.update(environment)
-    tree = (build_dir / "CMakeCache.txt").is_file()
-    toolchain.update(fresh=tree and not same_tree, generator=[] if tree and same_tree else ["--generator", "Ninja"])
+    # Starts over a tree of another compiler, or whose CMake or Microsoft half is gone.
+    kept = same_tree and not toolchain["fresh"] and cached_cmake(build_dir) is not None
+    toolchain.update(fresh=(build_dir / "CMakeCache.txt").is_file() and not kept, generator=["--generator", "Ninja"])
     return True
 
 
@@ -480,11 +482,23 @@ def game_files(build_dir: Path) -> list[Path]:
 
 
 def find_game(build_dir: Path) -> Path | None:
-    return next(iter(game_files(build_dir)), None)
+    """The last one built: Visual Studio and Ninja put it in different folders."""
+    return max(game_files(build_dir), key=lambda file: file.stat().st_mtime, default=None)
 
 
-def empty_build(work: Path) -> Path | None:
-    """Delete the build tree except the game, which is returned, and the libraries next to it: it stays playable."""
+def remove_old_game(build_dir: Path) -> Path:
+    """Delete the game another generator built, with its libraries (in use, it goes another time). Returns the one to play."""
+    game = find_game(build_dir)
+    for old in game_files(build_dir):
+        if old != game:
+            for file in (old, *old.parent.glob("*.dll")):
+                with contextlib.suppress(OSError):
+                    file.unlink()
+    return game
+
+
+def empty_build(work: Path) -> None:
+    """Delete the build tree except the game and the libraries next to it: it stays playable."""
     build = work / "build"
     game = find_game(build)
     # The runner keeps saves in <work>/local/saves; mc0 and mc1 are the runtime's fallback memory cards, kept in case.
@@ -492,7 +506,8 @@ def empty_build(work: Path) -> Path | None:
             *(p for p in game.parent.iterdir() if p.suffix.lower() in (".dll", ".dylib") or ".so" in p.suffixes)} if game else set()
 
     def prune(folder: Path) -> None:
-        for entry in folder.iterdir():
+        # CMakeCache.txt last: when this is interrupted, the next run sees the same tree and goes on.
+        for entry in sorted(folder.iterdir(), key=lambda entry: entry.name == "CMakeCache.txt"):
             if entry in keep:
                 continue
             if entry.is_symlink() or entry.is_file():
@@ -504,7 +519,6 @@ def empty_build(work: Path) -> Path | None:
 
     if build.is_dir():
         prune(build)
-    return game
 
 
 def purge(work: Path) -> None:
@@ -585,10 +599,9 @@ def setup(args: argparse.Namespace) -> int:
         say("The system components are installed." if clang or not windows else "Clang is missing: try again later.")
         return 0 if clang or not windows else 1
     jobs = str(args.jobs or default_jobs(os.cpu_count(), physical_memory(), CLANG_JOB_BYTES if clang else JOB_BYTES))
-    old_game = None
     if toolchain["fresh"]:
         say("The build was made with another C++ compiler: building everything again")
-        old_game = empty_build(work)
+        empty_build(work)
     cmake = ["--cmake", toolchain["cmake"]]
 
     known_iso = recorded_iso(local)
@@ -643,14 +656,11 @@ def setup(args: argparse.Namespace) -> int:
         "Building the game (10 to 60 minutes depending on the processor)")
     project(env, "configure", "--game", *cmake, *toolchain["generator"])
     project(env, "build", "--game", *cmake, "--jobs", jobs)
-    if old_game and any(built != old_game for built in game_files(build_dir)):
-        # Visual Studio and Ninja put it in different folders: the one from before would be started.
-        for file in (old_game, *old_game.parent.glob("*.dll")):
-            file.unlink()
+    game = remove_old_game(build_dir)
     if toolchain["portable"]:
         # Visual Studio puts the C++ runtime in Windows; here the game and FFmpeg's DLLs find it next to them.
         for dll in portable_toolchain.runtime_dlls(toolchain["portable"]):
-            shutil.copy2(dll, find_game(build_dir).parent)
+            shutil.copy2(dll, game.parent)
     say("Installation finished.")
     print("\n".join(final_message(windows)))
     return 0

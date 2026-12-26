@@ -72,7 +72,8 @@ namespace launcher
                 return {"Burnout Dominator", std::string(tr("Ready.")), tr("Play"), kPrimary, iPlay, true, [] { act("play", body({{"profile", g.profile}})); }};
             const Json &offer = s["compiler"];
             const bool offered = !offer["text"].text.empty();
-            return {tr("Install the game"), std::string(tr("Choose your disc image: the launcher does the rest, in 10 to 30 minutes.")),
+            return {tr("Install the game"), std::string(tr(s["windows"].yes() ? "Choose your disc image: the launcher does the rest, in 10 to 30 minutes."
+                                                                             : "Choose your disc image: the launcher does the rest, in 30 to 90 minutes.")),
                     offered ? tr("Accept the licence and download") : tr("Install"), kPrimary, iUpdates,
                     given(g.iso) && (!offered || !offer["licence"].text.empty()), [] { install(g.iso.text); }};
         }
@@ -128,7 +129,7 @@ namespace launcher
 
         float steps(float x, float y, float w)
         {
-            static const char *const lasts[] = {"", "4.7 GB, a few minutes", "A few minutes", "2 to 15 minutes"};
+            const char *const lasts[] = {"", "4.7 GB, a few minutes", "A few minutes", g.state["windows"].yes() ? "2 to 15 minutes" : "10 to 60 minutes"};
             const std::vector<Json::Field> &list = g.state["steps"].fields;
             const float mark = u(26), textX = x + mark + u(16), textW = w - mark - u(16), gap = u(20);
             const int at = step();

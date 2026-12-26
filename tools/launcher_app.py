@@ -244,7 +244,7 @@ class Launcher:
             return ""
         return (f"Deletes the translated game code and the build files in {self.work} (about "
                 f"{(install.TRANSLATION_BYTES + install.BUILD_BYTES) // install.GIB} GB). The game stays playable, but "
-                "the next update has to translate and build the whole game again (5 to 30 minutes) instead of "
+                f"the next update has to translate and build the whole game again ({'5-30' if os.name == 'nt' else '30-90'} minutes) instead of "
                 "only what changed.")
 
     def state(self) -> dict:
@@ -272,7 +272,7 @@ class Launcher:
             "version": updates.installed_version(), "changelog": updates.changelog_entries(updates.installed_changelog()),
             "updates": self.updates | {"note": say(self.updates["note"]),
                                        "new": [[words.get(text, text) for text in entry] for entry in self.updates["new"]]},
-            "build": BUILD, "front": self.front}
+            "build": BUILD, "front": self.front, "windows": os.name == "nt"}  # where Clang makes the build short
 
     # --- Jobs ---------------------------------------------------------------
 
@@ -353,9 +353,9 @@ class Launcher:
 
     def finish_update(self) -> bool:
         """Build the game an update left behind, once: an installation that failed or was stopped waits for the player."""
-        if not self.update_unfinished():
-            return False
-        if self.saved().get("tried") != updates.installed_version() and install_status(self.work, self.project)["ISO found"]:
+        if not self.update_unfinished() or not install_status(self.work, self.project)["ISO found"]:
+            return False  # without its disc the page asks for it, and Install builds the new game
+        if self.saved().get("tried") != updates.installed_version():
             self.install()
             return True
         self.failure = {"title": "Installation", "text": "The game is still the one from before the update: press Build again."}

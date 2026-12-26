@@ -367,7 +367,7 @@ def msbuild(build_dir: Path, target: str, jobs: int) -> None:
         extra_env={"_CL_": (os.environ.get("_CL_", "") + f" /MP{jobs}").strip()})
 
 
-TOOLS_AND_TESTS = ["ps2_recomp", "ps2_analyzer", "ps2x_tests", "ps2_iop_emulator_tests", "ps2_iop_import_tests",
+TOOLS_AND_TESTS = ["ps2_recomp", "ps2_analyzer", "ps2x_tests", "ps2_iop_cpu_tests", "ps2_iop_emulator_tests", "ps2_iop_import_tests",
                    "ps2_iop_compatibility_tests", "ps2_iop_import_version_tests", "ps2_iso9660_tests", "ps2_spu2_tests",
                    "burnout_overrides_tests", "vu1_native_tests"]
 
@@ -412,12 +412,12 @@ def verified_iso() -> Path:
 
 
 def default_exe() -> Path:
-    for candidate in [WORK / "build" / "ps2xRuntime" / "Release" / "burnout_dominator.exe",
-                      WORK / "build" / "ps2xRuntime" / "burnout_dominator.exe",  # Ninja, the downloaded compiler
-                      WORK / "build" / "ps2xRuntime" / "burnout_dominator"]:
-        if candidate.is_file():
-            return candidate
-    raise RuntimeError("Game executable not found; build it with: project.py build --game")
+    built = [candidate for candidate in (WORK / "build" / "ps2xRuntime" / "Release" / "burnout_dominator.exe",  # Visual Studio
+                                         WORK / "build" / "ps2xRuntime" / "burnout_dominator.exe",  # Ninja
+                                         WORK / "build" / "ps2xRuntime" / "burnout_dominator") if candidate.is_file()]
+    if not built:
+        raise RuntimeError("Game executable not found; build it with: project.py build --game")
+    return max(built, key=lambda candidate: candidate.stat().st_mtime)
 
 
 def settings_file() -> Path:

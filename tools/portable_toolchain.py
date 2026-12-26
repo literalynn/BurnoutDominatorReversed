@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
+import http.client
 import io
 import json
 import os
@@ -62,10 +63,17 @@ DISK_BYTES = 1_300_000_000  # 1.25 GB measured once unpacked and pruned
 RECORD = "toolchain.json"  # written last: the folder is complete
 
 
+def read_all(response: http.client.HTTPResponse) -> bytes:
+    try:
+        return response.read()
+    except http.client.HTTPException as error:  # not an OSError, unlike everything else a bad connection raises
+        raise OSError(f"the download from {urllib.parse.urlsplit(response.url).hostname} was cut: {error}") from error
+
+
 def fetch(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "BurnoutDominatorReversed-installer"})
     with urllib.request.urlopen(request, timeout=120) as response:
-        return response.read()
+        return read_all(response)
 
 
 def checked(url: str, sha256: str) -> bytes:
@@ -215,7 +223,7 @@ def fetch_range(url: str, start: int, end: int) -> bytes:
     with urllib.request.urlopen(request, timeout=120) as response:
         if response.status != 206:
             raise OSError(f"{urllib.parse.urlsplit(url).hostname} cannot send a part of a file")
-        return response.read()
+        return read_all(response)
 
 
 class RemoteFile(io.RawIOBase):
