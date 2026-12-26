@@ -16,7 +16,7 @@
 
 namespace launcher
 {
-    enum Page { kPlay, kConsole, kSettings, kUpdates, kPages };
+    enum Page { kPlay, kSettings, kUpdates, kConsole, kPages };
 
     // settings.ini in file order, then the launcher's own settings, as the last state gave them.
     struct Settings
@@ -57,8 +57,8 @@ namespace launcher
         Console console;
         Settings settings;
         Field iso;
-        std::string profile; // the one selected here
-        std::string note; // beside "Check for updates" while it checks
+        std::string profile;   // the one selected here
+        bool checking = false; // for updates
         Texture2D icon{};
     };
     extern Window g;
@@ -68,10 +68,12 @@ namespace launcher
 
     // --- What the pages share --------------------------------------------------------
 
-    void toast(const std::string &text); // a message at the bottom of the window for a few seconds
-    bool busy();                         // something runs: an installation, the game, an update
-    int progress();                      // how far it is, in percent; -1 when it does not say
-    bool narrow();                       // one column instead of two
+    void toast(const std::string &text, Icon symbol = iCheck); // a message at the bottom of the window for a few seconds
+    void go(Page page);                                        // from the next frame
+    bool busy();     // something runs: an installation, the game, an update
+    bool playing();  // the game does
+    int progress();  // how far it is, in percent; -1 when it does not say
+    int step();      // the installation's step it is at, -1 for none
 
     // The launcher's language: the English text's line in the table that comes with the state, else the English text.
     // The view lasts until the next state, which comes between frames.
@@ -84,13 +86,13 @@ namespace launcher
     void act(const std::string &command, const std::string &body = "{}", Link::Answer then = {});
     void saveSetting(const std::string &key, const std::string &value);
 
-    // A small muted text under a control; returns its height.
-    float hint(std::string_view text, float x, float y, float w);
-    constexpr float kGap = 14; // between two cards
+    // These return their height.
+    float hint(std::string_view text, float x, float y, float w); // small and muted, under a control
+    float heading(std::string_view title, std::string_view text, float x, float y, float w); // a page's title, and what it is for
 
     // --- The pages: each lays itself out from (x, y) in width w and returns its height -----
 
-    float playPage(float x, float y, float w, Rectangle view);
+    float playPage(float x, float y, float w);
     void consolePage(float x, float y, float w, float bottom); // as high as the window: its lines scroll
     float settingsPage(float x, float y, float w);
     float updatesPage(float x, float y, float w);

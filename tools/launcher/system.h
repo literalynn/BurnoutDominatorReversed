@@ -23,5 +23,6 @@ namespace sys
     void release();
     void allowForeground(); // lets the launcher already open come to the front when asked
     void darkTitleBar(void *window);
+    bool animations(); // false when the player asked the system for none
     std::string programPath(); // this program's file on Windows, "" elsewhere
 }

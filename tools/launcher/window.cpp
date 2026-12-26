@@ -1,8 +1,9 @@
 #include "window.h"
 
+#include "motion.h"
+
 #include <algorithm>
 #include <cmath>
-#include <iterator>
 #include <system_error>
 
 namespace launcher
@@ -13,8 +14,12 @@ namespace launcher
     {
         constexpr size_t kConsoleLines = 20000; // kept; the oldest 4,000 go when there are more
 
-        std::string g_toast;
-        double g_toastUntil = 0;
+        struct
+        {
+            std::string text;
+            Icon symbol = iCheck;
+            double until = 0;
+        } g_toast;
         struct
         {
             float scroll = 0, content = 0;
@@ -23,19 +28,30 @@ namespace launcher
 
     // --- The state ------------------------------------------------------------------
 
-    void toast(const std::string &text)
+    void toast(const std::string &text, Icon symbol)
     {
-        g_toast = text;
-        g_toastUntil = GetTime() + 5;
+        g_toast = {text, symbol, GetTime() + 5};
+        jump("toast", 0);
+    }
+
+    void go(Page page)
+    {
+        if (page == g.page)
+            return;
+        g.nextPage = page;
+        jump("page", 0);
+        if (page == kConsole)
+            g.console.atEnd = true;
     }
 
     bool busy() { return !g.state["running"].text.empty(); }
+    bool playing() { return g.state["playing"].yes(); }
+    int step() { return g.state["step"].kind == Json::Number ? int(g.state["step"].integer()) : -1; }
     int progress()
     {
         const Json &percent = g.state["progress"];
         return busy() && percent.kind == Json::Number ? int(std::clamp(percent.integer(), -1ll, 100ll)) : -1;
     }
-    bool narrow() { return float(GetScreenWidth()) <= u(940); }
 
     std::string_view tr(std::string_view english)
     {
@@ -109,6 +125,13 @@ namespace launcher
                     RestoreWindow();
                 SetWindowFocused(); // the launcher was started again
             }
+            if (const std::string &before = g.state["running"].text; !before.empty() && s["running"].text.empty())
+            {
+                if (!s["failure"]["title"].text.empty())
+                    toast(tr("{} failed", before), iAlert);
+                else if (!playing())
+                    toast(tr("{} finished", before));
+            }
             g.have = true;
             g.state = s;
             if (!g.iso.edited && g_focus != &g.iso)
@@ -119,7 +142,7 @@ namespace launcher
             // way when the window saved a setting must not put the old value back.
             if (s["settings_stamp"].integer() > g.settings.stamp)
                 g.settings.read(s["settings"], s["settings_stamp"].integer());
-            g.note.clear();
+            g.checking = false;
         }
     }
 
@@ -127,7 +150,7 @@ namespace launcher
     {
         g.link->send(command, body, [then = std::move(then)](const Json &answer) {
             if (!answer["error"].text.empty())
-                toast(std::string(tr(answer["error"].text))); // launcher.py's are translated already, this program's not
+                toast(std::string(tr(answer["error"].text)), iAlert); // launcher.py's are translated already, this program's not
             else if (then)
                 then(answer);
         });
@@ -170,146 +193,171 @@ namespace launcher
 
     // --- The frame ---------------------------------------------------------------------
 
-    float hint(std::string_view text, float x, float y, float w) { return paragraph(F(fSmall), text, x, y, w, u(18.75f), kMute); }
+    float hint(std::string_view text, float x, float y, float w) { return paragraph(F(fSmall), text, x, y, w, kMute); }
+
+    float heading(std::string_view title, std::string_view text, float x, float y, float w)
+    {
+        const float h = paragraph(F(fTitle), title, x, y, w, kText);
+        return h + (text.empty() ? 0 : u(4) + paragraph(F(fText), text, x, y + h + u(4), w, kMute));
+    }
 
     namespace
     {
-        constexpr float kMargin = 28, kTabs = 64, kTabHeight = 41, kFooter = 33;
+        constexpr float kCompact = 68, kCompactBelow = 860; // the navigation's icons alone, in a narrow window
+        constexpr float kItem = 42, kInset = 12;            // its items, and what is around them
 
-        void drawHeader(float W)
+        // What runs, over the version: a click shows its console.
+        void drawStatus(Rectangle area, bool compact)
         {
-            const float middle = u(34);
-            if (g.icon.id)
-                DrawTexturePro(g.icon, {0, 0, float(g.icon.width), float(g.icon.height)}, snap({u(kMargin), u(18), u(32), u(32)}), {0, 0}, 0, WHITE);
-            const float nameX = print(F(fName), "Burnout Dominator", u(72), middle, kText);
-            print(F(fNameLight), "Reversed", nameX + advanceOf(F(fNameLight), ' '), middle, kMute);
-            if (g.state["version"].text.empty())
-                return;
-            const std::string version = "v" + g.state["version"].text;
-            const float w = std::round(measure(F(fTiny), version) + u(22)), x = W - u(kMargin) - w;
-            box({x, u(22), w, u(24)}, u(12), kLine, kNone);
-            print(F(fTiny), version, x + u(11), middle, kMute);
+            const bool plays = playing(); // it has no end to go to: no bar
+            const float height = u(plays && !compact ? 40.0f : 56.0f);
+            const Rectangle r = snap({area.x + u(kInset), area.y + area.height - u(44) - height, area.width - u(2 * kInset), height});
+            box(r, u(kCorner), mix(kSurface, kRaised, glow("status", hot(r))));
+            const std::string &title = g.state["running"].text;
+            const int done = progress();
+            if (compact)
+                icon(iConsole, {r.x + r.width / 2, r.y + u(22)}, kText);
+            else
+            {
+                const std::string percent = done >= 0 ? std::to_string(done) + " %" : std::string();
+                const float right = r.x + r.width - u(12) - measure(F(fSmall), percent), middle = r.y + u(plays ? 20.0f : 22.0f);
+                printCut(F(fSmall), title, r.x + u(12), middle, right - r.x - u(18), kText);
+                print(F(fSmall), percent, right, middle, kMute);
+            }
+            if (plays)
+                disc({r.x + r.width - u(16), r.y + (compact ? u(42) : height / 2)}, u(3.5f), kRed);
+            else
+                bar({r.x + u(12), r.y + u(40), r.width - u(24), u(4)}, done < 0 ? -1.0f : float(done) / 100);
+            tip(r, tr("Show the console"));
+            if (hit(r))
+                go(kConsole);
         }
 
-        void drawTabs()
+        void drawNavigation(Rectangle area, bool compact)
         {
-            static const char *const names[kPages] = {"Play", "Console", "Settings", "Updates"};
-            float x = u(kMargin);
+            static const struct { const char *name; Icon symbol; } items[kPages] = {{"Play", iPlay}, {"Settings", iSettings}, {"Updates", iUpdates}, {"Console", iConsole}};
+            DrawRectangleRec(area, kSide);
+            DrawRectangleRec(snap({area.x + area.width - hairline(), area.y, hairline(), area.height}), kLine);
+            const float logo = u(32), logoX = compact ? area.x + (area.width - logo) / 2 : area.x + u(20);
+            if (g.icon.id)
+                DrawTexturePro(g.icon, {0, 0, float(g.icon.width), float(g.icon.height)}, snap({logoX, u(24), logo, logo}), {0, 0}, 0, WHITE);
+            if (!compact)
+            {
+                print(F(fBold), "Burnout Dominator", logoX + logo + u(12), u(32), kText);
+                print(F(fSmall), "Reversed", logoX + logo + u(12), u(49), kMute);
+            }
+
+            const float first = u(84), pitch = u(kItem + 4);
+            const float mark = ease("navigation", float(g.nextPage), kSmooth);
+            box({area.x + u(kInset), first + mark * pitch, area.width - u(2 * kInset), u(kItem)}, u(kCorner), kRaised);
+            box({area.x + u(kInset), first + mark * pitch + u(kItem / 2 - 8), u(3), u(16)}, u(1.5f), kRed);
             for (int i = 0; i < kPages; ++i)
             {
-                const std::string_view name = tr(names[i]);
-                const bool dot = i == kUpdates && g.state["updates"]["behind"].yes();
-                const Rectangle r = snap({x, u(kTabs), std::round(measure(F(fText), name) + u(28) + (dot ? u(13) : 0)), u(kTabHeight)});
-                const float middle = r.y + u(18.5f);
-                print(F(fText), name, r.x + u(14), middle, g.page == i || hot(r) ? kText : kMute);
-                if (dot)
-                    DrawCircleV({r.x + r.width - u(17), middle}, u(3), kRed);
-                if (g.page == i)
-                    box({r.x + u(14), r.y + r.height - u(2), r.width - u(28), u(2)}, u(1), kNone, kRed);
+                const Rectangle r = snap({area.x + u(kInset), first + float(i) * pitch, area.width - u(2 * kInset), u(kItem)});
+                const std::string_view name = tr(items[i].name);
+                const Color ink = mix(kMute, kText, std::max(glow(name, hot(r)), g.nextPage == i ? 1.0f : 0.0f));
+                const float middle = r.y + r.height / 2;
+                const Vector2 mid{std::round(compact ? r.x + r.width / 2 : r.x + u(26)), std::round(middle)};
+                icon(items[i].symbol, mid, ink);
+                if (compact)
+                    tip(r, name);
+                else
+                    print(F(fText), name, r.x + u(46), middle, ink);
+                if (i == kUpdates && g.state["updates"]["behind"].yes())
+                    disc(compact ? Vector2{mid.x + u(11), mid.y - u(9)} : Vector2{r.x + r.width - u(18), middle}, u(3.5f), kRed);
                 if (hit(r))
-                {
-                    g.nextPage = Page(i);
-                    if (i == kConsole)
-                        g.console.atEnd = true;
-                }
-                x += r.width + u(4);
+                    go(Page(i));
             }
-        }
-
-        // The line under the tabs moves while something runs. Returns where it ends.
-        float drawProgress(float W)
-        {
-            const Rectangle line = snap({0, u(kTabs + kTabHeight), W, u(2)});
-            DrawRectangleRec(line, kLine);
-            if (const int done = progress(); done >= 0)
-                DrawRectangleRec(snap({0, line.y, W * float(done) / 100, line.height}), kRed);
-            else if (busy())
+            if (busy())
+                drawStatus(area, compact);
+            if (const std::string &version = g.state["version"].text; !version.empty())
             {
-                float t = float(std::fmod(GetTime(), 1.4) / 1.4);
-                t = t < 0.5f ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
-                DrawRectangleRec(overlap(snap({(-0.3f + t * 1.32f) * W, line.y, 0.3f * W, line.height}), line), kRed);
-                if (IsWindowFocused() && !IsWindowMinimized())
-                    g.link->wakeAt(Clock::now() + std::chrono::milliseconds(33));
+                const std::string shown = (compact ? "" : "Version ") + version;
+                print(F(fSmall), shown, compact ? area.x + (area.width - measure(F(fSmall), shown)) / 2 : area.x + u(24), area.y + area.height - u(24), kFaint);
             }
-            return line.y + line.height;
         }
 
         void drawPage(Rectangle view)
         {
-            const float w = std::min(view.width - 2 * u(kMargin), u(1180)), x = std::round((view.width - w) / 2);
+            const float w = std::min(view.width - 2 * u(kMargin), u(kPage)), x = view.x + std::round((view.width - w) / 2);
             if (!g.have)
             {
                 const std::string text = g.stopped >= 0 ? tr("The launcher stopped (exit code {}). Close this window and start it again.", std::to_string(g.stopped))
                                                         : std::string(tr("Starting the launcher..."));
-                paragraph(F(fText), text, x, view.y + view.height / 2 - u(10.5f), w, u(21), kMute, true);
+                paragraph(F(fText), text, x, view.y + view.height / 2 - u(10), w, kMute, true);
                 return;
             }
-            const float above = u(22), below = u(26);
+            g_fade = ease("page", 1, 0.06f);
+            const float around = u(kMargin), late = std::round((1 - g_fade) * u(10)); // it comes in from a little lower
             if (g.page == kConsole)
-                return consolePage(x, view.y + above, w, view.y + view.height - below);
-            auto &[scroll, content] = g_view[g.page];
-            if (in.free && in.wheel != 0 && CheckCollisionPointRec(in.mouse, view))
-                scroll -= in.wheel * u(60);
-            scroll = std::clamp(scroll, 0.0f, std::max(0.0f, content - view.height));
-            const float top = view.y + above - std::round(scroll);
-            pushClip(view);
-            const float height = g.page == kPlay ? playPage(x, top, w, view) : g.page == kSettings ? settingsPage(x, top, w) : updatesPage(x, top, w);
-            popClip();
-            content = above + height + below;
-            scrollbar("page", view, content, scroll);
-        }
-
-        void drawFooter(float W, float H)
-        {
-            const float footer = std::round(u(kFooter)), middle = H - footer / 2;
-            DrawRectangleRec(snap({0, H - footer, W, hairline()}), kLine);
-            if (g.have)
+                consolePage(x, view.y + around + late, w, view.y + view.height - around + late);
+            else
             {
-                pushClip({0, H - footer, W * 0.65f, footer});
-                print(F(fTiny), tr("Work folder: {}", g.state["work"].text), u(kMargin), middle, kMute);
+                auto &[scroll, content] = g_view[g.page];
+                if (in.free && in.wheel != 0 && CheckCollisionPointRec(in.mouse, view))
+                    scroll -= in.wheel * u(80);
+                scroll = std::clamp(scroll, 0.0f, std::max(0.0f, content - view.height));
+                const std::string id = "scroll " + std::to_string(g.page);
+                if (dragging(id))
+                    jump(id, scroll);
+                const float top = view.y + around + late - std::round(ease(id, scroll));
+                pushClip(view);
+                const float height = g.page == kPlay ? playPage(x, top, w) : g.page == kSettings ? settingsPage(x, top, w) : updatesPage(x, top, w);
                 popClip();
+                content = around + height + around;
+                scrollbar(id, view, content, scroll);
             }
-            const bool lost = g.have && !g.connected;
-            const std::string status = lost && g.stopped >= 0 ? tr("The launcher stopped (exit code {}): close this window and start it again.", std::to_string(g.stopped))
-                                       : lost                 ? std::string(tr("Reconnecting to the launcher..."))
-                                       : busy()               ? tr("{} running", g.state["running"].text)
-                                                              : std::string();
-            print(F(fTiny), status, W - u(kMargin) - measure(F(fTiny), status), middle, lost ? kRed : kMute);
+            g_fade = 1;
         }
 
-        void drawToast(float W, float H)
+        // One message at the bottom of the page: that the launcher is lost for as long as it is, else the last one.
+        void drawToast(Rectangle view)
         {
-            const double left = g_toastUntil - GetTime();
-            if (g_toast.empty() || left <= 0)
+            const bool lost = g.have && !g.connected;
+            const double left = g_toast.until - GetTime();
+            if (!lost && (g_toast.text.empty() || left <= 0))
                 return;
-            const std::vector<std::string_view> lines = wrap(F(fText), g_toast, W * 0.8f - u(35));
+            const std::string text = !lost            ? g_toast.text
+                                     : g.stopped >= 0 ? tr("The launcher stopped (exit code {}): close this window and start it again.", std::to_string(g.stopped))
+                                                      : std::string(tr("Reconnecting to the launcher..."));
+            const Icon symbol = lost ? iAlert : g_toast.symbol;
+            const std::vector<std::string_view> lines = wrap(F(fText), text, std::min(view.width - u(120), u(560)));
             float w = 0;
             for (const std::string_view line : lines)
                 w = std::max(w, measure(F(fText), line));
-            const float h = u(22) + u(21) * float(lines.size());
-            const Rectangle r = snap({(W - w - u(35)) / 2, H - u(44) - h, w + u(35), h});
-            box(r, u(10), kLine, kRaised);
-            DrawRectangleRec(snap({r.x, r.y + u(5), u(3), r.height - u(10)}), kRed);
-            paragraph(F(fText), g_toast, r.x + u(19), r.y + u(11), w + 1, u(21), kText);
-            g.link->wakeAt(Clock::now() + std::chrono::milliseconds(int(left * 1000) + 10));
+            const float h = u(26) + lineHeight(F(fText)) * float(lines.size());
+            g_fade = lost ? 1.0f : ease("toast", left < 0.25 ? 0.0f : 1.0f, 0.06f);
+            const Rectangle r = snap({view.x + (view.width - w - u(62)) / 2, view.y + view.height - u(24) - h + (1 - g_fade) * u(12), w + u(62), h});
+            box(r, u(kCardCorner), kRaised);
+            outline(r, u(kCardCorner), kTrack);
+            const Vector2 mark{std::round(r.x + u(25)), std::round(r.y + r.height / 2)};
+            disc(mark, u(10), symbol == iAlert ? kRed : kTrack);
+            icon(symbol, mark, WHITE, 14);
+            paragraph(F(fText), text, r.x + u(45), r.y + u(13), w + 1, kText);
+            g_fade = 1;
+            if (!lost)
+                again(std::max(1, int((left > 0.25 ? left - 0.24 : left) * 1000)));
         }
     }
 
     void frame()
     {
         const float W = float(GetScreenWidth()), H = float(GetScreenHeight());
+        const bool compact = W < u(kCompactBelow);
+        const float side = std::round(u(compact ? kCompact : kSidebar));
+        const Rectangle page{side, 0, W - side, H};
+        beginMotion();
         beginInput();
         takeBinding();
         BeginDrawing();
-        ClearBackground(kBg);
-        drawHeader(W);
-        drawTabs();
-        const float top = drawProgress(W);
-        drawPage({0, top, W, H - std::round(u(kFooter)) - top});
-        drawFooter(W, H);
-        drawToast(W, H);
+        ClearBackground(kBack);
+        drawPage(page);
+        drawNavigation({0, 0, side, H}, compact);
+        drawToast(page);
         endInput();
         g.page = g.nextPage; // after the frame: a field on the page it leaves commits its edit first
+        if (const int due = endMotion(); due && !IsWindowMinimized())
+            g.link->wakeAt(Clock::now() + std::chrono::milliseconds(due));
         EndDrawing();
     }
 }

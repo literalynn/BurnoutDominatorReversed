@@ -3,16 +3,18 @@
 // BurnoutDominator.exe holds it on Windows; BurnoutDominator.py builds it on Linux and macOS. tools/launcher.html is
 // the same thing as a page, for a Git checkout.
 //
-//   json      what goes over the connection          widgets   the mouse, the keyboard and the controls
-//   link      the connection to launcher.py          window    the state, the commands, the frame around the pages
-//   system    what differs between systems           page_*    one file a tab
-//   draw      colours, fonts, boxes and text
+//   json      what goes over the connection          draw      text, boxes and icons
+//   link      the connection to launcher.py          widgets   the mouse, the keyboard and the controls
+//   system    what differs between systems           window    the state, the commands, what is around the pages
+//   theme     colours, sizes and durations           page_*    one file a page
+//   motion    what moves from one frame to the next
 //
 //   bdr_launcher --python <python> --script <tools/launcher.py>
 //   bdr_launcher --check       its own tests: exit code 0 when they pass
 //
 // Exit codes: 0 closed, 1 the launcher could not start, 2 no window could open, 3 an update changed this program:
 // start it again (BurnoutDominator.py builds it first).
+#include "motion.h"
 #include "system.h"
 #include "window.h"
 
@@ -44,7 +46,7 @@ namespace launcher
             return j["a"][1].text == "x\xC3\xA9\xF0\x9F\x98\x80" && j["a"][2].yes() && j["b"]["c"].kind == Json::Null &&
                    j["n"].integer() == 1730000000123456789LL && j["s"].text == "\"q\"\n" && parseJson("[1").items.size() == 1 &&
                    parseJson("{\"a\": ").fields.size() == 1 && quote("a\"\\\n") == "\"a\\\"\\\\\\u000a\"" &&
-                   body({{"a", "1"}, {"b", "\""}}) == R"({"a": "1", "b": "\""})" && upper("\xC3\xA9t\xC3\xA9") == "\xC3\x89T\xC3\x89" &&
+                   body({{"a", "1"}, {"b", "\""}}) == R"({"a": "1", "b": "\""})" &&
                    keyLabel("LEFT_SHIFT") == "Left Shift" && keyLabel("KP_1") == "Keypad 1" && keyLabel("MOUSE_WHEEL_UP") == "Wheel Up" &&
                    keyLabel("F1") == "F1" && runs("a **b** `c d`").size() == 4 && words("A  NONE B") == std::vector<std::string>{"A", "B"} &&
                    console.lines == std::vector<std::string>{"one", "two", "", "three"};
@@ -168,6 +170,7 @@ namespace launcher
                 g.programTime = fs::last_write_time(pathOf(g.program), error);
             SetExitKey(KEY_NULL); // Escape is a key to bind, not a way out
             g_scale = screenScale();
+            g_still = !sys::animations();
             placeWindow();
             sys::darkTitleBar(GetWindowHandle());
             loadIcons(pathOf(script).parent_path());

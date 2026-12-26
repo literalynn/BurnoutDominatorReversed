@@ -1,5 +1,7 @@
 #include "draw.h"
 
+#include "motion.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -20,15 +22,24 @@ namespace launcher
         return fs::path(std::u8string_view(reinterpret_cast<const char8_t *>(utf8.data()), utf8.size()));
     }
 
-    float g_scale = 1;
+    float g_scale = 1, g_fade = 1;
     bool g_draw = true;
 
     namespace
     {
         Face g_faces[fCount];
         std::vector<Rectangle> g_clips;
+
+        Color shade(Color c) { return g_fade < 1 ? alpha(c, g_fade) : c; }
     }
-    const Face &F(int which) { return g_faces[which]; }
+    const Face &F(FaceName which) { return g_faces[which]; }
+
+    Color mix(Color from, Color to, float t)
+    {
+        if (!from.a || !to.a) // from or to nothing: the other colour, fading
+            return alpha(from.a ? from : to, from.a ? 1 - t : t);
+        return ColorLerp(from, to, t);
+    }
 
     namespace
     {
@@ -125,72 +136,105 @@ namespace launcher
             return list;
         }
 
+        constexpr int kFine = 3; // glyphs are made this much larger, then averaged down at each third of a pixel
+
+        int floorDiv(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
+
+        // A glyph image averaged down, its left edge `x` and its top `y` fine pixels from a whole one.
+        Image reduced(const Image &fine, int x, int y)
+        {
+            Image out{nullptr, (x + fine.width + kFine - 1) / kFine, (y + fine.height + kFine - 1) / kFine, 1, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE};
+            out.data = MemAlloc(unsigned(out.width * out.height));
+            std::vector<int> sums(size_t(out.width * out.height));
+            const auto *from = static_cast<const unsigned char *>(fine.data);
+            for (int row = 0; row < fine.height; ++row)
+                for (int column = 0; column < fine.width; ++column)
+                    sums[size_t((y + row) / kFine * out.width + (x + column) / kFine)] += *from++;
+            for (size_t i = 0; i < sums.size(); ++i)
+                static_cast<unsigned char *>(out.data)[i] = static_cast<unsigned char>(sums[i] / (kFine * kFine));
+            return out;
+        }
+
         // `em` pixels a CSS font-size would give; glyphs `file` lacks come from `fallback`.
         Face loadFace(const FontFile &file, const FontFile &fallback, float em)
         {
             Face face;
+            face.index.assign(0x2800, -1);
             if (file.data.empty()) // no font file: raylib's own, at a whole multiple of its size
             {
-                face.font = GetFontDefault();
-                face.size = 10.0f * std::max(1.0f, std::round(em / 9.0f));
-                face.spacing = face.size / 10.0f;
+                const Font font = GetFontDefault();
+                face.atlas = font.texture;
+                face.zoom = std::max(1.0f, std::round(em / 9.0f));
+                face.size = float(font.baseSize) * face.zoom;
+                for (int i = 0; i < font.glyphCount; ++i)
+                {
+                    Face::Glyph glyph;
+                    std::fill(std::begin(glyph.source), std::end(glyph.source), font.recs[i]);
+                    glyph.advance = (font.recs[i].width + 1) * face.zoom;
+                    if (font.glyphs[i].value < int(face.index.size()))
+                        face.index[size_t(font.glyphs[i].value)] = short(face.glyphs.size());
+                    face.glyphs.push_back(glyph);
+                }
             }
             else
             {
-                // stb_truetype sizes the ascent-to-descent height; CSS sizes the em.
-                const auto pixels = [em](const FontFile &f) { return std::max(1, int(std::lround(em * (f.ascent - f.descent) / f.units))); };
-                const auto ascent = [](const FontFile &f, int size) { return int(f.ascent * float(size) / (f.ascent - f.descent)); };
-                const int size = pixels(file);
+                std::vector<GlyphInfo> images; // three for each glyph
                 std::vector<int> wanted = codepoints(), lacking;
-                GlyphInfo *glyphs = LoadFontData(file.data.data(), int(file.data.size()), size, wanted.data(), int(wanted.size()), FONT_DEFAULT);
-                std::vector<GlyphInfo> kept;
-                for (size_t i = 0; glyphs && i < wanted.size(); ++i)
-                    if (glyphs[i].image.data)
-                        kept.push_back(glyphs[i]);
-                    else
-                        lacking.push_back(wanted[i]);
-                if (!lacking.empty() && !fallback.data.empty())
+                int tallest = 0, baseline = 0; // the text font's, in whole pixels: glyphs of the other one stand on it too
+                for (const FontFile *from : {&file, &fallback})
                 {
-                    const int other = pixels(fallback), shift = ascent(file, size) - ascent(fallback, other);
-                    GlyphInfo *extra = LoadFontData(fallback.data.data(), int(fallback.data.size()), other, lacking.data(), int(lacking.size()), FONT_DEFAULT);
-                    for (size_t i = 0; extra && i < lacking.size(); ++i)
-                        if (extra[i].image.data)
+                    if (from->data.empty() || wanted.empty())
+                        break;
+                    // stb_truetype sizes the ascent-to-descent height; CSS sizes the em.
+                    const float height = from->ascent - from->descent;
+                    const int size = std::max(1, int(std::lround(kFine * em * height / from->units))), ascent = int(from->ascent * float(size) / height);
+                    if (from == &file)
+                    {
+                        face.size = float(size) / kFine;
+                        baseline = (ascent + kFine - 1) / kFine;
+                    }
+                    GlyphInfo *made = LoadFontData(from->data.data(), int(from->data.size()), size, wanted.data(), int(wanted.size()), FONT_DEFAULT);
+                    for (size_t i = 0; made && i < wanted.size(); ++i)
+                    {
+                        const GlyphInfo &fine = made[i];
+                        if (!fine.image.data)
                         {
-                            extra[i].offsetY += shift;
-                            kept.push_back(extra[i]);
+                            lacking.push_back(wanted[i]);
+                            continue;
                         }
-                    MemFree(extra); // the images now belong to `kept`
+                        Face::Glyph glyph;
+                        glyph.advance = (float(fine.advanceX) + 0.5f) / kFine; // raylib cuts what follows the point
+                        const int top = fine.offsetY - ascent, pixelTop = floorDiv(top, kFine);
+                        for (int third = 0; third < 3; ++third)
+                        {
+                            const int left = fine.offsetX + third, pixelLeft = floorDiv(left, kFine);
+                            GlyphInfo image{};
+                            image.image = reduced(fine.image, left - pixelLeft * kFine, top - pixelTop * kFine);
+                            glyph.offset[third] = {float(pixelLeft), float(baseline + pixelTop)};
+                            tallest = std::max(tallest, image.image.height);
+                            images.push_back(image);
+                        }
+                        UnloadImage(fine.image);
+                        face.index[size_t(wanted[i])] = short(face.glyphs.size());
+                        face.glyphs.push_back(glyph);
+                    }
+                    MemFree(made);
+                    wanted = std::exchange(lacking, {});
                 }
-                MemFree(glyphs);
-                face.font.baseSize = size;
-                face.font.glyphCount = int(kept.size());
-                face.font.glyphPadding = 4;
-                face.font.glyphs = static_cast<GlyphInfo *>(MemAlloc(unsigned(kept.size() * sizeof(GlyphInfo))));
-                std::copy(kept.begin(), kept.end(), face.font.glyphs);
-                Image atlas = GenImageFontAtlas(face.font.glyphs, &face.font.recs, face.font.glyphCount, size, face.font.glyphPadding, 0);
-                face.font.texture = LoadTextureFromImage(atlas);
+                Rectangle *places = nullptr;
+                Image atlas = GenImageFontAtlas(images.data(), &places, int(images.size()), tallest, 1, 0);
+                face.atlas = LoadTextureFromImage(atlas);
                 UnloadImage(atlas);
-                for (int i = 0; i < face.font.glyphCount; ++i)
+                for (size_t i = 0; i < images.size(); ++i)
                 {
-                    UnloadImage(face.font.glyphs[i].image);
-                    face.font.glyphs[i].image = Image{};
+                    face.glyphs[i / 3].source[i % 3] = places[i];
+                    UnloadImage(images[i].image);
                 }
-                face.size = float(size);
+                MemFree(places);
                 face.own = true;
             }
-            face.advance.assign(0x2800, 0.0f);
-            const float scale = face.size / float(face.font.baseSize);
-            for (int i = 0; i < face.font.glyphCount; ++i)
-            {
-                const GlyphInfo &glyph = face.font.glyphs[i];
-                if (glyph.value >= 0 && glyph.value < 0x2800)
-                    face.advance[size_t(glyph.value)] = float(glyph.advanceX ? glyph.advanceX : int(face.font.recs[i].width)) * scale + face.spacing;
-            }
-            const float unknown = face.advance['?'];
-            for (float &advance : face.advance)
-                advance = advance > 0 ? advance : unknown;
-            face.advance[' '] = face.advance[' '] > 0 ? face.advance[' '] : unknown;
-            face.advance[kNoBreakSpace] = face.advance[' ']; // raylib makes no glyph for it
+            if (face.index[kNoBreakSpace] < 0) // raylib may make no glyph for it
+                face.index[kNoBreakSpace] = face.index[' '];
             return face;
         }
     }
@@ -198,13 +242,11 @@ namespace launcher
     void loadFaces()
     {
         static const FontFile text = systemFont(0), bold = systemFont(1), mono = systemFont(2), symbols = systemFont(3);
-        // CSS sizes of the page: body 14, hints 12.5, notes 13, footer 12, card titles 11, name 16, Play 17, console 12.
-        const struct { const FontFile &file; float em; } faces[fCount] = {
-            {text, 14}, {bold, 14}, {text, 12.5f}, {text, 13}, {text, 12}, {bold, 11}, {bold, 16}, {text, 16}, {bold, 17}, {mono, 12}};
+        const struct { const FontFile &file; float em; } faces[fCount] = {{text, 14}, {bold, 14}, {text, 12.5f}, {bold, 24}, {bold, 32}, {mono, 12}};
         for (int i = 0; i < fCount; ++i)
         {
             if (g_faces[i].own)
-                UnloadFont(g_faces[i].font);
+                UnloadTexture(g_faces[i].atlas);
             g_faces[i] = loadFace(faces[i].file.data.empty() ? text : faces[i].file, symbols, faces[i].em * g_scale);
         }
     }
@@ -237,32 +279,51 @@ namespace launcher
         return std::string(bytes, size_t(size));
     }
 
-    std::string upper(std::string_view text)
+    static const Face::Glyph &glyphOf(const Face &f, int c)
     {
-        std::string out;
-        for (size_t i = 0; i < text.size();)
-        {
-            int c = nextCodepoint(text, i);
-            if ((c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7))
-                c -= 32;
-            else if (c == 0x153 || c == 0xFF) // oe, y with diaeresis
-                c = c == 0xFF ? 0x178 : 0x152;
-            out += utf8(c);
-        }
-        return out;
+        const short at = c >= 0 && c < int(f.index.size()) ? f.index[size_t(c)] : short(-1);
+        return f.glyphs[size_t(at >= 0 ? at : std::max<short>(f.index['?'], 0))];
     }
+    float advanceOf(const Face &f, int c) { return glyphOf(f, c).advance; }
 
-    float advanceOf(const Face &f, int c) { return c >= 0 && c < int(f.advance.size()) ? f.advance[size_t(c)] : f.advance['?']; }
-
-    float measure(const Face &f, std::string_view s, float spacing)
+    float measure(const Face &f, std::string_view s)
     {
         float width = 0;
         for (size_t i = 0; i < s.size();)
-            width += advanceOf(f, nextCodepoint(s, i)) + spacing;
+            width += advanceOf(f, nextCodepoint(s, i));
         return width;
     }
 
-    // --- Drawing ----------------------------------------------------------------
+    float print(const Face &f, std::string_view s, float x, float middle, Color color)
+    {
+        x = std::round(x);
+        const float y = std::round(middle - f.size / 2);
+        for (size_t i = 0; i < s.size();)
+        {
+            const Face::Glyph &glyph = glyphOf(f, nextCodepoint(s, i));
+            const int thirds = int(std::lround(x * 3)), third = f.own ? thirds % 3 : 0;
+            if (const Rectangle &from = glyph.source[third]; g_draw && from.width > 0)
+                DrawTexturePro(f.atlas, from, {float(thirds / 3) + glyph.offset[third].x, y + glyph.offset[third].y, from.width * f.zoom, from.height * f.zoom}, {0, 0}, 0, shade(color));
+            x += glyph.advance;
+        }
+        return x;
+    }
+
+    float printCut(const Face &f, std::string_view s, float x, float middle, float width, Color color)
+    {
+        if (measure(f, s) <= width)
+            return print(f, s, x, middle, color);
+        float room = width - measure(f, "...");
+        size_t end = 0;
+        for (size_t next = 0; next < s.size(); end = next)
+            if ((room -= advanceOf(f, nextCodepoint(s, next))) < 0)
+                break;
+        return print(f, "...", print(f, s.substr(0, end), x, middle, color), middle, color);
+    }
+
+    float lineHeight(const Face &f) { return std::round(f.size * (&f == &F(fText) || &f == &F(fBold) ? 1.13f : 1.1f)); }
+
+    // --- Shapes -----------------------------------------------------------------
 
     Rectangle snap(Rectangle r)
     {
@@ -301,34 +362,135 @@ namespace launcher
     const Rectangle *clip() { return g_clips.empty() ? nullptr : &g_clips.back(); }
     bool visible(float y, float height) { return g_clips.empty() || (y < g_clips.back().y + g_clips.back().height && y + height > g_clips.back().y); }
 
-    void box(Rectangle r, float radius, Color border, Color fill, float thickness)
+    namespace
+    {
+        constexpr int kCornerSteps = 12; // raylib's own choice shows as corners
+
+        float roundness(Rectangle r, float radius) { return std::min(1.0f, 2 * radius / std::max(1.0f, std::min(r.width, r.height))); }
+    }
+
+    void box(Rectangle r, float radius, Color fill)
+    {
+        if (!g_draw || !fill.a)
+            return;
+        r = snap(r);
+        DrawRectangleRounded(r, roundness(r, radius), kCornerSteps, shade(fill));
+    }
+
+    void outline(Rectangle r, float radius, Color line, float thickness)
+    {
+        if (!g_draw || !line.a)
+            return;
+        const float width = thickness > 0 ? thickness : hairline();
+        r = snap(r);
+        const Rectangle inner{r.x + width, r.y + width, r.width - 2 * width, r.height - 2 * width}; // raylib draws around it
+        DrawRectangleRoundedLinesEx(inner, roundness(inner, std::max(0.0f, radius - width)), kCornerSteps, width, shade(line));
+    }
+
+    void rule(float x, float y, float width)
+    {
+        if (g_draw)
+            DrawRectangleRec(snap({x, y, width, hairline()}), shade(kLine));
+    }
+
+    void bar(Rectangle r, float done)
     {
         if (!g_draw)
             return;
         r = snap(r);
-        if (border.r == fill.r && border.g == fill.g && border.b == fill.b && border.a == fill.a)
-            border = kNone; // one shape: a line over its own fill shows a ring where the two edges blend
-        const float line = thickness > 0 ? thickness : hairline();
-        const Rectangle inner{r.x + line, r.y + line, r.width - 2 * line, r.height - 2 * line};
-        const auto roundness = [](Rectangle of, float rad) { return std::min(1.0f, 2 * rad / std::max(1.0f, std::min(of.width, of.height))); };
-        if (fill.a)
-            DrawRectangleRounded(border.a ? inner : r, roundness(border.a ? inner : r, std::max(0.0f, radius - (border.a ? line : 0))), 0, fill);
-        if (border.a)
-            DrawRectangleRoundedLinesEx(inner, roundness(inner, std::max(0.0f, radius - line)), 0, line, border);
+        box(r, r.height / 2, kTrack);
+        Rectangle part{r.x, r.y, std::max(r.height, r.width * std::min(done, 1.0f)), r.height};
+        if (done < 0) // a piece that goes across, slower at both ends
+        {
+            if (IsWindowFocused())
+                again(33);
+            float t = float(std::fmod(GetTime(), 1.5) / 1.5);
+            t = t * t * (3 - 2 * t);
+            part = overlap(r, {r.x + (1.3f * t - 0.3f) * r.width, r.y, 0.3f * r.width, r.height});
+        }
+        if (part.width >= 1)
+            box(part, r.height / 2, kRed);
     }
 
-    float print(const Face &f, std::string_view s, float x, float middle, Color color, float spacing)
+    void disc(Vector2 centre, float radius, Color color)
     {
-        x = std::round(x);
-        const float y = std::round(middle - f.size / 2);
-        for (size_t i = 0; i < s.size();)
+        if (g_draw && color.a)
+            DrawCircleV(centre, radius, shade(color));
+    }
+
+    void ring(Vector2 centre, float radius, float thickness, Color color)
+    {
+        if (g_draw && color.a)
+            DrawRing(centre, radius - thickness, radius, 0, 360, 48, shade(color));
+    }
+
+    void icon(Icon which, Vector2 centre, Color color, float size)
+    {
+        if (!g_draw || which == iNone)
+            return;
+        const float unit = u(size) / 20, thick = 1.6f * unit; // drawn in a square of 20, its centre at 0
+        color = shade(color);
+        const auto at = [&](Vector2 p) { return Vector2{centre.x + p.x * unit, centre.y + p.y * unit}; };
+        const auto line = [&](std::initializer_list<Vector2> points) {
+            const Vector2 *before = nullptr;
+            for (const Vector2 &point : points)
+            {
+                if (before)
+                    DrawLineEx(at(*before), at(point), thick, color);
+                DrawCircleV(at(point), thick / 2, color); // round ends and corners
+                before = &point;
+            }
+        };
+        switch (which)
         {
-            const int c = nextCodepoint(s, i);
-            if (g_draw && c != ' ' && c != kNoBreakSpace)
-                DrawTextCodepoint(f.font, c, {x, y}, f.size, color);
-            x += advanceOf(f, c) + spacing;
+        case iPlay:
+            DrawTriangle(at({-4, -6}), at({-4, 6}), at({6, 0}), color);
+            line({{-4, -6}, {-4, 6}, {6, 0}, {-4, -6}});
+            break;
+        case iSettings:
+            for (const Vector2 knob : {Vector2{3, -5.5f}, Vector2{-3, 0}, Vector2{2, 5.5f}})
+            {
+                line({{-7, knob.y}, {knob.x - 2.2f, knob.y}});
+                line({{knob.x + 2.2f, knob.y}, {7, knob.y}});
+                DrawRing(at(knob), 2.2f * unit - thick / 2, 2.2f * unit + thick / 2, 0, 360, 24, color);
+            }
+            break;
+        case iUpdates:
+            line({{0, -7}, {0, 2.5f}});
+            line({{-4, -1.5f}, {0, 2.5f}, {4, -1.5f}});
+            line({{-7, 3}, {-7, 7}, {7, 7}, {7, 3}});
+            break;
+        case iConsole:
+            line({{-6.5f, -5}, {-1.5f, 0}, {-6.5f, 5}});
+            line({{1, 5}, {7, 5}});
+            break;
+        case iPlus:
+            line({{-6, 0}, {6, 0}});
+            line({{0, -6}, {0, 6}});
+            break;
+        case iFolder:
+            line({{-7.5f, 6}, {-7.5f, -5.5f}, {-2.5f, -5.5f}, {-0.5f, -3}, {7.5f, -3}, {7.5f, 6}, {-7.5f, 6}});
+            break;
+        case iStop:
+            DrawRectangleRounded({centre.x - 5 * unit, centre.y - 5 * unit, 10 * unit, 10 * unit}, 0.3f, 6, color);
+            break;
+        case iCheck:
+            line({{-4.5f, 0.5f}, {-1.5f, 3.5f}, {4.5f, -3.5f}});
+            break;
+        case iAlert:
+            line({{0, -5.5f}, {0, 1.5f}});
+            DrawCircleV(at({0, 5.5f}), thick * 0.65f, color);
+            break;
+        case iDown:
+            line({{-4, -2}, {0, 2}, {4, -2}});
+            break;
+        case iCross:
+            line({{-4, -4}, {4, 4}});
+            line({{4, -4}, {-4, 4}});
+            break;
+        case iNone:
+            break;
         }
-        return x;
     }
 
     std::vector<std::string_view> wrap(const Face &f, std::string_view text, float width)
@@ -369,42 +531,45 @@ namespace launcher
         }
     }
 
-    float paragraph(const Face &f, std::string_view text, float x, float top, float width, float lineHeight, Color color, bool center)
+    float paragraph(const Face &f, std::string_view text, float x, float top, float width, Color color, bool center)
     {
         const std::vector<std::string_view> lines = wrap(f, text, width);
+        const float step = lineHeight(f);
         for (size_t i = 0; i < lines.size(); ++i)
-            print(f, lines[i], center ? x + (width - measure(f, lines[i])) / 2 : x, top + lineHeight * (float(i) + 0.5f), color);
-        return lineHeight * float(lines.size());
+            print(f, lines[i], center ? x + (width - measure(f, lines[i])) / 2 : x, top + step * (float(i) + 0.5f), color);
+        return step * float(lines.size());
     }
 
     std::vector<Run> runs(std::string_view line)
     {
         std::vector<Run> out;
         std::string plain;
+        const auto endPlain = [&] {
+            if (!plain.empty())
+                out.push_back({Run::Plain, std::exchange(plain, {})});
+        };
         for (size_t i = 0; i < line.size();)
         {
-            const bool bold = line.compare(i, 2, "**") == 0;
+            const bool bold = line.substr(i).starts_with("**");
             if (bold || line[i] == '`')
             {
                 const std::string_view mark = bold ? "**" : "`";
-                const size_t close = line.find(mark, i + mark.size());
-                if (close != std::string_view::npos && close > i + mark.size())
+                const size_t from = i + mark.size(), close = line.find(mark, from);
+                if (close != std::string_view::npos && close > from)
                 {
-                    if (!plain.empty())
-                        out.push_back({std::exchange(plain, {}), 0});
-                    out.push_back({std::string(line.substr(i + mark.size(), close - i - mark.size())), bold ? 1 : 2});
+                    endPlain();
+                    out.push_back({bold ? Run::Bold : Run::Code, std::string(line.substr(from, close - from))});
                     i = close + mark.size();
                     continue;
                 }
             }
             plain += line[i++];
         }
-        if (!plain.empty())
-            out.push_back({plain, 0});
+        endPlain();
         return out;
     }
 
-    float rich(const std::vector<Run> &list, int plainFace, int boldFace, float x, float top, float width, float lineHeight, Color plain, Color strong)
+    float rich(const std::vector<Run> &list, FaceName face, float x, float top, float width, Color plain, Color strong)
     {
         struct Piece
         {
@@ -412,52 +577,47 @@ namespace launcher
             int line;
             std::string_view text;
             const Run *run;
-            bool first, last;
+            bool first, last; // of its run
         };
+        const auto faceOf = [&](const Run &run) -> const Face & { return F(run.style == Run::Bold ? fBold : run.style == Run::Code ? fMono : face); };
         std::vector<Piece> pieces;
-        float cx = 0;
+        const float pad = u(5), step = lineHeight(F(face));
+        float at = 0;
         int line = 0;
-        const float pad = u(6);
-        for (const Run &r : list)
+        for (const Run &run : list)
         {
-            const Face &face = F(r.style == 1 ? boldFace : r.style == 2 ? fMono : plainFace);
-            const float edge = r.style == 2 ? pad : 0;
-            for (size_t i = 0; i <= r.text.size();)
+            const Face &f = faceOf(run);
+            const float edge = run.style == Run::Code ? pad : 0;
+            for (size_t i = 0; i <= run.text.size();)
             {
-                const size_t space = std::min(r.text.find(' ', i), r.text.size());
-                const std::string_view word = std::string_view(r.text).substr(i, space - i);
-                const bool first = i == 0, last = space == r.text.size();
-                const float w = measure(face, word) + (first ? edge : 0) + (last ? edge : 0);
-                if (cx > 0 && cx + w > width)
+                const size_t space = std::min(run.text.find(' ', i), run.text.size());
+                const std::string_view word = std::string_view(run.text).substr(i, space - i);
+                const bool first = i == 0, last = space == run.text.size();
+                const float w = measure(f, word) + (first ? edge : 0) + (last ? edge : 0);
+                if (at > 0 && at + w > width)
                 {
                     ++line;
-                    cx = 0;
+                    at = 0;
                 }
-                pieces.push_back({cx + (first ? edge : 0), line, word, &r, first, last});
-                cx += w + (last ? 0 : advanceOf(face, ' '));
+                pieces.push_back({at + (first ? edge : 0), line, word, &run, first, last});
+                at += w + (last ? 0 : advanceOf(f, ' '));
                 i = space + 1;
             }
         }
-        const auto middle = [&](int l) { return top + lineHeight * (float(l) + 0.5f); };
+        const auto middle = [&](int l) { return top + step * (float(l) + 0.5f); };
         float left = 0;
-        for (size_t k = 0; g_draw && k < pieces.size(); ++k) // code boxes under the text, one per line of a span
+        for (size_t k = 0; k < pieces.size(); ++k) // boxes under the code, one for each line it is on
         {
             const Piece &p = pieces[k];
-            if (p.run->style != 2)
+            if (p.run->style != Run::Code)
                 continue;
             if (p.first || pieces[k - 1].line != p.line)
-                left = p.x - (p.first ? pad : 0);
+                left = p.x - pad;
             if (p.last || pieces[k + 1].line != p.line)
-            {
-                const float right = p.x + measure(F(fMono), p.text) + (p.last ? pad : 0);
-                box({x + left, middle(p.line) - F(fMono).size / 2 - hairline(), right - left, F(fMono).size + 2 * hairline()}, u(5), kLine, kBg);
-            }
+                box({x + left, middle(p.line) - step / 2 + u(1), p.x + measure(F(fMono), p.text) + pad - left, step - u(2)}, u(5), kRaised);
         }
         for (const Piece &p : pieces)
-        {
-            const int style = p.run->style;
-            print(F(style == 1 ? boldFace : style == 2 ? fMono : plainFace), p.text, x + p.x, middle(p.line), style == 1 ? strong : plain);
-        }
-        return pieces.empty() ? 0 : lineHeight * float(line + 1);
+            print(faceOf(*p.run), p.text, x + p.x, middle(p.line), p.run->style == Run::Bold ? strong : plain);
+        return pieces.empty() ? 0 : step * float(line + 1);
     }
 }

@@ -2,262 +2,311 @@
 <html lang="en" translate="no">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
 <meta name="google" content="notranslate"><!-- no "Translate this page?" bubble over the window -->
 <title>Burnout Dominator Reversed</title>
 <link rel="icon" href="data:image/png;base64,__WINDOW_ICON__">
 <style>
-:root { --bg: #0a0a0b; --surface: #111113; --raised: #18181b; --line: #232327; --text: #ececee; --mute: #8a8a93;
-        --red: #e5202e; --red-hover: #f0303d; --red-soft: rgba(229, 32, 46, .14); }
+/* The colours, sizes and durations of the launcher's window: tools/launcher/theme.h. */
+:root { color-scheme: dark;
+        --back: #0a0a0b; --side: #0e0e10; --surface: #131316; --raised: #1d1d21; --hover: #27272c; --track: #313137; --line: #202024; --log: #070708;
+        --text: #f0f0f2; --soft: #c9c9cf; --mute: #93939c; --faint: #5e5e67; --red: #e5202e; --red-hover: #f23846; --red-line: rgba(229, 32, 46, .55);
+        --sidebar: 212px; --page: 860px; --margin: 32px; --gap: 16px; --near: 8px; --corner: 10px; --card: 14px; --fast: .12s; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
-body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-       overflow: hidden; display: flex; flex-direction: column; user-select: none; -webkit-font-smoothing: antialiased; }
+body { display: flex; background: var(--back); color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+       overflow: hidden; user-select: none; -webkit-font-smoothing: antialiased; }
+h1, h2, p, ol, ul { margin: 0; padding: 0; }
+h1 { font-size: 24px; line-height: 1.3; font-weight: 600; }
+h2 { font-size: 14px; font-weight: 600; }
+small, .hint { font-size: 12.5px; line-height: 1.45; color: var(--mute); }
+.icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
 
-/* A thin line under the header moves while something runs. */
-.progress { flex: none; height: 2px; background: var(--line); overflow: hidden; }
-.progress::after { content: ""; display: block; height: 100%; width: 30%; background: var(--red); transform: translateX(-100%); }
-body.busy .progress::after { animation: run 1.4s ease-in-out infinite; }
-body.busy .progress.known::after { animation: none; transform: none; width: var(--done); transition: width .3s; }
-@keyframes run { to { transform: translateX(340%); } }
+/* The navigation: a mark slides to the page shown. */
+aside { flex: none; width: var(--sidebar); display: flex; flex-direction: column; padding: 24px 12px 14px; background: var(--side); border-right: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 12px; padding: 0 0 0 8px; height: 32px; margin-bottom: 28px; line-height: 1.25; }
+.brand img { width: 32px; height: 32px; }
+.brand b { display: block; font-weight: 600; white-space: nowrap; }
+nav { position: relative; display: grid; gap: 4px; }
+nav::before, nav::after { content: ""; position: absolute; left: 0; top: 0; transform: translateY(calc(var(--at, 0) * 46px)); transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
+nav::before { width: 100%; height: 42px; border-radius: var(--corner); background: var(--raised); }
+nav::after { width: 3px; height: 16px; margin-top: 13px; border-radius: 2px; background: var(--red); }
+nav button { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 16px; font: inherit; text-align: left; color: var(--mute);
+             background: none; border: 0; border-radius: var(--corner); cursor: pointer; transition: color var(--fast); }
+nav button:hover, nav button.on { color: var(--text); }
+.dot { width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--red); }
+.running { margin: auto 0 0; padding: 11px 12px 12px; font: inherit; font-size: 12.5px; text-align: left; color: var(--text); background: var(--surface); border: 0;
+           border-radius: var(--corner); cursor: pointer; transition: background var(--fast); }
+.running:hover { background: var(--raised); }
+.running span { display: flex; align-items: center; justify-content: space-between; }
+.running i { font-style: normal; color: var(--mute); }
+.running .meter { margin-top: 8px; height: 4px; }
+.version { margin-top: auto; padding: 14px 12px 0; color: var(--faint); font-size: 12.5px; }
+.running:not([hidden]) + .version { margin-top: 0; }
 
-header { display: flex; align-items: center; gap: 12px; padding: 18px 28px 0; }
-.mark { width: 32px; height: 32px; }
-.name { font-size: 16px; font-weight: 600; letter-spacing: .01em; }
-.name span { color: var(--mute); font-weight: 400; }
-.grow { flex: 1; }
-.version { font-size: 12px; color: var(--mute); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; }
+main { flex: 1; min-width: 0; overflow: auto; padding: var(--margin); scrollbar-gutter: stable; }
+.page { display: none; max-width: var(--page); margin: 0 auto; }
+.page.on { display: block; animation: enter .16s ease-out; }
+@keyframes enter { from { opacity: 0; transform: translateY(10px); } }
+.card { background: var(--surface); border: 1px solid transparent; border-radius: var(--card); padding: 19px; margin-bottom: var(--gap); }
+.card.red { border-color: var(--red-line); }
+.card pre { margin: 10px 0 0; white-space: pre-wrap; font: inherit; color: var(--soft); user-select: text; }
+.line { display: flex; gap: var(--near); align-items: center; }
+.line + .line, .line + .hint, .hint + .line { margin-top: var(--near); }
+/* A line of a card: what it is, its control on the right. */
+.set { display: flex; align-items: center; gap: var(--near); }
+.set + .set, .fold + .set, .binds .set { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+.what { flex: 1; min-width: 0; margin-right: 16px; overflow-wrap: anywhere; }
+.what b { display: block; font-weight: 400; }
+.what small { display: block; margin-top: 2px; }
+.fold { margin: 14px 0 18px; }
 
-nav { display: flex; gap: 4px; padding: 14px 28px 0; }
-nav button { position: relative; font: inherit; font-weight: 500; color: var(--mute); background: none; border: 0; padding: 8px 14px 12px; cursor: pointer;
-             transition: color .15s; }
-nav button:hover { color: var(--text); }
-nav button.on { color: var(--text); }
-nav button.on::after { content: ""; position: absolute; left: 14px; right: 14px; bottom: 0; height: 2px; background: var(--red); border-radius: 2px; }
-nav .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--red); margin-left: 7px; vertical-align: middle; }
-
-main { flex: 1; overflow: auto; padding: 22px 28px 26px; }
-.page { display: none; max-width: 1180px; margin: 0 auto; }
-.page.on { display: block; }
-footer { flex: none; display: flex; gap: 18px; padding: 7px 28px; font-size: 12px; color: var(--mute); border-top: 1px solid var(--line); }
-
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px 18px; margin-bottom: 14px; }
-.card h2 { font-size: 11px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: var(--mute); margin: 0 0 12px; }
-.card.alert { border-color: rgba(229, 32, 46, .45); }
-.card.alert h2 { color: var(--red); }
-.card.alert pre { margin: 0; white-space: pre-wrap; font: inherit; color: var(--text); user-select: text; }
-.hint { color: var(--mute); font-size: 12.5px; margin: 10px 0 0; }
-.row { display: flex; gap: 8px; align-items: center; }
-
-input[type=text], input[type=number], select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px;
-                                               font: inherit; outline: none; min-width: 0; transition: border-color .15s, box-shadow .15s; }
-input[type=text]:focus, input[type=number]:focus, select:focus { border-color: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
+input[type=text], input[type=number], select { height: 38px; min-width: 0; padding: 0 12px; font: inherit; color: var(--text); background: var(--back); border: 1px solid var(--line);
+                                               border-radius: var(--corner); outline: none; transition: border-color var(--fast), background var(--fast); }
+input[type=text]:hover, input[type=number]:hover { border-color: var(--track); }
+input[type=text]:focus, input[type=number]:focus { border-color: var(--red); }
+select { background: var(--raised); border-color: transparent; cursor: pointer; }
+select:hover { background: var(--hover); }
 input.wide { flex: 1; }
-::placeholder { color: #55555d; }
+::placeholder { color: var(--faint); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding: 0 16px; font: inherit; color: var(--text); background: var(--raised); border: 0;
+       border-radius: var(--corner); cursor: pointer; white-space: nowrap; text-decoration: none; transition: background var(--fast), color var(--fast); }
+.btn:hover:not(:disabled) { background: var(--hover); }
+.btn:disabled { opacity: .4; cursor: default; }
+.btn.primary { background: var(--red); color: #fff; }
+.btn.primary:hover:not(:disabled) { background: var(--red-hover); }
+.btn.primary:disabled { background: var(--raised); }
+.btn.quiet { background: none; color: var(--mute); }
+.btn.quiet:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+.btn.square { width: 38px; padding: 0; }
+.meter { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.meter::after { content: ""; display: block; height: 100%; width: var(--done, 0%); border-radius: 3px; background: var(--red); transition: width .3s; }
+.meter.unknown::after { width: 30%; animation: across 1.5s ease-in-out infinite; }
+@keyframes across { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
 
-.btn { font: inherit; font-weight: 500; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px;
-       cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, opacity .15s; }
-.btn:hover:not(:disabled) { background: #202024; border-color: #303036; }
-.btn:disabled { opacity: .4; cursor: not-allowed; }
-.btn.primary { background: var(--red); border-color: var(--red); color: #fff; }
-.btn.primary:hover:not(:disabled) { background: var(--red-hover); border-color: var(--red-hover); }
-.btn.quiet { background: none; border-color: transparent; color: var(--mute); }
-.btn.quiet:hover:not(:disabled) { background: var(--raised); border-color: var(--line); color: var(--text); }
+/* Play */
+.hero { padding: 27px; }
+.hero .set { min-height: 54px; }
+.hero h1 { font-size: 32px; line-height: 1.33; }
+.hero p { margin-top: 4px; color: var(--mute); }
+.busy .hero p { color: var(--soft); }
+.hero .btn { height: 54px; min-width: 176px; padding: 0 24px; font-weight: 600; }
+.hero .btn.square { width: 54px; min-width: 0; padding: 0; }
+.how-far { display: flex; align-items: center; gap: 20px; margin-top: 24px; font-variant-numeric: tabular-nums; }
+.how-far .meter { flex: 1; }
+#percent:empty { display: none; }
+.steps { list-style: none; counter-reset: step; }
+.steps li { position: relative; padding: 0 0 20px 42px; counter-increment: step; color: var(--mute); }
+.steps li:last-child { padding-bottom: 0; }
+.steps li > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 26px; }
+.steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; border: 1.5px solid var(--track); font-size: 12.5px;
+                    line-height: 23px; text-align: center; }
+.steps li:not(:last-child)::after { content: ""; position: absolute; left: 12.5px; top: 31px; bottom: 5px; width: 1px; background: var(--track); }
+.steps .done, .steps .current { color: var(--text); }
+.steps .done::before { content: ""; border-color: var(--track); background: var(--track) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 20 20'%3E%3Cpath d='M-4.5 .5l3 3 6-7' fill='none' stroke='%23f0f0f2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 18px no-repeat; }
+.steps .current { font-weight: 600; }
+.steps .current::before { border-color: var(--red); background: var(--red); color: #fff; font-weight: 400; }
+.steps small { font-weight: 400; }
+#disc { margin-top: 8px; font-weight: 400; }
 
-/* Play page */
-.columns { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
-.columns.even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
-@media (max-width: 940px) { .columns, .columns.even { grid-template-columns: minmax(0, 1fr); } }
-.steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; }
-.steps li { display: flex; align-items: center; gap: 10px; color: var(--mute); }
-.steps li::before { content: ""; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid rgba(229, 32, 46, .7); flex: none; }
-.steps li.ok { color: var(--text); }
-.steps li.ok::before { border-color: #3a3a41; background: #3a3a41 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.3 8.3l2.4 2.4 5-5.4' fill='none' stroke='%23ececee' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 14px no-repeat; }
-.launch { position: sticky; top: 0; text-align: center; padding: 22px 18px 18px; }
-.go { width: 100%; font: inherit; font-size: 17px; font-weight: 600; letter-spacing: .02em; color: #fff; background: var(--red); border: 0; border-radius: 10px;
-      padding: 15px 0; cursor: pointer; transition: background .15s, transform .08s, opacity .15s; }
-.go:hover:not(:disabled) { background: var(--red-hover); }
-.go:active:not(:disabled) { transform: translateY(1px); }
-.go:disabled { background: var(--raised); color: #5d5d66; cursor: not-allowed; }
-.state { margin: 14px 0 10px; min-height: 21px; color: var(--mute); font-size: 13px; white-space: pre-line; }
-.offer { margin: 16px 0 12px; padding-top: 14px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-a.btn { text-decoration: none; }
-body.busy .state { color: var(--text); }
-
-/* Console */
-.bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
-.note { color: var(--mute); font-size: 13px; margin-left: 6px; }
-#log { margin: 0; height: calc(100vh - 248px); min-height: 160px; overflow: auto; background: #070708; border: 1px solid var(--line); border-radius: 12px;
-       color: #c9c9cf; font: 12px/1.5 "Cascadia Mono", Consolas, monospace; padding: 14px 16px; white-space: pre-wrap; word-break: break-all; user-select: text; }
-
-/* Settings: two columns of cards, one row per setting with its control on the right. */
-.set { display: flex; align-items: center; gap: 18px; padding: 11px 0; border-top: 1px solid var(--line); }
-.card h2 + .set { border-top: 0; padding-top: 2px; }
-.set:last-child { padding-bottom: 0; }
-.what { flex: 1; min-width: 0; }
-.what b { display: block; font-weight: 500; }
-.what small { display: block; color: var(--mute); font-size: 12.5px; line-height: 1.4; margin-top: 2px; }
-.set input[type=number] { width: 84px; padding: 6px 9px; }
-.set input[type=text] { width: 220px; padding: 6px 10px; }
-.set select { padding: 6px 10px; }
-.set .times { color: var(--mute); margin: 0 -10px; }
-.switch { position: relative; width: 38px; height: 22px; flex: none; }
-.switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; z-index: 1; }
-.switch i { position: absolute; inset: 0; background: #2a2a30; border-radius: 999px; transition: background .15s; }
-.switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #8a8a93; transition: left .15s, background .15s; }
+/* Settings */
+.head { margin-bottom: 20px; }
+.head p { margin-top: 4px; color: var(--mute); }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: var(--gap); }
+.tabs button { height: 34px; padding: 0 12px; font: inherit; color: var(--mute); background: none; border: 0; border-radius: var(--corner); cursor: pointer;
+               transition: color var(--fast), background var(--fast); }
+.tabs button:hover { color: var(--text); background: var(--surface); }
+.tabs button.on { color: var(--text); background: var(--raised); }
+.set input[type=number] { width: 88px; }
+.set input[type=text] { width: 240px; }
+.set .times { color: var(--mute); }
+.switch { position: relative; width: 40px; height: 22px; flex: none; }
+.switch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; z-index: 1; }
+.switch i { position: absolute; inset: 0; background: var(--track); border-radius: 11px; transition: background .16s; }
+.switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--soft); transition: transform .16s, background .16s; }
 .switch input:checked + i { background: var(--red); }
-.switch input:checked + i::after { left: 19px; background: #fff; }
-.switch input:focus-visible + i, .seg input:focus-visible + span { box-shadow: 0 0 0 3px var(--red-soft); }
-.seg { display: inline-flex; flex: none; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 2px; }
+.switch input:checked + i::after { transform: translateX(18px); background: #fff; }
+.switch input:focus-visible + i, .seg input:focus-visible + span { outline: 2px solid var(--red); outline-offset: 2px; }
+.seg { display: inline-flex; flex: none; height: 38px; padding: 2px; background: var(--back); border: 1px solid var(--line); border-radius: var(--corner); }
 .seg label { position: relative; }
-.seg input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-.seg span { display: block; padding: 4px 12px; border-radius: 7px; color: var(--mute); font-weight: 500; transition: background .15s, color .15s; }
-.seg input:checked + span { background: #2a2a30; color: var(--text); }
-.slide { display: flex; align-items: center; gap: 12px; flex: none; }
-.slide input { width: 170px; accent-color: var(--red); cursor: pointer; }
-.slide output { width: 44px; text-align: right; color: var(--mute); font-variant-numeric: tabular-nums; }
-.binds { display: grid; grid-template-columns: 1fr 1fr; gap: 0 36px; }
-@media (max-width: 940px) { .binds { grid-template-columns: 1fr; } }
-.binds .set { border-top: 1px solid var(--line); padding: 9px 0; }
+.seg input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; }
+.seg span { display: block; padding: 0 12px; line-height: 32px; border-radius: 7px; color: var(--mute); transition: background .16s, color var(--fast); }
+.seg label:hover span { color: var(--text); }
+.seg input:checked + span { background: var(--track); color: var(--text); }
+.slide { display: flex; align-items: center; flex: none; }
+.slide input { width: 180px; accent-color: var(--red); cursor: pointer; }
+.slide output { width: 56px; text-align: right; color: var(--mute); font-variant-numeric: tabular-nums; }
+.binds { display: grid; grid-template-columns: 1fr 1fr; gap: 0 40px; margin-top: 14px; }
+.binds .set { margin: 0; padding: 10px 0; }
+.binds .what { flex: 1 0 auto; margin-right: 8px; white-space: nowrap; }
 .chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.chip { font: inherit; font-size: 13px; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 7px; padding: 3px 9px;
-        cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
-.chip:hover { border-color: rgba(229, 32, 46, .6); }
-.chip i { font-style: normal; color: var(--mute); margin-left: 7px; }
-.chip.add { color: var(--mute); border-style: dashed; }
-.chip.add:hover { color: var(--text); }
-.chip.listening { color: var(--text); border: 1px solid var(--red); background: var(--red-soft); }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; font: inherit; font-size: 12.5px; color: var(--text); background: var(--raised);
+        border: 1px solid transparent; border-radius: 8px; cursor: pointer; transition: background var(--fast), color var(--fast); }
+.chip:hover { background: var(--hover); }
+.chip .icon { width: 13px; height: 13px; color: var(--faint); }
+.chip:hover .icon { color: var(--text); }
+.chip.add { background: none; border-color: var(--track); }
+.chip.add:hover { background: var(--hover); }
+.chip.listening { border-color: var(--red); background: rgba(229, 32, 46, .16); }
 
 /* Updates */
-.entry h2 { font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); }
-.entry ul { margin: 0; padding-left: 18px; color: #c9c9cf; }
-.entry li { margin: 6px 0; user-select: text; }
+#updates > h2 { margin: 28px 0 12px; }
+.entry ul { list-style: none; margin-top: 10px; color: var(--soft); }
+.entry li { position: relative; padding-left: 18px; margin-top: 8px; user-select: text; }
+.entry li::before { content: ""; position: absolute; left: 1px; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); }
 .entry li b { color: var(--text); font-weight: 600; }
-code { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; font: 12.5px "Cascadia Mono", Consolas, monospace; }
+code { background: var(--raised); border-radius: 5px; padding: 1px 5px; font: 12px "Cascadia Mono", Consolas, monospace; }
 
-#toast { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); background: var(--raised); color: var(--text); border: 1px solid var(--line);
-         border-left: 3px solid var(--red); border-radius: 10px; padding: 10px 16px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 80%; }
-#toast.on { opacity: 1; }
+/* Console */
+#console.on { display: flex; flex-direction: column; height: 100%; }
+#console .head { display: flex; align-items: center; gap: var(--near); margin-bottom: var(--gap); }
+#console h1 { flex: 1; }
+#log { flex: 1; min-height: 0; margin: 0; padding: 14px 16px; overflow: auto; color: var(--mute); background: var(--log); border: 1px solid var(--line); border-radius: var(--card);
+       font: 12px/1.5 "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; word-break: break-all; user-select: text; }
+#log b { font-weight: 400; color: var(--text); }
+#log b.error { color: var(--red-hover); }
+#log:empty::before { content: attr(data-empty); display: grid; place-items: center; height: 100%; color: var(--faint); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; word-break: normal; }
+
+#toast { position: fixed; left: calc(50% + var(--sidebar) / 2); bottom: 24px; display: flex; align-items: center; gap: 12px; max-width: min(620px, 70%); padding: 12px 17px 12px 15px;
+         background: var(--raised); border: 1px solid var(--track); border-radius: var(--card); opacity: 0; transform: translate(-50%, 12px); pointer-events: none;
+         transition: opacity .16s, transform .16s; }
+#toast.on { opacity: 1; transform: translate(-50%, 0); }
+#toast .icon { width: 20px; height: 20px; padding: 3px; border-radius: 50%; color: #fff; background: var(--track); }
+#toast.bad .icon { background: var(--red); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #2a2a30; border-radius: 999px; border: 2px solid var(--bg); }
-::-webkit-scrollbar-thumb:hover { background: #3a3a41; }
+::-webkit-scrollbar-thumb { background: var(--track); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--faint); }
+
+@media (max-width: 860px) { /* the navigation's icons alone */
+  :root { --sidebar: 68px; }
+  .brand { padding: 0 0 0 6px; }
+  .brand div, nav button span, .running span, .version i { display: none; }
+  nav button { justify-content: center; padding: 0; }
+  .dot { position: absolute; right: 8px; top: 9px; }
+  .running .meter { margin: 8px 0; }
+  .version { padding-left: 0; text-align: center; }
+  .binds { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation-duration: .01s !important; animation-iteration-count: 1 !important; } .meter.unknown::after { width: 100%; opacity: .5; } }
 </style>
 </head>
 <body>
-<header>
-  <img class="mark" alt="" src="data:image/png;base64,__ICON__">
-  <div class="name">Burnout Dominator <span>Reversed</span></div>
-  <div class="grow"></div>
-  <div class="version" id="version" hidden></div>
-</header>
-<nav>
-  <button data-page="play" class="on">Play</button>
-  <button data-page="console">Console</button>
-  <button data-page="settings">Settings</button>
-  <button data-page="updates">Updates<i class="dot" id="update-dot" hidden></i></button>
-</nav>
-<div class="progress"></div>
+<svg hidden>
+  <symbol id="i-play" viewBox="-10 -10 20 20"><path fill="currentColor" d="M-4-6v12L6 0z"/></symbol>
+  <symbol id="i-settings" viewBox="-10 -10 20 20"><path d="M-7-5.5H.8M5.2-5.5H7M-7 0h1.8M-.8 0H7M-7 5.5H-.2M4.2 5.5H7"/><circle cx="3" cy="-5.5" r="2.2"/><circle cx="-3" r="2.2"/><circle cx="2" cy="5.5" r="2.2"/></symbol>
+  <symbol id="i-updates" viewBox="-10 -10 20 20"><path d="M0-7v9.5M-4-1.5l4 4 4-4M-7 3v4H7V3"/></symbol>
+  <symbol id="i-console" viewBox="-10 -10 20 20"><path d="M-6.5-5l5 5-5 5M1 5h6"/></symbol>
+  <symbol id="i-plus" viewBox="-10 -10 20 20"><path d="M-6 0H6M0-6V6"/></symbol>
+  <symbol id="i-folder" viewBox="-10 -10 20 20"><path d="M-7.5 6V-5.5h5l2 2.5h8v9z"/></symbol>
+  <symbol id="i-stop" viewBox="-10 -10 20 20"><rect fill="currentColor" x="-4.5" y="-4.5" width="9" height="9" rx="1"/></symbol>
+  <symbol id="i-check" viewBox="-10 -10 20 20"><path d="M-4.5 .5l3 3 6-7"/></symbol>
+  <symbol id="i-alert" viewBox="-10 -10 20 20"><path d="M0-5.5v7M0 5.5v.01"/></symbol>
+  <symbol id="i-cross" viewBox="-10 -10 20 20"><path d="M-4-4l8 8M4-4l-8 8"/></symbol>
+</svg>
+<aside>
+  <div class="brand"><img alt="" src="data:image/png;base64,__ICON__"><div><b>Burnout Dominator</b><small>Reversed</small></div></div>
+  <nav>
+    <button data-page="play" class="on" title="Play"><svg class="icon"><use href="#i-play"/></svg><span>Play</span></button>
+    <button data-page="settings" title="Settings"><svg class="icon"><use href="#i-settings"/></svg><span>Settings</span></button>
+    <button data-page="updates" title="Updates"><svg class="icon"><use href="#i-updates"/></svg><span>Updates</span><i class="dot" id="update-dot" hidden></i></button>
+    <button data-page="console" title="Console"><svg class="icon"><use href="#i-console"/></svg><span>Console</span></button>
+  </nav>
+  <button class="running" id="running" title="Show the console" data-go="console" hidden><span><b id="running-title" style="font-weight:400"></b><i id="running-percent"></i></span><div class="meter"></div></button>
+  <div class="version" id="version"></div>
+</aside>
 <main>
   <section id="play" class="page on">
-    <div class="card alert" id="missing" hidden><h2>Before the first installation</h2><pre id="missing-text"></pre></div>
-    <div class="columns">
-      <div>
-        <div class="card">
-          <h2>Game disc</h2>
-          <div class="row">
-            <input type="text" class="wide" id="iso" placeholder="Path of your Burnout Dominator ISO" spellcheck="false">
-            <button class="btn" id="browse">Browse</button>
-          </div>
-          <p class="hint">Your own Burnout Dominator ISO, European version (SLES-54627). Keep it where it is: the game reads it at every launch.</p>
-        </div>
-        <div class="card">
-          <h2>Installation</h2>
-          <ul class="steps" id="steps"></ul>
-          <div id="compiler" hidden>
-            <p class="offer" id="compiler-text"></p>
-            <div class="row">
-              <button class="btn primary" id="download-compiler">Accept the licence and download</button>
-              <a class="btn quiet" id="licence" target="_blank" rel="noopener">Licence terms</a>
-            </div>
-            <p class="hint" id="compiler-hint"></p>
-          </div>
-          <div class="row" style="margin-top:16px">
-            <button class="btn" id="install">Generate the code and build the game</button>
-            <span class="note">30 to 90 minutes the first time, a few minutes after an update.</span>
-          </div>
-          <div id="purge" hidden>
-            <div class="row" style="margin-top:6px"><button class="btn quiet" id="purge-ask">Free up disk space</button></div>
-            <div id="purge-confirm" hidden>
-              <p class="hint" id="purge-text" style="margin:8px 0 10px"></p>
-              <div class="row">
-                <button class="btn primary" id="purge-go">Delete the build files</button>
-                <button class="btn quiet" id="purge-cancel">Cancel</button>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="card">
-          <h2>Save profile</h2>
-          <div class="row">
-            <select id="profile" style="width:260px"></select>
-            <button class="btn" id="new-profile">New</button>
-            <button class="btn quiet" id="open-profile">Open its folder</button>
-          </div>
-          <div id="new-row" hidden>
-            <div class="row" style="margin-top:10px">
-              <input type="text" id="new-name" placeholder="Name of the new profile" maxlength="40" style="width:260px">
-            </div>
-            <div class="row" style="margin-top:8px">
-              <input type="text" class="wide" id="new-saves" placeholder="Optional: a folder of saves to copy into it" spellcheck="false">
-              <button class="btn" id="browse-saves">Browse</button>
-            </div>
-            <p class="hint" id="saves-hint"></p>
-            <div class="row" style="margin-top:10px"><button class="btn primary" id="create-profile">Create the profile</button></div>
-          </div>
-          <p class="hint" id="profile-hint">Each profile has its own memory card and save states.</p>
-        </div>
+    <div class="card red" id="missing" hidden><h2>Before the first installation</h2><pre id="missing-text"></pre></div>
+    <div class="card hero">
+      <div class="set">
+        <div class="what"><h1 id="title"></h1><p id="state"></p></div>
+        <button class="btn square" id="to-console" title="Show the console" data-go="console" hidden><svg class="icon"><use href="#i-console"/></svg></button>
+        <button class="btn" id="main" disabled><svg class="icon"><use/></svg><span></span></button>
       </div>
-      <div class="card launch">
-        <button class="go" id="go" disabled>Play</button>
-        <div class="state" id="state"></div>
-        <button class="btn quiet" id="stop" disabled>Stop</button>
+      <div class="how-far" id="how-far" hidden><div class="meter"></div><span id="percent"></span></div>
+    </div>
+    <div class="card red set" id="failure" hidden>
+      <div class="what"><b id="failure-title"></b><small id="failure-text"></small></div><button class="btn" data-go="console">Show the console</button>
+    </div>
+    <div class="card" id="compiler" hidden>
+      <p id="compiler-text"></p>
+      <p class="line" style="margin:12px 0"><a class="btn" id="licence" target="_blank" rel="noopener">Licence terms</a></p>
+      <p class="hint" id="compiler-hint"></p>
+    </div>
+    <div class="card" id="installing"><ol class="steps" id="steps"></ol></div>
+    <div class="card" id="installed" hidden>
+      <div class="set">
+        <div class="what"><b>Save profile</b><small id="profile-hint"></small></div>
+        <select id="profile" style="width:190px" aria-label="Save profile"></select>
+        <button class="btn square" id="new-profile" title="New"><svg class="icon"><use href="#i-plus"/></svg></button>
+        <button class="btn square" id="open-profile" title="Open its folder"><svg class="icon"><use href="#i-folder"/></svg></button>
+      </div>
+      <div class="fold" id="new-fold" hidden>
+        <div class="line"><input type="text" id="new-name" placeholder="Name of the new profile" maxlength="40" style="width:280px"></div>
+        <div class="line"><input type="text" class="wide" id="new-saves" placeholder="Optional: a folder of saves to copy into it" spellcheck="false"><button class="btn" id="browse-saves">Browse</button></div>
+        <p class="hint" id="saves-hint"></p>
+        <div class="line"><button class="btn primary" id="create-profile" disabled>Create the profile</button></div>
+      </div>
+      <div class="set">
+        <div class="what"><b>Game disc</b><small id="disc-path"></small></div>
+        <button class="btn idle" id="change-disc">Change</button>
+      </div>
+      <div class="fold" id="disc-fold" hidden></div>
+      <div class="set">
+        <div class="what"><b>Installation</b><small id="work"></small></div>
+        <button class="btn idle" id="purge-ask">Free up disk space</button>
+        <button class="btn idle" id="rebuild">Build again</button>
+      </div>
+      <div class="fold" id="purge-fold" hidden>
+        <p class="hint" id="purge-text"></p>
+        <div class="line"><button class="btn primary idle" id="purge-go">Delete the build files</button><button class="btn quiet" id="purge-cancel">Cancel</button></div>
       </div>
     </div>
-  </section>
-
-  <section id="console" class="page">
-    <div class="bar">
-      <button class="btn" id="stop2" disabled>Stop</button>
-      <button class="btn quiet" id="copy">Copy all</button>
-      <button class="btn quiet" id="clear">Clear</button>
-      <span class="note" id="console-note"></span>
+    <!-- In the first step of the installation, and under "Game disc" once the game is installed. -->
+    <div id="disc">
+      <div class="line"><input type="text" class="wide" id="iso" placeholder="Path of your Burnout Dominator ISO" spellcheck="false"><button class="btn" id="browse">Browse</button></div>
+      <p class="hint">Your own Burnout Dominator ISO, European version (SLES-54627). Keep it where it is: the game reads it at every launch.</p>
+      <div class="line" id="use-disc" hidden><button class="btn primary">Use this disc</button></div>
     </div>
-    <pre id="log"></pre>
   </section>
 
   <section id="settings" class="page">
-    <p class="hint" id="settings-note" style="margin:0 0 14px">Changes are saved at once and apply the next time the game starts. F1 in the game changes the same settings.</p>
-    <div id="settings-list"></div>
+    <div class="head"><h1>Settings</h1><p id="settings-note"></p></div>
+    <div class="tabs" id="groups" role="tablist"></div>
+    <div class="card" id="settings-list"></div>
   </section>
 
   <section id="updates" class="page">
-    <div class="bar">
+    <div class="head"><h1>Updates</h1></div>
+    <div class="card set" id="update-card">
+      <div class="what"><b id="update-version"></b><small id="update-note"></small></div>
       <button class="btn" id="check">Check for updates</button>
-      <button class="btn primary" id="update" disabled>Update now</button>
-      <span class="note" id="update-note"></span>
+      <button class="btn primary idle" id="update" hidden>Update now</button>
     </div>
+    <h2 id="entries-title"></h2>
     <div id="entries"></div>
   </section>
+
+  <section id="console" class="page">
+    <div class="head">
+      <h1>Console</h1>
+      <button class="btn" id="clear">Clear</button>
+      <button class="btn" id="copy">Copy all</button>
+      <button class="btn" id="stop" hidden><svg class="icon"><use href="#i-stop"/></svg><span>Stop</span></button>
+    </div>
+    <pre id="log"></pre>
+  </section>
 </main>
-<footer><span id="work"></span><span class="grow"></span><span id="foot"></span></footer>
-<div id="toast"></div>
+<div id="toast" role="status"><svg class="icon"><use href="#i-check"/></svg><span></span></div>
 
 <script>
 "use strict";
 const TOKEN = "__TOKEN__";
 const $ = id => document.getElementById(id);
-let state = null, build = null, settingsStamp = -1, toastTimer = 0, language = null;
+let state = null, build = null, settingsStamp = -1, toastTimer = 0, language = null, lost = false;
 
 // The launcher's language: the English text's line in the table that comes with the state, else the English text.
 // Each {} takes the next of `words`.
@@ -267,13 +316,14 @@ function t(text, ...words) {
   return out;
 }
 // The page's own words in English, to translate again when the language changes.
-const WORDS = [], PLACEHOLDERS = [...document.querySelectorAll("[placeholder]")].map(input => [input, input.placeholder]);
+const WORDS = [], NAMES = ["placeholder", "title", "aria-label"].flatMap(name => [...document.querySelectorAll(`[${name}]`)].map(node => [node, name, node.getAttribute(name)]));
 for (const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); walk.nextNode();)
   if (walk.currentNode.nodeValue.trim() && walk.currentNode.parentNode.nodeName !== "SCRIPT") WORDS.push([walk.currentNode, walk.currentNode.nodeValue]);
 function translatePage() {
   document.documentElement.lang = state.language;
   for (const [node, english] of WORDS) node.nodeValue = english.replace(english.trim(), () => t(english.trim()));
-  for (const [input, english] of PLACEHOLDERS) input.placeholder = t(english);
+  for (const [node, name, english] of NAMES) node.setAttribute(name, t(english));
+  $("log").dataset.empty = t("What the installation, the game and the updates print shows here.");
   $("saves-hint").innerHTML = inline(t("To bring saves from elsewhere, give their folder: a save folder (it holds icon.sys), the folder above it, " +
     "or a profile's folder (another installation's `save\\Default`, or its `work\\local`). They are copied; the originals stay where they are."));
 }
@@ -289,17 +339,21 @@ function entryHtml(heading, body) {
   const items = body.split("\n").filter(line => line.trim()).map(line => "<li>" + inline(line.replace(/^\s*-\s*/, "")) + "</li>").join("");
   return '<div class="card entry"><h2>' + escapeHtml(heading) + "</h2><ul>" + items + "</ul></div>";
 }
-function toast(text) {
-  $("toast").textContent = text;
+// A message for a few seconds, or for as long as `stays`.
+function toast(text, bad, stays) {
+  if (lost && !stays) return;
+  $("toast").querySelector("use").setAttribute("href", bad ? "#i-alert" : "#i-check");
+  $("toast").querySelector("span").textContent = text;
+  $("toast").classList.toggle("bad", !!bad);
   $("toast").classList.add("on");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $("toast").classList.remove("on"), 5000);
+  if (!stays) toastTimer = setTimeout(() => $("toast").classList.remove("on"), 5000);
 }
 async function api(name, body) {
   const response = await fetch("/api/" + name, {method: "POST", headers: {"X-BDR-Token": TOKEN, "Content-Type": "application/json"},
                                                body: JSON.stringify(body || {})});
   const answer = await response.json();
-  if (answer.error) { toast(answer.error); return null; }
+  if (answer.error) { toast(answer.error, true); return null; }
   return answer;
 }
 async function act(name, body) {
@@ -309,9 +363,20 @@ async function act(name, body) {
 }
 
 function show(page) {
-  document.querySelectorAll("nav button").forEach(button => button.classList.toggle("on", button.dataset.page === page));
+  document.querySelectorAll("nav button").forEach((button, at) => {
+    const on = button.dataset.page === page;
+    button.classList.toggle("on", on);
+    if (on) button.parentNode.style.setProperty("--at", at);
+  });
   document.querySelectorAll(".page").forEach(section => section.classList.toggle("on", section.id === page));
   if (page === "console") $("log").scrollTop = $("log").scrollHeight;
+}
+function icon(name) {
+  const made = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  made.setAttribute("class", "icon");
+  use.setAttribute("href", "#i-" + name);
+  made.append(use);
+  return made;
 }
 
 // A browser's key codes that are not a letter, a digit, a keypad digit or F1-F12, with the names settings.ini uses.
@@ -437,12 +502,13 @@ function bindRow([name, label, role]) {
     const chip = element("button", "chip", keyLabel(input));
     chip.title = t("Remove");
     chip.setAttribute("aria-label", t("{}: remove {}", label, keyLabel(input)));
-    chip.append(element("i", "", "×"));
+    chip.append(icon("cross"));
     chip.addEventListener("click", () => save(inputs.filter((_, at) => at !== index)));
     chips.append(chip);
   });
   if (inputs.length < 3) {
-    const add = element("button", "chip add", "+");
+    const add = element("button", "chip add");
+    add.append(icon("plus"));
     add.title = t("Add a key or a mouse button");
     add.setAttribute("aria-label", t("{}: add a key or a mouse button", label));
     add.addEventListener("click", () => {
@@ -460,7 +526,7 @@ function listen(chip, done) {
     event.preventDefault();
     event.stopPropagation();
     stopListening();
-    if (input) done(input); else toast(t("This key cannot be used."));
+    if (input) done(input); else toast(t("This key cannot be used."), true);
   };
   const onKey = event => take(event, inputName(event.code));
   const onWheel = event => take(event, event.deltaY < 0 ? "MOUSE_WHEEL_UP" : "MOUSE_WHEEL_DOWN");
@@ -477,7 +543,7 @@ function listen(chip, done) {
     window.removeEventListener("wheel", onWheel, true);
     window.removeEventListener("contextmenu", onMenu, true);
     window.removeEventListener("blur", stopListening);
-    chip.textContent = "+";
+    chip.replaceChildren(icon("plus"));
     chip.classList.remove("listening");
     stopListening = null;
   };
@@ -490,89 +556,153 @@ function listen(chip, done) {
   window.addEventListener("blur", stopListening);
 }
 
+// The settings in groups, one shown at a time: those of the table (tools/launcher_settings.json, which the launcher's
+// window shows too), the PS2's buttons, then what the table does not know.
+let group = 0;
 function renderSettings(items) {
   if (stopListening) stopListening();
-  const list = $("settings-list"), shown = new Set(), columns = element("div", "columns even");
   values = Object.fromEntries(items.filter(item => item.key).map(item => [item.key, item.value]));
-  list.textContent = "";
   // The game writes settings.ini at its first start; the launcher's own settings are there before.
-  const game = items.some(item => item.key && !item.launcher);
-  $("settings-note").hidden = !game;
-  if (!game) list.append(element("div", "card", t("The game writes its settings file at its first launch; the settings appear here afterwards.")));
-  const card = (title, ...content) => {
-    const made = element("div", "card");
-    made.append(element("h2", "", title), ...content);
-    return made;
-  };
-  // The table is tools/launcher_settings.json, which the launcher's window (tools/launcher/) shows too.
-  for (const groups of state.table.columns) {
-    const column = element("div");
-    for (const group of groups) {
-      const rows = group.rows.filter(row => row.key in values && (!row.and || row.and in values));
-      rows.forEach(row => shown.add(row.key).add(row.and));
-      if (rows.length) column.append(card(group.title, ...rows.map(settingRow)));
-    }
-    columns.append(column);
+  $("settings-note").textContent = items.some(item => item.key && !item.launcher)
+    ? t("Changes are saved at once and apply the next time the game starts. F1 in the game changes the same settings.")
+    : t("The game writes its settings file at its first launch; the settings appear here afterwards.");
+  const shown = new Set(), groups = [];
+  for (const {title, rows} of state.table.columns.flat()) {
+    const known = rows.filter(row => row.key in values && (!row.and || row.and in values));
+    known.forEach(row => shown.add(row.key).add(row.and));
+    if (known.length) groups.push([title, () => known.map(settingRow)]);
   }
-  list.append(columns);
   const buttons = state.table.buttons.filter(([name]) => "key_" + name in values);
-  if (buttons.length) {
+  buttons.forEach(([name]) => shown.add("key_" + name));
+  if (buttons.length) groups.push([t("Keyboard and mouse"), () => {
     const binds = element("div", "binds");
     binds.append(...buttons.map(bindRow));
-    const hint = element("p", "hint", t("Up to three keys, mouse buttons or wheel moves for each PS2 button. Press + and then the key to add; click a key to remove it."));
-    hint.style.margin = "0 0 6px";
-    list.append(card(t("Keyboard and mouse"), hint, binds));
-    buttons.forEach(([name]) => shown.add("key_" + name));
-  }
+    return [element("p", "hint", t("Up to three keys, mouse buttons or wheel moves for each PS2 button. Press + and then the key to add; click a key to remove it.")), binds];
+  }]);
   const other = Object.keys(values).filter(key => !shown.has(key));
-  if (other.length) list.append(card(t("Other"), ...other.map(key => settingRow({key, label: key, text: true}))));
+  if (other.length) groups.push([t("Other"), () => other.map(key => settingRow({key, label: key, text: true}))]);
+  group = Math.min(group, groups.length - 1);
+  const choose = at => {
+    if (stopListening) stopListening();
+    group = at;
+    [...$("groups").children].forEach((tab, index) => { tab.classList.toggle("on", index === at); tab.setAttribute("aria-selected", index === at); });
+    $("settings-list").replaceChildren(...groups[at][1]());
+  };
+  $("groups").replaceChildren(...groups.map(([title], at) => {
+    const tab = element("button", "", title);
+    tab.setAttribute("role", "tab");
+    tab.addEventListener("click", () => choose(at));
+    return tab;
+  }));
+  $("groups").hidden = groups.length < 2;
+  if (groups.length) choose(group);
+}
+
+// --- The Play page: the one thing to do next, then the installation's steps or what is installed.
+
+const LASTS = ["", "4.7 GB, a few minutes", "A few minutes", "10 to 60 minutes"]; // how long each step does
+let press = null; // what the main button does
+const typed = () => $("iso").value.trim();
+
+function now(s) {
+  const stop = {button: t("Stop"), icon: "stop", run: () => act("stop")};
+  if (s.playing) return {title: "Burnout Dominator", text: t("The game is running."), ...stop};
+  if (s.running) return {title: s.running, text: s.phase, ...stop};
+  if (s.ready) return {title: "Burnout Dominator", text: t("Ready."), button: t("Play"), icon: "play", primary: true, run: () => act("play", {profile: $("profile").value})};
+  return {title: t("Install the game"), text: t("Choose your disc image: the launcher does the rest, in 30 to 90 minutes."),
+          button: s.compiler.text ? t("Accept the licence and download") : t("Install"), icon: "updates", primary: true,
+          disabled: !typed() || (s.compiler.text && !s.compiler.licence), run: () => install(typed())};
+}
+async function install(iso) { // without a C++ compiler, the launcher offers to download one
+  if (!await act(state.compiler.text ? "download-compiler" : "install", {iso})) return;
+  delete $("iso").dataset.edited;
+  unfold(null);
+  render(state);
+}
+function renderMain(s) {
+  const what = now(s), button = $("main"), known = s.progress >= 0;
+  $("title").textContent = what.title;
+  $("state").textContent = what.text;
+  button.classList.toggle("primary", !!what.primary);
+  button.disabled = !!what.disabled;
+  button.querySelector("use").setAttribute("href", "#i-" + what.icon);
+  button.querySelector("span").textContent = what.button;
+  press = what.run;
+  $("to-console").hidden = !s.running;
+  $("how-far").hidden = !s.running || s.playing;
+  $("percent").textContent = $("running-percent").textContent = known ? s.progress + " %" : "";
+  $("running").hidden = !s.running;
+  $("running-title").textContent = s.running;
+  for (const meter of document.querySelectorAll(".meter")) {
+    meter.classList.toggle("unknown", !known);
+    meter.style.setProperty("--done", s.progress + "%");
+  }
+  document.querySelector(".running .meter").hidden = s.playing;
+  $("use-disc").firstChild.disabled = !!s.running || !typed() || typed() === s.iso;
+}
+function renderSteps(s) {
+  const installing = !s.ready || s.step >= 0, disc = $("disc"), focused = document.activeElement === $("iso");
+  $("installing").hidden = !installing;
+  $("installed").hidden = installing;
+  $("disc-fold").append(disc); // out of the list before it is made again
+  $("steps").replaceChildren(...Object.entries(s.steps).map(([name, done], at) => {
+    const current = at === s.step, step = element("li", current ? "current" : done ? "done" : ""), line = element("div");
+    line.append(element("span", "", at === 0 && !done && !current ? t("Game disc") : name), // "ISO found" over an empty box
+                element("small", "", current ? (s.progress >= 0 ? s.progress + " %" : "") : done || !LASTS[at] ? "" : t(LASTS[at])));
+    step.append(line);
+    if (installing && at === 0 && !s.running) step.append(disc);
+    return step;
+  }));
+  $("use-disc").hidden = installing;
+  if (focused) $("iso").focus();
+}
+// One part of the installed game's card is unfolded at a time.
+function unfold(id) {
+  for (const fold of document.querySelectorAll(".fold")) fold.hidden = fold.id !== id || !fold.hidden;
 }
 
 function render(s) {
   if (build === null) build = s.build;
   if (s.build !== build) { location.reload(); return; }  // the launcher was updated under this page
+  const before = state && state.running, played = state && state.playing;
   state = s;
   if (s.language !== language) {  // the page's own words, then the settings, again in the launcher's language
     language = s.language;
     translatePage();
     settingsStamp = -1;
   }
+  if (before && !s.running) {
+    if (s.failure.title) toast(t("{} failed", s.failure.title), true);
+    else if (!played) toast(t("{} finished", before));
+  }
   const busy = !!s.running;
   document.body.classList.toggle("busy", busy);
-  $("version").hidden = !s.version;
-  $("version").textContent = "v" + s.version;
-  $("work").textContent = t("Work folder: {}", s.work);
-  // How far the step is, when it says: the line under the tabs fills up instead of running.
-  const known = busy && s.progress >= 0, line = document.querySelector(".progress");
-  line.classList.toggle("known", known);
-  line.style.setProperty("--done", s.progress + "%");
-  $("foot").textContent = busy ? t("{} running", s.running) : "";
+  document.querySelectorAll(".idle").forEach(button => { button.disabled = busy; });
+  $("version").replaceChildren(element("i", "", s.version && "Version "), s.version);
+  $("version").firstChild.style.fontStyle = "normal";
   if (document.activeElement !== $("iso") && !$("iso").dataset.edited) $("iso").value = s.iso;
   $("missing").hidden = !s.missing;
   $("missing-text").textContent = s.missing;
-  $("steps").innerHTML = Object.entries(s.steps).map(([name, done]) => '<li class="' + (done ? "ok" : "") + '">' + escapeHtml(name) + "</li>").join("");
+  $("failure").hidden = !s.failure.title;
+  $("failure-title").textContent = t("{} failed", s.failure.title);
+  $("failure-text").textContent = s.failure.text || t("The console says what happened.");
+  $("compiler").hidden = !s.compiler.text;
+  $("compiler-text").textContent = s.compiler.text || "";
+  $("compiler-hint").textContent = s.compiler.hint || "";
+  $("licence").hidden = !s.compiler.licence;
+  if (s.compiler.licence) $("licence").href = s.compiler.licence;
   const select = $("profile");
-  if (document.activeElement !== select) {
-    select.textContent = "";
-    for (const name of s.profiles) select.add(new Option(name, name, false, name === s.profile));
-  }
+  if (document.activeElement !== select) select.replaceChildren(...s.profiles.map(name => new Option(name, name, false, name === s.profile)));
   $("profile-hint").textContent = s.saves ? t("Each profile has its own memory card and save states, in {}.", s.saves)
                                            : t("Each profile has its own memory card and save states.");
-  const offer = s.compiler;
-  $("compiler").hidden = !offer.text;
-  $("compiler-text").textContent = offer.text || "";
-  $("compiler-hint").textContent = offer.hint || "";
-  $("licence").hidden = !offer.licence;
-  if (offer.licence) $("licence").href = offer.licence;
-  $("download-compiler").disabled = busy || !offer.licence;
-  $("install").disabled = busy || !!offer.text;
-  $("purge").hidden = !s.purge;
+  $("disc-path").textContent = s.iso;
+  $("work").textContent = t("Work folder: {}", s.work);
+  $("purge-ask").hidden = !s.purge;
   $("purge-text").textContent = s.purge;
-  $("purge-ask").disabled = $("purge-go").disabled = busy;
-  $("go").disabled = busy || !s.ready;
-  $("stop").disabled = $("stop2").disabled = !busy;
-  $("state").textContent = busy ? (s.phase || t("{} running", s.running)) + (known ? `\n${s.progress} %` : "") : s.ready ? t("Ready.") : t("Give the ISO, then generate the code and build the game.");
-  $("console-note").textContent = busy ? t("{} running", s.running) + "." : "";
+  if (!s.purge) $("purge-fold").hidden = true;
+  renderSteps(s);
+  renderMain(s);
+  $("stop").hidden = !busy;
   // Drawn again only when the file is newer than what the page shows: an answer that was already on its way
   // when the page saved a setting must not put the old value back.
   if (s.settings_stamp > settingsStamp) {
@@ -580,53 +710,58 @@ function render(s) {
     renderSettings(s.settings);
   }
   const updates = s.updates;
+  $("update-version").textContent = s.version ? "Version " + s.version : "Burnout Dominator Reversed";
   $("update-note").textContent = updates.note;
-  $("update").disabled = !updates.behind || busy;
-  $("update-dot").hidden = !updates.behind;
-  const entries = updates.behind ? updates.new : s.changelog;
-  $("entries").innerHTML = (updates.behind ? '<p class="hint" style="margin:0 0 12px">' + escapeHtml(t("What the update brings")) + "</p>" : "")
-    + entries.map(([heading, body]) => entryHtml(heading, body)).join("");
+  $("update").hidden = $("update-dot").hidden = !updates.behind;
+  $("update-card").classList.toggle("red", updates.behind);
+  $("entries-title").textContent = updates.behind ? t("What the update brings") : t("What changed");
+  $("entries").innerHTML = (updates.behind ? updates.new : s.changelog).map(([heading, body]) => entryHtml(heading, body)).join("");
 }
 
+// The steps stand out from what they print, and what went wrong from both.
 function appendLog(text) {
   const log = $("log"), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
-  log.append(text);
-  if (log.childNodes.length > 4000) { log.textContent = log.textContent.slice(-400000); }
+  log.append(...text.split(/(?<=\n)/).map(line => {
+    const error = /^ERROR| error |: error:/.test(line);
+    return error || /^(==|Running: )/.test(line) ? element("b", error ? "error" : "", line) : line;
+  }));
+  while (log.childNodes.length > 20000) log.firstChild.remove();
   if (atEnd) log.scrollTop = log.scrollHeight;
 }
 
 document.querySelectorAll("nav button").forEach(button => button.addEventListener("click", () => show(button.dataset.page)));
-$("iso").addEventListener("input", () => { $("iso").dataset.edited = "1"; });
+document.querySelectorAll("[data-go]").forEach(button => button.addEventListener("click", () => show(button.dataset.go)));
+$("main").addEventListener("click", () => press());
+$("iso").addEventListener("input", () => { $("iso").dataset.edited = "1"; renderMain(state); });
 $("browse").addEventListener("click", async () => {
   const answer = await api("browse");
-  if (answer && answer.path) { $("iso").value = answer.path; $("iso").dataset.edited = "1"; }
+  if (answer && answer.path) { $("iso").value = answer.path; $("iso").dataset.edited = "1"; renderMain(state); }
 });
-$("install").addEventListener("click", async () => { if (await act("install", {iso: $("iso").value})) { delete $("iso").dataset.edited; show("console"); } });
-$("download-compiler").addEventListener("click", async () => {
-  if (await act("download-compiler", {iso: $("iso").value})) { delete $("iso").dataset.edited; show("console"); }
-});
-$("go").addEventListener("click", async () => { if (await act("play", {profile: $("profile").value})) show("console"); });
+$("use-disc").firstChild.addEventListener("click", () => install(typed()));
+$("rebuild").addEventListener("click", () => install(state.iso));
+$("change-disc").addEventListener("click", () => unfold("disc-fold"));
 $("stop").addEventListener("click", () => act("stop"));
-$("stop2").addEventListener("click", () => act("stop"));
 $("profile").addEventListener("change", () => act("select", {profile: $("profile").value}));
-$("new-profile").addEventListener("click", () => { $("new-row").hidden = !$("new-row").hidden; if (!$("new-row").hidden) $("new-name").focus(); });
+$("new-profile").addEventListener("click", () => { unfold("new-fold"); if (!$("new-fold").hidden) $("new-name").focus(); });
 $("create-profile").addEventListener("click", async () => {
   const saves = $("new-saves").value.trim();
   if (!await act("new-profile", {name: $("new-name").value, saves})) return;
   if (saves) toast(t("The saves were copied into the new profile."));
   $("new-name").value = $("new-saves").value = "";
-  $("new-row").hidden = true;
+  $("create-profile").disabled = true;
+  unfold(null);
 });
 $("browse-saves").addEventListener("click", async () => {
   const answer = await api("browse-saves");
   if (answer && answer.path) $("new-saves").value = answer.path;
 });
+$("new-name").addEventListener("input", () => { $("create-profile").disabled = !$("new-name").value.trim(); });
 $("new-name").addEventListener("keydown", event => { if (event.key === "Enter") $("create-profile").click(); });
 $("open-profile").addEventListener("click", () => api("open-profile", {profile: $("profile").value}));
-$("purge-ask").addEventListener("click", () => { $("purge-confirm").hidden = !$("purge-confirm").hidden; });
-$("purge-cancel").addEventListener("click", () => { $("purge-confirm").hidden = true; });
-$("purge-go").addEventListener("click", async () => { if (await act("purge")) { $("purge-confirm").hidden = true; show("console"); } });
-$("copy").addEventListener("click", () => navigator.clipboard.writeText($("log").textContent));
+$("purge-ask").addEventListener("click", () => unfold("purge-fold"));
+$("purge-cancel").addEventListener("click", () => unfold(null));
+$("purge-go").addEventListener("click", async () => { if (await act("purge")) unfold(null); });
+$("copy").addEventListener("click", async () => { await navigator.clipboard.writeText($("log").textContent); toast(t("Copied.")); });
 $("clear").addEventListener("click", () => { $("log").textContent = ""; });
 $("check").addEventListener("click", () => { $("update-note").textContent = t("Checking..."); api("check-updates"); });
 $("update").addEventListener("click", async () => { if (await act("update")) show("console"); });
@@ -638,7 +773,12 @@ try {
 
 // Console lines and state changes come over one stream; a reconnection sends the console again.
 const events = new EventSource("/events?t=" + TOKEN);
-events.onopen = () => { $("log").textContent = ""; };
+events.onopen = () => {
+  $("log").textContent = "";
+  if (lost) $("toast").classList.remove("on");
+  lost = false;
+};
+events.onerror = () => { lost = true; toast(t("Reconnecting to the launcher..."), true, true); };
 events.onmessage = event => {
   const message = JSON.parse(event.data);
   if (message.lines.length) appendLog(message.lines.join(""));

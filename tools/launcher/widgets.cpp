@@ -1,5 +1,7 @@
 #include "widgets.h"
 
+#include "motion.h"
+
 #include <cctype>
 #include <iterator>
 #include <utility>
@@ -22,7 +24,7 @@ namespace launcher
 
     namespace
     {
-        constexpr float kItem = 30; // the height of a line of an open list
+        constexpr float kItem = 34; // the height of a line of an open list
 
         bool g_pressed[8]; // since the last frame
         float g_wheel;
@@ -39,6 +41,10 @@ namespace launcher
             int chosen = -1;
             bool open = false;
         } g_popup;
+
+        int g_rank = 0; // of the next control in this frame
+        std::string g_tip;
+        Rectangle g_tipBox{};
 
         void onButton(GLFWwindow *window, int button, int action, int mods)
         {
@@ -76,13 +82,15 @@ namespace launcher
             in.chars.push_back(c);
         in.free = true;
         g_cursor = MOUSE_CURSOR_DEFAULT;
+        g_rank = 0;
+        g_tip.clear();
 
         if (g_popup.open)
         {
             in.free = !CheckCollisionPointRec(in.mouse, g_popup.box);
             if (in.click)
             {
-                const int index = int((in.mouse.y - g_popup.box.y - u(4)) / u(kItem));
+                const int index = int((in.mouse.y - g_popup.box.y - u(5)) / u(kItem));
                 if (!in.free && index >= 0 && index < int(g_popup.labels.size()))
                     g_popup.chosen = index;
                 g_popup.open = false;
@@ -117,29 +125,59 @@ namespace launcher
 
     // --- Controls -----------------------------------------------------------------
 
-    float buttonWidth(std::string_view label) { return std::round(measure(F(fText), label) + u(30)); }
+    float glow(std::string_view name, bool over) { return ease(std::to_string(g_rank++).append(name), over ? 1.0f : 0.0f); }
 
-    bool button(float x, float y, std::string_view label, Look look, bool enabled)
+    void tip(Rectangle r, std::string_view text)
     {
-        const Rectangle r = snap({x, y, buttonWidth(label), u(kControl)});
-        const bool over = enabled && hot(r);
-        if (over)
-            g_cursor = MOUSE_CURSOR_POINTING_HAND;
-        if (g_draw)
+        if (!hot(r))
+            return;
+        g_tip = text;
+        g_tipBox = r;
+    }
+
+    namespace
+    {
+        constexpr float kSymbol = 16; // an icon beside a label
+
+        bool press(Rectangle r, const Face &face, std::string_view label, Look look, bool enabled, Icon symbol)
         {
-            Color back = look == kPrimary ? kRed : look == kQuiet ? kNone : kRaised;
-            Color line = back.a ? (look == kPrimary ? kRed : kLine) : kNone, ink = look == kPrimary ? WHITE : look == kQuiet ? kMute : kText;
+            if (!g_draw)
+                return false;
+            r = snap(r);
+            const bool over = enabled && hot(r);
             if (over)
-            {
-                back = look == kPrimary ? kRedHover : look == kQuiet ? kRaised : kHover;
-                line = look == kPrimary ? kRedHover : look == kQuiet ? kLine : kHoverLine;
-                ink = look == kQuiet ? kText : ink;
-            }
-            const float a = enabled ? 1.0f : 0.4f;
-            box(r, u(8), alpha(line, a), alpha(back, a));
-            print(F(fText), label, r.x + u(15), r.y + r.height / 2, alpha(ink, a));
+                g_cursor = MOUSE_CURSOR_POINTING_HAND;
+            const float lit = glow(label, over), shown = enabled ? 1.0f : 0.4f;
+            const Color back = look == kPrimary ? mix(kRed, kRedHover, lit) : look == kQuiet ? mix(kNone, kRaised, lit) : mix(kRaised, kHover, lit);
+            const Color ink = look == kPrimary ? WHITE : look == kQuiet ? mix(kMute, kText, lit) : kText;
+            box(r, u(kCorner), look == kPrimary && !enabled ? kRaised : alpha(back, shown));
+            const float mark = symbol == iNone ? 0 : u(kSymbol), gap = mark > 0 && !label.empty() ? u(8) : 0;
+            const float left = r.x + (r.width - mark - gap - measure(face, label)) / 2, middle = r.y + r.height / 2;
+            icon(symbol, {std::round(left + mark / 2), std::round(middle)}, alpha(ink, shown), look == kPrimary || r.height > u(kControl) ? 20.0f : 18.0f);
+            print(face, label, left + mark + gap, middle, alpha(ink, shown));
+            return over && take();
         }
-        return over && take();
+    }
+
+    float buttonWidth(std::string_view label, Icon symbol) { return std::round(measure(F(fText), label) + u(32) + (symbol == iNone ? 0 : u(kSymbol + 8))); }
+
+    bool button(float x, float y, std::string_view label, Look look, bool enabled, Icon symbol)
+    {
+        return press({x, y, buttonWidth(label, symbol), u(kControl)}, F(fText), label, look, enabled, symbol);
+    }
+
+    bool iconButton(float x, float y, Icon symbol, std::string_view name, bool enabled, float side)
+    {
+        const Rectangle r{x, y, u(side), u(side)};
+        tip(r, name);
+        return press(r, F(fText), {}, kPlain, enabled, symbol);
+    }
+
+    float bigButtonWidth(std::string_view label) { return std::max(u(176), std::round(measure(F(fBold), label) + u(48 + kSymbol + 8))); }
+
+    bool bigButton(float x, float y, std::string_view label, Look look, bool enabled, Icon symbol)
+    {
+        return press({x, y, bigButtonWidth(label), u(kBig)}, F(fBold), label, look, enabled, symbol);
     }
 
     namespace
@@ -203,9 +241,10 @@ namespace launcher
         }
     }
 
-    bool textBox(Field &f, Rectangle r, std::string_view placeholder, float padding, size_t limit, bool numeric)
+    bool textBox(Field &f, Rectangle r, std::string_view placeholder, size_t limit, bool numeric)
     {
         r = snap(r);
+        const float padding = u(12);
         const Face &face = F(fText);
         const float inner = r.x + padding, middle = r.y + r.height / 2;
         if (hot(r))
@@ -234,12 +273,11 @@ namespace launcher
                 edit(f, limit, numeric);
             const float caret = measure(face, std::string_view(f.text).substr(0, f.caret)), room = r.width - 2 * padding;
             f.scroll = !focused ? 0 : std::clamp(f.scroll, caret - room, caret);
-            if (focused)
-                box({r.x - u(3), r.y - u(3), r.width + u(6), r.height + u(6)}, u(11), alpha(kRed, 0.14f), kNone, u(3));
-            box(r, u(8), focused ? kRed : kLine, kBg);
+            box(r, u(kCorner), kWell);
+            outline(r, u(kCorner), focused ? kRed : hot(r) ? kTrack : kLine);
             pushClip({inner - 1, r.y, room + 2, r.height});
             if (f.text.empty())
-                print(face, placeholder, inner, middle, kHint);
+                print(face, placeholder, inner, middle, kFaint);
             print(face, f.text, inner - f.scroll, middle, kText);
             if (focused)
                 DrawRectangleRec(snap({inner - f.scroll + caret, middle - face.size / 2, hairline(), face.size}), kText);
@@ -258,30 +296,26 @@ namespace launcher
         {
             float width = r.width;
             for (const std::string &label : labels)
-                width = std::max(width, measure(F(fText), label) + u(36));
-            const float height = u(kItem) * float(labels.size()) + u(8);
+                width = std::max(width, measure(F(fText), label) + u(34));
+            const float height = u(kItem) * float(labels.size()) + u(10);
             const float below = r.y + r.height + u(4), above = r.y - u(4) - height;
             g_popup = {id, snap({r.x, below + height > float(GetScreenHeight()) && above > 0 ? above : below, width, height}), labels, -1, true};
         }
         if (g_draw)
         {
             const bool open = dropdownOpen(id);
-            box(r, u(8), open ? kRed : kLine, kBg);
-            pushClip({r.x, r.y, r.width - u(24), r.height});
-            print(F(fText), current, r.x + u(11), r.y + r.height / 2, kText);
-            popClip();
-            const Vector2 tip{r.x + r.width - u(15), r.y + r.height / 2 + u(2.5f)};
-            DrawLineEx({tip.x - u(4), tip.y - u(4)}, tip, u(1.5f), kMute);
-            DrawLineEx(tip, {tip.x + u(4), tip.y - u(4)}, u(1.5f), kMute);
+            box(r, u(kCorner), mix(kRaised, kHover, glow(id, open || hot(r))));
+            printCut(F(fText), current, r.x + u(14), r.y + r.height / 2, r.width - u(46), kText);
+            icon(iDown, {std::round(r.x + r.width - u(18)), std::round(r.y + r.height / 2)}, kMute, 18);
         }
         return chosen;
     }
-    float dropdownWidth(const std::vector<std::string> &labels, float padding)
+    float dropdownWidth(const std::vector<std::string> &labels)
     {
         float width = 0;
         for (const std::string &label : labels)
             width = std::max(width, measure(F(fText), label));
-        return std::round(width + 2 * padding + u(24));
+        return std::round(width + u(48));
     }
 
     bool dropdownOpen(const std::string &id) { return g_popup.open && g_popup.id == id; }
@@ -290,37 +324,49 @@ namespace launcher
     {
         if (g_popup.open)
         {
-            box(g_popup.box, u(8), kLine, kRaised);
+            box(g_popup.box, u(kCorner), kRaised);
+            outline(g_popup.box, u(kCorner), kTrack);
             for (size_t i = 0; i < g_popup.labels.size(); ++i)
             {
-                const Rectangle item = snap({g_popup.box.x + u(4), g_popup.box.y + u(4) + u(kItem) * float(i), g_popup.box.width - u(8), u(kItem)});
+                const Rectangle item = snap({g_popup.box.x + u(5), g_popup.box.y + u(5) + u(kItem) * float(i), g_popup.box.width - u(10), u(kItem)});
                 if (CheckCollisionPointRec(in.mouse, item))
                 {
-                    box(item, u(6), kNone, kTrack);
+                    box(item, u(7), kTrack);
                     g_cursor = MOUSE_CURSOR_POINTING_HAND;
                 }
-                print(F(fText), g_popup.labels[i], item.x + u(10), item.y + item.height / 2, kText);
+                print(F(fText), g_popup.labels[i], item.x + u(12), item.y + item.height / 2, kText);
             }
+        }
+        else if (!g_tip.empty())
+        {
+            const float w = measure(F(fSmall), g_tip) + u(20), h = u(28), screenW = float(GetScreenWidth());
+            const float above = g_tipBox.y - h - u(6), x = std::clamp(g_tipBox.x + (g_tipBox.width - w) / 2, u(6), std::max(u(6), screenW - w - u(6)));
+            const Rectangle r = snap({x, above > 0 ? above : g_tipBox.y + g_tipBox.height + u(6), w, h});
+            box(r, u(7), kHover);
+            print(F(fSmall), g_tip, r.x + u(10), r.y + r.height / 2, kText);
         }
         static int cursor = MOUSE_CURSOR_DEFAULT;
         if (g_cursor != cursor) // raylib makes a new system cursor at each call
             SetMouseCursor(cursor = g_cursor);
     }
 
-    bool toggle(float x, float y, bool on)
+    bool toggle(const std::string &id, float x, float y, bool on)
     {
-        const Rectangle r = snap({x, y, u(38), u(22)});
+        const Rectangle r = snap({x, y, u(kToggleW), u(kToggleH)});
         if (g_draw)
         {
-            box(r, r.height / 2, kNone, on ? kRed : kTrack);
-            DrawCircleV({r.x + u(on ? 27.0f : 11.0f), r.y + r.height / 2}, u(8), on ? WHITE : kMute);
+            const float t = ease("toggle " + id, on ? 1.0f : 0.0f), inset = r.height / 2;
+            box(r, inset, mix(kTrack, kRed, t));
+            disc({r.x + inset + t * (r.width - 2 * inset), r.y + inset}, u(8), mix(kSoft, WHITE, t));
         }
         return hit(r);
     }
 
     namespace
     {
-        float segmentWidth(const std::string &label) { return std::round(measure(F(fText), label) + u(24)); }
+        constexpr float kSegment = 24; // around a segment's label
+
+        float segmentWidth(const std::string &label) { return std::round(measure(F(fText), label) + u(kSegment)); }
     }
 
     float segmentsWidth(const std::vector<std::string> &labels)
@@ -331,30 +377,62 @@ namespace launcher
         return width;
     }
 
-    int segments(float x, float y, const std::vector<std::string> &labels, int current)
+    int segments(const std::string &id, float x, float y, const std::vector<std::string> &labels, int current)
     {
-        box({x, y, segmentsWidth(labels), u(35)}, u(9), kLine, kBg);
-        int clicked = -1;
-        float cx = x + u(3);
-        for (int i = 0; i < int(labels.size()); ++i)
+        const Rectangle whole{x, y, segmentsWidth(labels), u(kControl)};
+        box(whole, u(kCorner), kWell);
+        outline(whole, u(kCorner), kLine);
+        std::vector<Rectangle> parts;
+        float left = x + u(3);
+        for (const std::string &label : labels)
         {
-            const std::string &label = labels[size_t(i)];
-            const Rectangle r = snap({cx, y + u(3), segmentWidth(label), u(29)});
-            if (i == current)
-                box(r, u(7), kNone, kTrack);
-            print(F(fText), label, r.x + u(12), r.y + r.height / 2, i == current ? kText : kMute);
-            if (hit(r))
-                clicked = i;
-            cx += r.width;
+            parts.push_back({left, y + u(3), segmentWidth(label), u(kControl - 6)});
+            left += parts.back().width;
+        }
+        if (g_draw && current >= 0) // the mark slides to the new choice
+        {
+            const Rectangle &on = parts[size_t(current)];
+            const float from = ease("segment " + id, on.x - x), width = ease("segment width " + id, on.width);
+            box({x + from, on.y, width, on.height}, u(kCorner - 3), kTrack);
+        }
+        int clicked = -1;
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            print(F(fText), labels[i], parts[i].x + u(kSegment / 2), parts[i].y + parts[i].height / 2, int(i) == current || hot(parts[i]) ? kText : kMute);
+            if (hit(parts[i]))
+                clicked = int(i);
         }
         return clicked;
+    }
+
+    float tabs(float x, float y, float w, const std::vector<std::string> &labels, size_t &current)
+    {
+        const float height = u(34), gap = u(4);
+        float left = x, top = y;
+        for (size_t i = 0; i < labels.size(); ++i)
+        {
+            const float width = std::round(measure(F(fText), labels[i]) + u(24));
+            if (left > x && left + width > x + w)
+                left = x, top += height + gap;
+            const Rectangle r = snap({left, top, width, height});
+            if (g_draw)
+            {
+                const bool on = i == current;
+                box(r, u(kCorner), on ? kRaised : mix(kNone, kSurface, glow(labels[i], hot(r))));
+                print(F(fText), labels[i], r.x + u(12), r.y + r.height / 2, on || hot(r) ? kText : kMute);
+            }
+            if (hit(r))
+                current = i;
+            left += width + gap;
+        }
+        return top + height - y;
     }
 
     bool dragging(const std::string &key) { return g_drag == key; }
 
     bool slider(const std::string &key, float x, float y, int low, int high, double &shown)
     {
-        const Rectangle track = snap({x, y + u(10.5f) - u(2), u(170), u(4)});
+        const Rectangle track = snap({x, y + u(kToggleH / 2 - 2), u(kSlider), u(4)});
         const auto at = [&](float mouseX) { return std::round(low + std::clamp((mouseX - track.x) / track.width, 0.0f, 1.0f) * float(high - low)); };
         bool released = false;
         if (g_drag == key && g_draw)
@@ -364,7 +442,7 @@ namespace launcher
             if (released)
                 g_drag.clear();
         }
-        else if (hit({track.x - u(8), y, track.width + u(16), u(21)}))
+        else if (hit({track.x - u(8), y, track.width + u(16), u(kToggleH)}))
         {
             g_drag = key;
             shown = at(in.mouse.x);
@@ -372,9 +450,10 @@ namespace launcher
         if (g_draw)
         {
             const float t = high > low ? std::clamp(float(shown - low) / float(high - low), 0.0f, 1.0f) : 0;
-            box(track, u(2), kNone, kTrack);
-            box({track.x, track.y, track.width * t, track.height}, u(2), kNone, kRed);
-            DrawCircleV({track.x + track.width * t, track.y + track.height / 2}, u(8), kRed);
+            const Vector2 knob{track.x + track.width * t, track.y + track.height / 2};
+            box(track, u(2), kTrack);
+            box({track.x, track.y, track.width * t, track.height}, u(2), kRed);
+            disc(knob, u(7) + u(1.5f) * glow(key, g_drag == key || hot({knob.x - u(9), knob.y - u(9), u(18), u(18)})), WHITE);
         }
         return released;
     }
@@ -399,21 +478,17 @@ namespace launcher
             g_dragFrom = scroll;
             g_dragMouse = in.mouse.y;
         }
-        box({thumb.x + u(2), thumb.y + u(2), thumb.width - u(4), thumb.height - u(4)}, u(3), kNone, g_drag == id || hot(thumb) ? kDone : kTrack);
+        box({thumb.x + u(2), thumb.y + u(2), thumb.width - u(4), thumb.height - u(4)}, u(3), g_drag == id || hot(thumb) ? kFaint : kTrack);
     }
 
-    float card(float x, float y, float w, std::string_view title, const Content &content, const CardLook &look)
+    float card(float x, float y, float w, std::string_view title, const Content &content, Color line)
     {
-        const auto inner = [&]() {
-            float h = u(17);
+        const float pad = u(kPad);
+        const auto inner = [&] {
+            float h = pad;
             if (!title.empty())
-            {
-                const float line = look.plainTitle ? u(21) : u(16.5f);
-                const std::string shown = look.plainTitle ? std::string(title) : upper(title);
-                print(F(look.plainTitle ? fBold : fHead), shown, x + u(19), y + h + line / 2, look.title, look.plainTitle ? 0 : std::round(u(1)));
-                h += line + u(12);
-            }
-            return h + content(x + u(19), y + h, w - u(38)) + u(19);
+                h += paragraph(F(fBold), title, x + pad, y + h, w - 2 * pad, kText) + u(10);
+            return h + content(x + pad, y + h, w - 2 * pad) + pad;
         };
         float height;
         {
@@ -422,9 +497,27 @@ namespace launcher
         }
         if (g_draw && visible(y, height))
         {
-            box({x, y, w, height}, u(12), look.border, kSurface);
+            box({x, y, w, height}, u(kCardCorner), kSurface);
+            outline({x, y, w, height}, u(kCardCorner), line);
             inner();
         }
+        return height;
+    }
+
+    float row(float x, float y, float w, std::string_view label, std::string_view help, float controlW, float controlH, const std::function<void(float x, float y)> &control)
+    {
+        const float whatW = w - controlW - u(24), gap = help.empty() ? 0 : u(2);
+        float labelH, whatH;
+        {
+            const Measuring measuring;
+            labelH = paragraph(F(fText), label, x, y, whatW, kText);
+            whatH = labelH + gap + (help.empty() ? 0 : paragraph(F(fSmall), help, x, y, whatW, kMute));
+        }
+        const float height = std::max(whatH, controlH), top = y + (height - whatH) / 2;
+        paragraph(F(fText), label, x, top, whatW, kText);
+        if (!help.empty())
+            paragraph(F(fSmall), help, x, top + labelH + gap, whatW, kMute);
+        control(x + w - controlW, y + (height - controlH) / 2);
         return height;
     }
 }

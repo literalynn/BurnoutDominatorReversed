@@ -23,11 +23,10 @@ namespace launcher
                 line.remove_prefix(from);
                 if (line.rfind("- ", 0) == 0)
                     line.remove_prefix(std::min(line.find_first_not_of(' ', 1), line.size()));
-                if (g_draw)
-                    DrawCircleV({std::round(x + u(7)), std::round(y + h + u(10.5f))}, u(2.5f), kLogText);
-                h += rich(runs(line), fText, fBold, x + u(18), y + h, w - u(18), u(21), kLogText, kText) + u(6);
+                disc({std::round(x + u(3)), std::round(y + h + lineHeight(F(fText)) / 2)}, u(2.5f), kFaint);
+                h += rich(runs(line), fText, x + u(18), y + h, w - u(18), kSoft, kText) + u(8);
             }
-            return h;
+            return h - u(8);
         }
     }
 
@@ -37,20 +36,23 @@ namespace launcher
         const Json &updates = g.state["updates"];
         const bool behind = updates["behind"].yes();
         const std::string_view check = tr("Check for updates"), update = tr("Update now");
-        const float updateX = x + buttonWidth(check) + u(8), noteX = updateX + buttonWidth(update) + u(14);
-        if (button(x, y, check))
-        {
-            g.note = tr("Checking...");
-            api("check-updates");
-        }
-        if (button(updateX, y, update, kPrimary, behind && !busy()))
-            act("update", "{}", [](const Json &) { g.nextPage = kConsole; });
-        print(F(fNote), g.note.empty() ? updates["note"].text : g.note, noteX, y + u(kControl / 2), kMute);
-        y += u(kControl + 12);
-        if (behind)
-            y += hint(tr("What the update brings"), x, y, w) + u(12);
+        const std::string &version = g.state["version"].text;
+        y += heading(tr("Updates"), {}, x, y, w) + u(20);
+        const float checkW = buttonWidth(check), updateW = behind ? buttonWidth(update) + u(kNear) : 0;
+        y += card(x, y, w, "", [&](float cx, float cy, float cw) {
+            return row(cx, cy, cw, version.empty() ? "Burnout Dominator Reversed" : "Version " + version, g.checking ? tr("Checking...") : std::string_view(updates["note"].text), checkW + updateW, u(kControl), [&](float bx, float by) {
+                if (button(bx, by, check, kPlain, !g.checking))
+                {
+                    g.checking = true;
+                    api("check-updates");
+                }
+                if (behind && button(bx + checkW + u(kNear), by, update, kPrimary, !busy()))
+                    act("update", "{}", [](const Json &) { go(kConsole); });
+            });
+        }, behind ? alpha(kRed, 0.55f) : kNone) + u(28);
+        y += paragraph(F(fBold), behind ? tr("What the update brings") : tr("What changed"), x, y, w, kText) + u(12);
         for (const Json &entry : (behind ? updates["new"] : g.state["changelog"]).items) // [version, text]
-            y += card(x, y, w, entry[0].text, [&](float cx, float cy, float cw) { return entryText(entry[1].text, cx, cy, cw); }, {kLine, kText, true}) + u(kGap);
-        return y - top;
+            y += card(x, y, w, entry[0].text, [&](float cx, float cy, float cw) { return entryText(entry[1].text, cx, cy, cw); }) + u(kGap);
+        return y - u(kGap) - top;
     }
 }

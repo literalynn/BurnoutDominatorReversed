@@ -38,58 +38,69 @@ namespace launcher
             return rows;
         }
 
-        void toolbar(float x, float y)
+        // Its buttons, against the right edge.
+        void toolbar(float right, float y)
         {
-            Console &console = g.console;
-            const auto next = [&](std::string_view label, Look look, bool enabled = true) {
-                const float at = x;
-                x += buttonWidth(label) + u(8);
-                return button(at, y, label, look, enabled);
+            const auto next = [&](std::string_view label, Icon symbol, bool enabled) {
+                right -= buttonWidth(label, symbol) + u(kNear);
+                return button(right + u(kNear), y, label, kPlain, enabled, symbol);
             };
-            if (next(tr("Stop"), kPlain, busy()))
+            Console &console = g.console;
+            if (busy() && next(tr("Stop"), iStop, true))
                 act("stop");
-            if (next(tr("Copy all"), kQuiet))
+            if (next(tr("Copy all"), iNone, !console.lines.empty()))
             {
                 std::string all;
                 for (const std::string &line : console.lines)
                     all += line + "\n";
                 SetClipboardText(all.c_str());
+                toast(std::string(tr("Copied.")));
             }
-            if (next(tr("Clear"), kQuiet))
+            if (next(tr("Clear"), iNone, !console.lines.empty()))
                 console.clear();
-            if (busy())
-                print(F(fNote), tr("{} running", g.state["running"].text) + ".", x + u(6), y + u(kControl / 2), kMute);
+        }
+
+        // The steps stand out from what they print, and what went wrong from both.
+        Color inkOf(const std::string &line)
+        {
+            if (line.starts_with("==") || line.starts_with("Running: "))
+                return kText;
+            return line.starts_with("ERROR") || line.find(" error ") != std::string::npos || line.find(": error:") != std::string::npos ? kRedHover : kMute;
         }
     }
 
     void consolePage(float x, float y, float w, float bottom)
     {
-        toolbar(x, y);
-        y += u(kControl + 12);
+        heading(tr("Console"), {}, x, y, w);
+        toolbar(x + w, y);
+        y += u(kControl + 16);
 
         Console &console = g.console;
         const Rectangle frame = snap({x, y, w, std::max(u(160), bottom - y)});
         const Rectangle text{frame.x + u(17), frame.y + u(15), frame.width - u(34) - u(6), frame.height - u(30)};
-        const float lineHeight = std::round(u(18));
+        const float step = std::round(u(18));
         const std::vector<Row> rows = rowsOf(console.lines, size_t(std::max(1.0f, std::floor(text.width / advanceOf(F(fMono), 'M')))));
-        const float content = float(rows.size()) * lineHeight, most = std::max(0.0f, content - text.height);
+        const float content = float(rows.size()) * step, most = std::max(0.0f, content - text.height);
         if (console.atEnd)
             console.scroll = most;
         const float before = console.scroll;
         if (in.free && in.wheel != 0 && CheckCollisionPointRec(in.mouse, frame))
-            console.scroll -= in.wheel * 3 * lineHeight;
-        box(frame, u(12), kLine, kLog);
+            console.scroll -= in.wheel * 3 * step;
+        box(frame, u(kCardCorner), kLog);
+        outline(frame, u(kCardCorner), kLine);
+        if (rows.empty())
+            paragraph(F(fText), tr("What the installation, the game and the updates print shows here."), frame.x + u(kPad), frame.y + frame.height / 2 - u(10), frame.width - u(2 * kPad), kFaint, true);
         scrollbar("log", {frame.x, text.y, frame.width - u(3), text.height}, content, console.scroll);
         if (console.scroll != before) // moved, by the wheel or its bar
             console.atEnd = console.scroll >= most - u(kNearEnd);
 
         pushClip({frame.x + 1, text.y, frame.width - 2, text.height});
-        for (size_t r = size_t(console.scroll / lineHeight); r < rows.size(); ++r)
+        for (size_t r = size_t(console.scroll / step); r < rows.size(); ++r)
         {
-            const float top = text.y + float(r) * lineHeight - console.scroll;
+            const float top = text.y + float(r) * step - console.scroll;
             if (top >= text.y + text.height)
                 break;
-            print(F(fMono), std::string_view(console.lines[rows[r].line]).substr(rows[r].from, rows[r].size), text.x, top + lineHeight / 2, kLogText);
+            print(F(fMono), std::string_view(console.lines[rows[r].line]).substr(rows[r].from, rows[r].size), text.x, top + step / 2, inkOf(console.lines[rows[r].line]));
         }
         popClip();
     }

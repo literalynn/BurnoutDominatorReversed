@@ -167,10 +167,17 @@ namespace sys
     void darkTitleBar(void *window)
     {
         const BOOL dark = TRUE;
-        const COLORREF caption = RGB(10, 10, 11), text = RGB(236, 236, 238); // the page's background and text
+        const COLORREF caption = RGB(10, 10, 11), text = RGB(240, 240, 242); // kBack and kText (theme.h)
         DwmSetWindowAttribute(static_cast<HWND>(window), DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
         DwmSetWindowAttribute(static_cast<HWND>(window), DWMWA_CAPTION_COLOR, &caption, sizeof(caption)); // Windows 11
         DwmSetWindowAttribute(static_cast<HWND>(window), DWMWA_TEXT_COLOR, &text, sizeof(text));
+    }
+
+    bool animations()
+    {
+        BOOL on = TRUE;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0);
+        return on != FALSE;
     }
 
     std::string programPath()
@@ -215,6 +222,7 @@ namespace sys
 
     void allowForeground() {}
     void darkTitleBar(void *) {}
+    bool animations() { return true; }
 
     std::string programPath()
     {
