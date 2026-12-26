@@ -44,6 +44,13 @@ jobs:
           ./build/burnout_overrides_tests
           ./build/vu1_native_tests
 
+      - name: Graphics engines
+        # The build above has the CPU renderer only; a player's has both Vulkan engines. Compiled and linked, not run: no GPU here.
+        run: |
+          if [ "${{ matrix.compiler }}" = "gcc" ]; then export CC=gcc CXX=g++; else export CC=clang CXX=clang++; fi
+          cmake -S . -B build/engines -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-msse4.1 -DCMAKE_CXX_FLAGS=-msse4.1 -DPS2X_GS_BACKEND=PARALLEL_GS -DPS2X_BUILD_STUDIO=OFF
+          cmake --build build/engines --target ps2x_tests
+
       - name: Launcher window
         # What BurnoutDominator.py builds on Linux, with the raylib the build above fetched.
         run: |
