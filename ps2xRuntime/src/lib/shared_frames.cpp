@@ -55,6 +55,12 @@ namespace ps2x::shared_frames
         g_hasLuid = true;
     }
 
+    bool inUse()
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        return g_active;
+    }
+
     int beginFrame()
     {
         std::lock_guard<std::mutex> lock(g_mutex);

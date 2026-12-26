@@ -306,9 +306,11 @@ public:
 	void *begin_host_vram_access();
 	void end_host_write_vram_access();
 
-	ScanoutResult vsync(const PrivRegisterState &priv, const VSyncInfo &info,
-	                    uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2,
-	                    const Vulkan::Image *promoted1, const Vulkan::Image *promoted2);
+	// [Burnout] The render thread records and submits the frame, then calls done with it: the front end goes on.
+	using ScanoutCallback = std::function<void (ScanoutResult &&)>;
+	void vsync(const PrivRegisterState &priv, const VSyncInfo &info,
+	           uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2,
+	           Vulkan::ImageHandle promoted1, Vulkan::ImageHandle promoted2, ScanoutCallback done);
 	bool vsync_can_skip(const PrivRegisterState &priv, const VSyncInfo &info) const;
 
 	static TexRect compute_effective_texture_rect(const TextureDescriptor &desc);
@@ -535,7 +537,7 @@ private:
 
 	FlushStats stats = {}, total_stats = {};
 	void check_flush_stats();
-	bool enable_timestamps = false;
+	std::atomic<bool> enable_timestamps{false}; // the render thread sets it, both read it
 
 	Vulkan::ImageHandle vsync_last_fields[4];
 	Vulkan::ImageHandle fastmad_deinterlace(Vulkan::CommandBuffer &cmd, const VSyncInfo &vsync);
@@ -592,8 +594,8 @@ private:
 	// renderer used to record and submit the Vulkan commands there too: about 40% of that thread's time
 	// (driver calls mostly). The calls that only record commands now queue their work, in order, for a
 	// thread of its own (GsRender); what the front end needs at once (texture images, CLUT instances,
-	// attribute memory, flush statistics, page tracker updates) stays on the calling thread. vsync and
-	// the rare calls that return something recorded run on the render thread while the caller waits.
+	// attribute memory, flush statistics, page tracker updates) stays on the calling thread. The rare
+	// calls that return something recorded run on the render thread while the caller waits.
 	using RenderTask = std::function<void ()>;
 	void defer(RenderTask task);
 	void run_sync(const RenderTask &task);
@@ -693,6 +695,6 @@ private:
 	void rt_invalidate_super_sampling_state(uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2);
 	ScanoutResult rt_vsync(const PrivRegisterState &priv, const VSyncInfo &info,
 	                       uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2,
-	                       const Vulkan::Image *promoted1, const Vulkan::Image *promoted2);
+	                       const Vulkan::Image *promoted1, const Vulkan::Image *promoted2, SubmitTask &submit);
 };
 }

@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -154,12 +155,16 @@ namespace parallel_backend
         // the next frame's commands.) Showing this frame when it landed within a bound (2 or
         // 8 ms) and the previous one otherwise repeated a frame and then skipped one: up to 3
         // judders a second in a race.
+        // paraLLEl-GS's render thread fills one in, behind the frame's last commands: `recorded` says
+        // when. A frame shared with the window (runtime/shared_frames.h) has no buffer; one that
+        // could not be made has no fence.
         struct Readback
         {
             std::shared_ptr<Vulkan::BufferHandle> buffer; // from readbackBuffers
             Vulkan::Fence fence;
             uint32_t width = 0, height = 0;
-            bool pending = false;
+            std::future<void> recorded;
+            bool pending = false; // to be returned by the next Present
         };
         Readback readbacks[2];
         unsigned readbackIndex = 0;
@@ -173,11 +178,9 @@ namespace parallel_backend
         // GsSubmit waited about 8% of a frame for the GPU on a 2-CU iGPU.
         bool deferred = false;
         int deferredReadback = -1;
-        // Frames shared with the window instead (runtime/shared_frames.h): an image a slot, and
-        // the last frame's copy, which the next Present waits for as it would for a readback.
-        bool shareFrames = false;
+        // Frames shared with the window instead (runtime/shared_frames.h): an image a slot.
+        std::atomic<bool> shareFrames{false};
         Vulkan::ImageHandle sharedImages[ps2x::shared_frames::kSlots];
-        Vulkan::Fence sharedCopy;
         int superSampling = 1; // the rate paraLLEl-GS renders at
 
         struct Lock
@@ -723,37 +726,31 @@ namespace parallel_backend
                     std::fclose(file);
                 }
             }
-            const ParallelGS::ScanoutResult scanout = gs.vsync(info);
+            const bool share = shareFrames && ps2x::shared_frames::inUse();
+            const unsigned submitted = readbackIndex;
+            Readback &current = readbacks[submitted], &previous = readbacks[submitted ^ 1u];
+            readbackIndex ^= 1u;
+            auto recorded = std::make_shared<std::promise<void>>();
+            current.recorded = recorded->get_future();
+            gs.vsync(info, [this, &current, recorded, share](ParallelGS::ScanoutResult &&scanout) {
+                current.buffer.reset(); // the frame before last's here, free unless a frame holds it
+                current.fence = {};
+                current.width = current.height = 0;
+                if (scanout.image && scanout.image->get_format() == VK_FORMAT_R8G8B8A8_UNORM)
+                {
+                    if (const int slot = share ? ps2x::shared_frames::beginFrame() : -1; slot >= 0)
+                        presentShared(slot, *scanout.image, current);
+                    else
+                        startReadback(*scanout.image, current);
+                }
+                recorded->set_value();
+            });
             if (gpuTimes && timestampsOn)
                 printGpuTimes();
-            if (!scanout.image || scanout.image->get_format() != VK_FORMAT_R8G8B8A8_UNORM)
-                return {};
-            if (const int slot = shareFrames ? ps2x::shared_frames::beginFrame() : -1; slot >= 0)
-                return presentShared(slot, *scanout.image);
 
-            const uint32_t width = scanout.image->get_width();
-            const uint32_t height = scanout.image->get_height();
-            const VkDeviceSize bytes = VkDeviceSize(width) * height * 4;
-            auto &device = vulkan.device;
-            const unsigned submitted = readbackIndex;
-            Readback &current = readbacks[readbackIndex];
-            current.buffer.reset(); // the previous frame's here, free unless a frame holds it
-            current.buffer = freeReadbackBuffer(bytes);
-
-            auto cmd = device.request_command_buffer();
-            cmd->copy_image_to_buffer(**current.buffer, *scanout.image, 0, {0, 0, 0}, {width, height, 1}, 0, 0,
-                                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1});
-            cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                         VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-            current.fence = {};
-            device.submit(cmd, &current.fence);
-            current.width = width;
-            current.height = height;
             current.pending = true;
-
-            Readback &previous = readbacks[readbackIndex ^ 1u];
-            readbackIndex ^= 1u;
-            if (ps2x::vblankRate() != 0u)
+            // A shared frame shows itself: waiting for the one before keeps the game within a frame of the GPU.
+            if (share || ps2x::vblankRate() != 0u)
             {
                 // No frame the first time at this rate: the frontend keeps the one it shows.
                 if (!previous.pending)
@@ -761,13 +758,29 @@ namespace parallel_backend
                 previous.pending = false;
                 return readBack(previous);
             }
-            current.pending = false;
+            current.pending = previous.pending = false;
             if (deferred)
             {
                 deferredReadback = int(submitted);
                 return {};
             }
             return readBack(current);
+        }
+
+        // On paraLLEl-GS's render thread, as presentShared.
+        void startReadback(const Vulkan::Image &scanout, Readback &readback)
+        {
+            auto &device = vulkan.device;
+            const uint32_t width = scanout.get_width(), height = scanout.get_height();
+            readback.buffer = freeReadbackBuffer(VkDeviceSize(width) * height * 4);
+            auto cmd = device.request_command_buffer();
+            cmd->copy_image_to_buffer(**readback.buffer, scanout, 0, {0, 0, 0}, {width, height, 1}, 0, 0,
+                                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1});
+            cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+            device.submit(cmd, &readback.fence);
+            readback.width = width;
+            readback.height = height;
         }
 
         // A buffer of that size that nothing but readbackBuffers holds, or a new one.
@@ -810,11 +823,16 @@ namespace parallel_backend
         // the fence makes the GPU's writes visible (non-coherent memory).
         PresentationFrame readBack(Readback &ready)
         {
-            auto &device = vulkan.device;
+            ready.recorded.wait();
+            if (!ready.fence)
+                return {};
             ready.fence->wait();
             PresentationFrame frame;
             frame.width = ready.width;
             frame.height = ready.height;
+            if (!ready.buffer) // shared: a size and no pixels
+                return frame;
+            auto &device = vulkan.device;
             const auto *mapped = static_cast<const uint8_t *>(device.map_host_buffer(**ready.buffer, Vulkan::MEMORY_ACCESS_READ_BIT));
             frame.view = std::shared_ptr<const uint8_t>(ready.buffer, mapped);
             gs_vulkan::printFrameHash(frame);
@@ -822,19 +840,16 @@ namespace parallel_backend
         }
 
         // The frame stays on the GPU: copied into the slot's image, which the window draws once
-        // the copy's semaphore is signalled. The frame returned has a size and no pixels.
-        PresentationFrame presentShared(int slot, const Vulkan::Image &scanout)
+        // the copy's semaphore is signalled.
+        void presentShared(int slot, const Vulkan::Image &scanout, Readback &readback)
         {
             auto &device = vulkan.device;
             const uint32_t width = scanout.get_width();
             const uint32_t height = scanout.get_height();
-            // Readbacks older than this frame, which a frame read back later must not return.
-            readbacks[0].pending = readbacks[1].pending = false;
             const auto giveUp = [&] {
                 ps2x::shared_frames::release(slot);
                 shareFrames = false; // readbacks from the next frame on
                 std::printf("[gs] frames go through host memory from now on: Vulkan cannot share them\n");
-                return PresentationFrame{};
             };
             Vulkan::ImageHandle &image = sharedImages[slot];
             if (!image || image->get_width() != width || image->get_height() != height)
@@ -885,13 +900,9 @@ namespace parallel_backend
                 return giveUp();
             ps2x::shared_frames::publish(slot, intptr_t(readyHandle.handle));
 
-            if (sharedCopy)
-                sharedCopy->wait();
-            sharedCopy = copied;
-            PresentationFrame frame;
-            frame.width = width;
-            frame.height = height;
-            return frame;
+            readback.fence = copied;
+            readback.width = width;
+            readback.height = height;
         }
 
         uint32_t ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const override

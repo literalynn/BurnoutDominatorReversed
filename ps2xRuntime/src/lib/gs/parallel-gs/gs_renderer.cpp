@@ -446,7 +446,7 @@ void GSRenderer::init_phase_lut(uint32_t sampling_rate_x_log2, uint32_t sampling
 	buffers.phase_lut = device->create_image(info, level_data);
 }
 
-// [Burnout] On the render thread, the caller waiting (see gs_renderer.hpp); likewise vsync and the timestamps.
+// [Burnout] On the render thread, the caller waiting (see gs_renderer.hpp); likewise the accumulated timestamps.
 void GSRenderer::invalidate_super_sampling_state(uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2)
 {
 	run_sync([&]() { rt_invalidate_super_sampling_state(sampling_rate_x_log2, sampling_rate_y_log2); });
@@ -1318,8 +1318,9 @@ GSRenderer::~GSRenderer()
 
 void GSRenderer::wait_timeline(uint64_t value)
 {
+	const bool timed = enable_timestamps && device;
 	Vulkan::QueryPoolHandle start_ts, end_ts;
-	if (enable_timestamps && device)
+	if (timed)
 		start_ts = device->write_calibrated_timestamp();
 
 	std::unique_lock<std::mutex> holder{timeline_lock};
@@ -1327,7 +1328,7 @@ void GSRenderer::wait_timeline(uint64_t value)
 		return timeline_value.load(std::memory_order_relaxed) >= value;
 	});
 
-	if (enable_timestamps && device)
+	if (timed)
 	{
 		end_ts = device->write_calibrated_timestamp();
 		device->register_time_interval("CPU", std::move(start_ts), std::move(end_ts), "wait-timeline");
@@ -1390,7 +1391,7 @@ void GSRenderer::flush_submit(uint64_t value)
 	defer([this, task, value]() { rt_flush_submit(*task, value); });
 }
 
-// A submission made by the render thread itself, the front end waiting (vsync and such).
+// A submission made by the render thread itself, the front end waiting.
 void GSRenderer::flush_submit_inline(uint64_t value)
 {
 	if (!device)
@@ -1571,7 +1572,7 @@ FlushStats GSRenderer::consume_flush_stats()
 
 void GSRenderer::set_enable_timestamps(bool enable)
 {
-	run_sync([&]() { enable_timestamps = enable; });
+	defer([this, enable]() { enable_timestamps = enable; });
 }
 
 double GSRenderer::get_accumulated_timestamps(TimestampType type) const
@@ -1677,7 +1678,8 @@ Vulkan::ImageHandle GSRenderer::create_cached_texture(const TextureDescriptor &d
 		return {};
 
 	Vulkan::QueryPoolHandle start_ts, end_ts;
-	if (enable_timestamps)
+	const bool timed = enable_timestamps;
+	if (timed)
 		start_ts = device->write_calibrated_timestamp();
 
 	assert(desc.rect.width && desc.rect.height);
@@ -1745,7 +1747,7 @@ Vulkan::ImageHandle GSRenderer::create_cached_texture(const TextureDescriptor &d
 	post_image_barriers.push_back(barrier);
 	texture_uploads.push_back({ img, desc });
 
-	if (enable_timestamps)
+	if (timed)
 	{
 		end_ts = device->write_calibrated_timestamp();
 		device->register_time_interval("CPU", std::move(start_ts), std::move(end_ts), "create-cached-texture");
@@ -4868,24 +4870,35 @@ bool GSRenderer::vsync_can_skip(const PrivRegisterState &priv, const VSyncInfo &
 	return !scanout_is_interlaced(priv, info);
 }
 
-ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &info,
-                                uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2,
-                                const Vulkan::Image *promoted1, const Vulkan::Image *promoted2)
+// [Burnout] The front end, which waited here for the render thread to record its whole frame, was idle for 40% of a race
+// at an unlimited frame rate.
+void GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &info,
+                       uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2,
+                       Vulkan::ImageHandle promoted1, Vulkan::ImageHandle promoted2, ScanoutCallback done)
 {
-	ScanoutResult result = {};
-	run_sync([&]() {
-		result = rt_vsync(priv, info, sampling_rate_x_log2, sampling_rate_y_log2, promoted1, promoted2);
-	});
-	return result;
+	if (!device)
+	{
+		done({});
+		return;
+	}
+
+	auto submit = std::make_shared<SubmitTask>(prepare_submit());
+	RenderTask task = [=]() {
+		done(rt_vsync(priv, info, sampling_rate_x_log2, sampling_rate_y_log2,
+		              promoted1.get(), promoted2.get(), *submit));
+	};
+
+	// EXTWRITE marks the pages it writes, for the front end to see.
+	if (priv.extwrite.WRITE)
+		run_sync(task);
+	else
+		defer(std::move(task));
 }
 
 ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInfo &info,
                                 uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2,
-                                const Vulkan::Image *promoted1, const Vulkan::Image *promoted2)
+                                const Vulkan::Image *promoted1, const Vulkan::Image *promoted2, SubmitTask &submit)
 {
-	if (!device)
-		return {};
-
 	// Assume that all pending operations have been flushed.
 	ensure_command_buffer(direct_cmd, Vulkan::CommandBuffer::Type::Generic);
 	auto &cmd = *direct_cmd;
@@ -5085,7 +5098,7 @@ ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInf
 	{
 		LOGW("Unknown video format.\n");
 		cmd.end_region();
-		flush_submit_inline(0);
+		rt_flush_submit(submit, 0);
 		return {};
 	}
 
@@ -5465,7 +5478,7 @@ ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInf
 			result.internal_height = result.image->get_height() >> (high_resolution_scanout ? scanout_scale_log2 : 0u);
 			result.double_strike = double_strike;
 
-			flush_submit_inline(0);
+			rt_flush_submit(submit, 0);
 			return result;
 		}
 	}
@@ -5764,7 +5777,7 @@ ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInf
 	result.interlace_phase = info.phase;
 	result.double_strike = double_strike;
 
-	flush_submit_inline(0);
+	rt_flush_submit(submit, 0);
 
 	if (enable_timestamps)
 	{

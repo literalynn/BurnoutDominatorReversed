@@ -5032,7 +5032,7 @@ void GSInterface::register_backbuffer_promotion_fbp(uint32_t fbp)
 	num_promoted_backbuffers++;
 }
 
-ScanoutResult GSInterface::vsync(const VSyncInfo &info_)
+void GSInterface::vsync(const VSyncInfo &info_, GSRenderer::ScanoutCallback done)
 {
 	auto info = info_;
 	auto ffmd = priv_registers.smode2.FFMD;
@@ -5045,18 +5045,19 @@ ScanoutResult GSInterface::vsync(const VSyncInfo &info_)
 		state_tracker.has_complex_scanmsk_timeout--;
 	}
 
-	const Vulkan::Image *promoted1 = nullptr;
-	const Vulkan::Image *promoted2 = nullptr;
+	Vulkan::ImageHandle promoted1, promoted2;
 	if (priv_registers.pmode.EN1)
 	{
 		auto *promoted = find_promoted_backbuffer(priv_registers.dispfb1.FBP);
-		promoted1 = promoted ? promoted->img.get() : nullptr;
+		if (promoted)
+			promoted1 = promoted->img;
 	}
 
 	if (priv_registers.pmode.EN2)
 	{
 		auto *promoted = find_promoted_backbuffer(priv_registers.dispfb2.FBP);
-		promoted2 = promoted ? promoted->img.get() : nullptr;
+		if (promoted)
+			promoted2 = promoted->img;
 	}
 
 	// If the promoted buffer looks like it was downsampled from a full frame, we can patch away FFMD
@@ -5081,11 +5082,10 @@ ScanoutResult GSInterface::vsync(const VSyncInfo &info_)
 	renderer.set_field_aware_super_sampling(render_pass.field_aware_rendering);
 
 
-	auto result = renderer.vsync(priv_registers, info,
-	                             sampling_rate_x_log2, sampling_rate_y_log2,
-								 promoted1, promoted2);
+	renderer.vsync(priv_registers, info, sampling_rate_x_log2, sampling_rate_y_log2,
+	               std::move(promoted1), std::move(promoted2), std::move(done));
 
-	if (hacks.backbuffer_promotion && result.image)
+	if (hacks.backbuffer_promotion)
 	{
 		if (priv_registers.pmode.EN1)
 			register_backbuffer_promotion_fbp(priv_registers.dispfb1.FBP);
@@ -5095,7 +5095,6 @@ ScanoutResult GSInterface::vsync(const VSyncInfo &info_)
 
 	// Restore FFMD state.
 	priv_registers.smode2.FFMD = ffmd;
-	return result;
 }
 
 bool GSInterface::vsync_can_skip(const VSyncInfo &info) const

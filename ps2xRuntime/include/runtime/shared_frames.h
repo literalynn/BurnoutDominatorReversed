@@ -13,6 +13,7 @@ namespace ps2x::shared_frames
 
     // GS backend.
     void setDeviceLuid(const uint8_t luid[8]); // its Vulkan device, which the window must share
+    bool inUse();                              // whether a window draws shared frames
     int beginFrame();                          // a slot to copy the frame into, or -1 (none, or not in use)
     // A new image for the slot. The window takes the memory handle and closes it.
     void setImage(int slot, intptr_t memory, uint64_t bytes, uint32_t width, uint32_t height);

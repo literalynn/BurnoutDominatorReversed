@@ -298,7 +298,8 @@ public:
 	GIFPath &get_gif_path(uint32_t path);
 	const GIFPath &get_gif_path(uint32_t path) const;
 
-	ScanoutResult vsync(const VSyncInfo &info);
+	// [Burnout] done gets the frame on the render thread, once it is submitted.
+	void vsync(const VSyncInfo &info, GSRenderer::ScanoutCallback done);
 	bool vsync_can_skip(const VSyncInfo &info) const;
 
 	FlushStats consume_flush_stats();
