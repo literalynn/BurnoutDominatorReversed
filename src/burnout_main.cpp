@@ -303,6 +303,12 @@ void continueFrequencySkip(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtim
     for (;;) {
         const int step = g_skip.step++;
         bool finished = true;
+        if (step == 3) { // the frame rate is set
+            burnout::rescaleWorldClock(rdram);
+            // When the stick last moved the car choice's camera, by the state's clock, which 0x215978 set back to 0.
+            // 0.0: not lately (0x2DC8E8).
+            std::memset(rdram + 0x1CF8084u, 0, sizeof(float));
+        }
         if (step == 0) // the video mode and the flag at 0x432E98 that the frame step reads
             finished = callGuest(rdram, ctx, runtime, 0x1B4B90u, 0x43E7C0u, g_skip.mode);
         else if (step == 1) {
@@ -349,6 +355,11 @@ void goToPage(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
         }
     };
     const uint32_t wanted = rate == "50" ? 2u : 0u; // 60 Hz for higher frame rates too
+    static bool unlimited = false;
+    if (unlimited != (rate == "unlimited")) { // at a fixed rate the GPU's time may not have been measured
+        unlimited = !unlimited;
+        burnout::forgetCapacity();
+    }
     const uint32_t asked = rate == "unlimited" ? burnout::unlimitedRate(burnout::raceCapacity(), burnout::menuCapacity(), ps2x::vblankRate()) : static_cast<uint32_t>(std::atoi(rate.c_str()));
     const uint32_t frameRate = asked > 60 ? asked : 0u;
     const auto hz = [](uint32_t mode, uint32_t perSecond) {
@@ -395,10 +406,14 @@ struct VideoEnd {
     __m128i a0, ra; // the update's call
 } g_videoEnd;
 
-bool videoShown(const uint8_t* rdram) {
+bool videoPlays(const uint8_t* rdram) {
     uint32_t state = 0;
     std::memcpy(&state, rdram + 0x43E1D4u, sizeof(state));
-    return state == 0x1Cu && rdram[0x43E1E0u] != 0u && rdram[0x43E1C8u] == 0u;
+    return state == 0x1Cu;
+}
+
+bool videoShown(const uint8_t* rdram) {
+    return videoPlays(rdram) && rdram[0x43E1E0u] != 0u && rdram[0x43E1C8u] == 0u;
 }
 
 void continueVideoEnd(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
@@ -435,6 +450,10 @@ void continueVideoEnd(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 }
 
 void videoUpdate(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    // A video advances by the frame time read when it opened (+0x7C, 0x19F070). The menus' background plays on
+    // across a change of refresh_rate, too fast or too slow: it takes this frame's (f12) instead.
+    if (videoPlays(rdram))
+        std::memcpy(rdram + 0x43E07Cu, &ctx->f[12], sizeof(ctx->f[12]));
     if (g_videoContinuation == 0 || !ps2x::videoSkipping() || !videoShown(rdram)) {
         g_videoUpdate(rdram, ctx, runtime);
         return;
@@ -669,11 +688,7 @@ int main(int argc, char** argv) {
         // 0x19EDD8 from a page's Video clip, played by 0x19F070/0x19E6A0, closed by 0x19F1B0):
         // +0x1D4 is 0x1C from its first frame until it ends or is stopped, and +0x1C8 is set
         // for the looping menu background (TVID\ABG.M2V), which never ends.
-        ps2x::setVideoCheck([](const uint8_t* rdram) {
-            uint32_t state = 0;
-            std::memcpy(&state, rdram + 0x43E1D4u, sizeof(state));
-            return state == 0x1Cu && rdram[0x43E1C8u] == 0u;
-        });
+        ps2x::setVideoCheck([](const uint8_t* rdram) { return videoPlays(rdram) && rdram[0x43E1C8u] == 0u; });
         // loadELF configures roots; apply our explicit mount afterwards.
         auto paths = PS2Runtime::getIoPaths();
         paths.cdImage = options.iso;

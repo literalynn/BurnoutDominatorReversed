@@ -238,12 +238,28 @@ bool closeTo(float value, float expected) {
     return std::fabs(value - expected) < 1e-5f;
 }
 
+// Stand-in for Apt's call 0x2462F0: records the dt it finds. When it runs the page logic (dt is a console step's), a
+// page that starts can change the VBlank rate, as goToPage does: 0x215978 sets the front end's steps, then dt.
+int g_pageRate = -1; // the page's rate, -1: no change
+void aptCall(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    std::memcpy(&g_seen.duration, rdram + 0x4915BC, sizeof(float));
+    if (g_pageRate < 0 || !closeTo(g_seen.duration, 1.0f / 30.0f))
+        return;
+    ps2x::setVBlankRate(static_cast<uint32_t>(g_pageRate));
+    setReg(*ctx, 4, 30);
+    g_ps2RecompiledFunctionTable[0x1E68A0 >> 2](rdram, ctx, runtime);
+    const float dt = 1.0f / static_cast<float>(getRegU32(ctx, 4));
+    std::memcpy(rdram + 0x4915BC, &dt, sizeof(dt));
+    g_pageRate = -1;
+}
+
 void testFrameRate() {
     constexpr uint32_t kSetRate = 0x1E68A0, kSetStep = 0x1E6668, kCamera = 0x169998, kPowf = 0x37C5A8,
-                       kMenuBox = 0x24A260, kVBlankCount = 0x1B9F80, kGovernor = 0x1E6728;
+                       kMenuBox = 0x24A260, kVBlankCount = 0x1B9F80, kGovernor = 0x1E6728, kApt = 0x2462F0;
     const auto runtime = std::make_unique<PS2Runtime>();
     for (const uint32_t address : {kSetRate, kSetStep, kCamera, kPowf, kMenuBox, kVBlankCount, kGovernor})
         runtime->registerFunction(address, &recordCall);
+    runtime->registerFunction(kApt, &aptCall);
     burnout::installFrameRate(*runtime);
     std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0);
     R5900Context ctx{};
@@ -263,7 +279,7 @@ void testFrameRate() {
     ps2x::setVBlankRate(0);
     setReg(ctx, 4, 60);
     call(kSetRate);
-    check(g_seen.a0 == 60 && floatAt(0x3C18C0) == 0.0f, "without a VBlank rate the step rate is the game's");
+    check(g_seen.a0 == 60 && floatAt(0x3C18C0) == 60.0f, "without a VBlank rate the step rate is the game's");
     call(kCamera);
     check(g_seen.palFlag == 0, "without a VBlank rate the camera keeps the 60 Hz branch");
     setReg(ctx, 6, 4);
@@ -315,6 +331,46 @@ void testFrameRate() {
         check(g_seen.a2 == steps, "a late frame of a race moves it on as far as at 60, in at most eight steps");
     }
 
+    // The menus at 240, then a page changes the rate from inside Apt's call.
+    ps2x::setVBlankRate(240);
+    setFloat(0x4915BC, 1.0f / 120.0f);
+    const auto aptStep = [&] {
+        ctx.f[12] = floatAt(0x4915BC);
+        call(kApt);
+    };
+    int consoleSteps = 0;
+    for (int step = 0; step < 120; ++step) {
+        aptStep();
+        consoleSteps += closeTo(g_seen.duration, 1.0f / 30.0f);
+        check(closeTo(floatAt(0x4915BC), 1.0f / 120.0f), "Apt's call leaves the front end its dt");
+    }
+    check(consoleSteps == 30, "Apt runs 30 console steps a second at 240");
+    for (const auto [page, dt, camera] : {std::tuple{480, 1.0f / 240.0f, 240.0f}, {120, 1.0f / 60.0f, 60.0f}, {480, 1.0f / 240.0f, 240.0f}, {0, 1.0f / 30.0f, 60.0f}}) {
+        g_pageRate = page;
+        for (int step = 0; step < 16 && g_pageRate >= 0; ++step)
+            aptStep();
+        check(g_pageRate < 0 && closeTo(floatAt(0x4915BC), dt) && floatAt(0x3C18C0) == camera,
+              "after a page that changes the rate, dt and the camera's rate are the new ones");
+    }
+
+    // The world's clock: 90 steps of 1/30 s, then the menus run 240 steps a second.
+    constexpr uint32_t kWorld = 0x1D1CBC0;
+    const auto word = [&](uint32_t address) { int32_t value = 0; std::memcpy(&value, rdram.data() + address, sizeof(value)); return value; };
+    setFloat(0x432F6C, 1.0f / 240.0f);
+    burnout::rescaleWorldClock(rdram.data());
+    check(word(kWorld) == 0 && word(kWorld + 0x10) == 0, "without a world its clock is left alone");
+    const int32_t steps = 90, share = 1, count = 2;
+    std::memcpy(rdram.data() + 0x3C4C10, &count, sizeof(count));
+    std::memcpy(rdram.data() + kWorld + 0x08, &steps, sizeof(steps));
+    setFloat(kWorld, 1.0f / 30.0f);
+    setFloat(kWorld + 0x24, 3.0f);
+    std::memcpy(rdram.data() + kWorld + 0x10, &steps, sizeof(steps));
+    std::memcpy(rdram.data() + kWorld + 0x1C, &share, sizeof(share));
+    burnout::rescaleWorldClock(rdram.data());
+    check(word(kWorld + 0x10) == 720 && closeTo(floatAt(kWorld), 1.0f / 240.0f) && closeTo(floatAt(kWorld + 0x20), 1.0f / 240.0f),
+          "the world's clock takes the new step and goes on from the same second");
+    check(word(kWorld + 0x18) == 2 && word(kWorld + 0x08) == 0, "the world's clock counts from the new step count");
+
     check(burnout::unlimitedRate(0.0, 0.0, 0) == 120, "an unlimited rate starts at 120");
     check(burnout::unlimitedRate(0.0, 800.0, 120) == 600, "then guesses from the menus");
     check(burnout::unlimitedRate(400.0, 900.0, 240) == 500, "then follows what the last race could draw, a quarter above");
@@ -325,7 +381,7 @@ void testFrameRate() {
           "a host too slow for the menus at 120 keeps the console's rate");
 
     ps2x::setVBlankRate(0);
-    for (const uint32_t address : {kSetRate, kSetStep, kCamera, kPowf, kMenuBox, kVBlankCount})
+    for (const uint32_t address : {kSetRate, kSetStep, kCamera, kPowf, kMenuBox, kVBlankCount, kApt})
         g_ps2RecompiledFunctionTable[address >> 2] = nullptr;
 }
 

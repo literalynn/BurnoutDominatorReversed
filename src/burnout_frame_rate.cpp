@@ -6,7 +6,8 @@
 // call the original function. The few places that assume 60 or 50 steps a second and change what
 // the player sees get the rate too, so the game moves as it does at 60 Hz (FINDINGS.md E021). The
 // front end's Apt movies keep the console's pace instead (FINDINGS.md E029).
-// Without a VBlank rate every wrapper only calls the original (the governor's still measures the host).
+// Without a VBlank rate every wrapper only calls the original (the governor's still measures the host, and the
+// camera's rate is put back to the game's 60).
 #include "burnout_frame_rate.h"
 
 #include "burnout_wrap.h"
@@ -25,6 +26,9 @@ namespace {
 constexpr uint32_t kPalFlag = 0x432E98;     // byte, 1 when the game runs at 50 Hz
 constexpr uint32_t kCameraRate = 0x3C18C0;  // 60.0f, read by the camera only
 constexpr uint32_t kStepSeconds = 0x4915BC; // dt, float
+constexpr uint32_t kRateStep = 0x432F6C;    // dt as 0x1E68A0 sets it; kStepSeconds is the copy in the game state's clock
+constexpr uint32_t kStepCount = 0x3C4C10;   // steps since 0x1E68A0, which sets it back to 0
+constexpr uint32_t kWorldClock = 0x1D1CBC0;
 constexpr uint32_t kGameState = 0x51B908;   // the state's class: 0x4C1B70 in a race, 0x4C1B38 in the front end
 
 PS2Runtime::RecompiledFunction g_setRate = nullptr;
@@ -49,6 +53,7 @@ uint32_t g_framesWithoutGpu = 0;
 
 // Apt's pace (aptStep): console steps since Apt last ran, in units of 1 / (steps a second).
 uint32_t g_aptElapsed = 0;
+uint32_t g_rateSets = 0;      // calls of setRate
 bool g_aptDue = true;         // this call of 0x2462F0 is a console step: Apt's frame and page logic run
 uint32_t g_aptLastInput = 0;  // the last pad input of the calls between two console steps
 
@@ -58,14 +63,17 @@ uint32_t consoleRate(const uint8_t* rdram) {
 
 // 0x1E68A0(a0 = steps a second) sets dt (0x432F6C) and the step in ms (0x432F68).
 void setRate(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    float cameraRate = 60.0f; // the game's own, put back when a higher rate ends
     if (const uint32_t rate = ps2x::vblankRate()) {
         const int32_t steps = static_cast<int32_t>(int64_t(GPR_S32(ctx, 4)) * rate / consoleRate(rdram));
         SET_GPR_S32(ctx, 4, steps);
         // The camera damps its motion round(60.0 * dt * steps this frame) times: once a step at
         // any rate with this, each one 60 / rate of the console's (power below).
-        const float perSecond = static_cast<float>(steps);
-        std::memcpy(rdram + kCameraRate, &perSecond, sizeof(perSecond));
+        cameraRate = static_cast<float>(steps);
     }
+    std::memcpy(rdram + kCameraRate, &cameraRate, sizeof(cameraRate));
+    ++g_rateSets;
+    g_aptElapsed = 0; // counted in the old rate's steps
     g_setRate(rdram, ctx, runtime);
 }
 
@@ -183,8 +191,11 @@ void aptStep(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     ctx->f[12] = consoleDt * static_cast<float>(consoleSteps);
     if (g_aptDue)
         std::memcpy(rdram + kStepSeconds, &consoleDt, sizeof(consoleDt)); // natives Update calls count dt
+    const uint32_t rateSets = g_rateSets;
     g_aptStep(rdram, ctx, runtime);
-    std::memcpy(rdram + kStepSeconds, &dt, sizeof(dt));
+    // A page that starts in this call can change refresh_rate (goToPage in burnout_main.cpp): dt is the new rate's then.
+    if (g_rateSets == rateSets)
+        std::memcpy(rdram + kStepSeconds, &dt, sizeof(dt));
 }
 
 // 0x248208(a0 = FEInputId, the word Apt's pages read the pad from) clears it, then stores the
@@ -228,6 +239,34 @@ uint32_t unlimitedRate(double race, double menu, uint32_t current) {
         return 60;
     const double wanted = std::clamp(std::min(race > 0.0 ? race * 1.25 : menu * 0.75, menu > 0.0 ? menu : 1000.0), 120.0, 1000.0);
     return std::abs(wanted - current) < current * 0.15 ? current : static_cast<uint32_t>(std::lround(wanted / 10.0)) * 10u;
+}
+
+// The world behind the menus has its own clock: dt at +0, taken when the world loads (0x316DE8), the steps run at +0x10
+// and the part of one at +0x14, the steps' share in slow motion at +0x1C, the time of a step at +0x20 and the seconds,
+// steps x dt (0x1E6A20), at +0x24. With the new dt it goes on from the same second. It counts from the step count at
+// +0x18, +0x08 steps later: both start again with that count, or the clock stands still until the count is back there.
+void rescaleWorldClock(uint8_t* rdram) {
+    uint8_t* const clock = rdram + kWorldClock;
+    float dt = 0.0f, seconds = 0.0f;
+    int32_t share = 0;
+    std::memcpy(&dt, rdram + kRateStep, sizeof(dt));
+    std::memcpy(&share, clock + 0x1C, sizeof(share));
+    std::memcpy(&seconds, clock + 0x24, sizeof(seconds));
+    if (dt <= 0.0f || share <= 0) // no world yet
+        return;
+    const int32_t steps = static_cast<int32_t>(std::lround(seconds / dt)), zero = 0;
+    const float stepSeconds = dt / static_cast<float>(share);
+    std::memcpy(clock, &dt, sizeof(dt));
+    std::memcpy(clock + 0x10, &steps, sizeof(steps));
+    std::memcpy(clock + 0x14, &zero, sizeof(zero));
+    std::memcpy(clock + 0x08, &zero, sizeof(zero));
+    std::memcpy(clock + 0x18, rdram + kStepCount, sizeof(uint32_t));
+    std::memcpy(clock + 0x20, &stepSeconds, sizeof(stepSeconds));
+}
+
+void forgetCapacity() {
+    g_raceCost = g_menuCost = {};
+    g_framesWithoutGpu = 0;
 }
 
 double raceCapacity() { return g_raceCost.capacity(); }
