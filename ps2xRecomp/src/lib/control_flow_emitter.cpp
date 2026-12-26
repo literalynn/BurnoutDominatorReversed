@@ -1,5 +1,6 @@
 #include "ps2recomp/Emitters/control_flow_emitter.h"
 
+#include "ps2recomp/Emitters/guest_pc_use.h"
 #include "ps2recomp/control_flow_utils.h"
 #include "ps2recomp/instructions.h"
 #include "ps2recomp/r5900_decoder.h"
@@ -131,11 +132,20 @@ namespace ps2recomp
             return;
         }
 
-        m_ss << fmt::format("{}ctx->pc = 0x{:X}u;\n", indent, delayPc());
-        m_ss << fmt::format("{}ctx->in_delay_slot = true;\n", indent);
-        m_ss << fmt::format("{}ctx->branch_pc = 0x{:X}u;\n", indent, branchPc());
-
         const std::string code = delaySlotCode();
+        const GuestPcUse pcUse = guestPcUse(code);
+        if (pcUse == GuestPcUse::Always)
+        {
+            m_ss << fmt::format("{}ctx->pc = 0x{:X}u;\n", indent, delayPc());
+            m_ss << fmt::format("{}ctx->in_delay_slot = true;\n", indent);
+            m_ss << fmt::format("{}ctx->branch_pc = 0x{:X}u;\n", indent, branchPc());
+        }
+        else if (pcUse == GuestPcUse::SlowAccess)
+        {
+            m_ss << indent << "{\n";
+            m_ss << fmt::format("{}const uint32_t guest_pc = 0x{:X}u, guest_branch_pc = 0x{:X}u;\n", indent, delayPc(), branchPc());
+        }
+
         std::istringstream lines(code);
         std::string line;
         while (std::getline(lines, line))
@@ -146,7 +156,14 @@ namespace ps2recomp
             }
         }
 
-        m_ss << fmt::format("{}ctx->in_delay_slot = false;\n", indent);
+        if (pcUse == GuestPcUse::Always)
+        {
+            m_ss << fmt::format("{}ctx->in_delay_slot = false;\n", indent);
+        }
+        else if (pcUse == GuestPcUse::SlowAccess)
+        {
+            m_ss << indent << "}\n";
+        }
     }
 
     void ControlFlowEmitter::emitResumeFromDelaySlotEntry()
@@ -177,7 +194,7 @@ namespace ps2recomp
         m_ss << fmt::format("{}ctx->pc = 0x{:X}u;\n", indent, target);
         if (target <= sourcePc && !isCallLikeEdge())
         {
-            m_ss << fmt::format("{}if (runtime->eeCheckpointDue()) {{\n", indent);
+            m_ss << fmt::format("{}if (Ps2BackEdge(runtime, 0x{:X}u)) {{\n", indent, target);
             m_ss << fmt::format("{}    return;\n", indent);
             m_ss << fmt::format("{}}}\n", indent);
         }
@@ -227,6 +244,18 @@ namespace ps2recomp
     void ControlFlowEmitter::emitExternalJumpDispatch(uint32_t target, StaticBranchKind kind, std::string_view indent)
     {
         const bool isCall = kind == StaticBranchKind::Call;
+        const std::vector<uint32_t> &callTargets = m_gen.m_callTargets;
+        const auto known = std::lower_bound(callTargets.begin(), callTargets.end(), target);
+        if (isCall && known != callTargets.end() && *known == target)
+        {
+            m_ss << indent << "if (Ps2CallDue(runtime)) { return; }\n";
+            m_ss << fmt::format("{}g_ps2CallTargets[{}](rdram, ctx, runtime); // {}\n",
+                                indent, known - callTargets.begin(), m_gen.getFunctionName(target));
+            m_ss << fmt::format("{}if (!Ps2CallReturned(ctx, runtime, 0x{:X}u, 0x{:X}u)) {{ return; }}\n",
+                                indent, target, fallthroughPc());
+            return;
+        }
+
         emitRuntimeBranchDispatch(fmt::format("0x{:X}u", target),
                                   branchPc(),
                                   isCall ? fallthroughPc() : 0u,
@@ -533,6 +562,7 @@ namespace ps2recomp
 
     void ControlFlowEmitter::emitFallbackInstruction()
     {
+        m_ss << fmt::format("    ctx->pc = 0x{:X}u;\n", branchPc());
         m_ss << "    " << m_gen.translateInstruction(m_branchInst) << "\n";
         emitDelaySlot("    ");
     }
@@ -545,16 +575,10 @@ namespace ps2recomp
         }
     }
 
-    void ControlFlowEmitter::emitFinalFallthrough()
-    {
-        m_ss << fmt::format("    ctx->pc = 0x{:X}u;\n", fallthroughPc());
-    }
-
     std::string ControlFlowEmitter::emit()
     {
         (void)m_function;
         emitResumeFromDelaySlotEntry();
-        m_ss << fmt::format("    ctx->pc = 0x{:X}u;\n", branchPc());
 
         if (m_branchInst.opcode == OPCODE_J || m_branchInst.opcode == OPCODE_JAL)
         {
@@ -575,7 +599,6 @@ namespace ps2recomp
         }
 
         emitFallthroughLabelIfNeeded();
-        emitFinalFallthrough();
         return m_ss.str();
     }
 }

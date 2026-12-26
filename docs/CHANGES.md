@@ -2,6 +2,20 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Guest calls without the dispatcher, and a clock charged in place (December 26, 2026)
+
+The translated code is generated again: every file of it changes.
+
+- `ps2xRuntime/include/runtime/ee_clock.h` (new; replaces `ee_count.h` and `ee_unwind.h`): the EE clock is a structure of its own, the first member of `PS2Runtime`. A guest call or a backward branch adds its cycles in place and compares them with `horizon`, the cycle from which a checkpoint may have something to do (the end of the time slice, the next event, the next device batch). It calls `EeScheduler::checkpointDue` only from there. Any thread stops the next checkpoint by storing 0 in `horizon`: `raiseCheckpoint()`, for posted events, stop requests and timer interrupts. The flag that says "return to the scheduler" was `thread_local`, a lookup after every guest call; it is a member of the clock.
+- `ps2xRecomp`: a JAL to a known function calls `g_ps2CallTargets[n]` directly instead of `dispatchGuestBranch`, which looked the address up. The table holds one entry per function start; `PS2Runtime::replaceFunction` updates it with the big one, so overrides and `--trace-calls` still see every call. A missing function goes through the same report as before. These calls no longer enter the history of call targets that such a report prints: it now holds indirect calls and jumps.
+- `ps2xRecomp/include/ps2recomp/Emitters/guest_pc_use.h` (new): the translated code stored `pc`, the delay-slot flag and the branch's address for every instruction that could trap. It now stores them only where it calls the runtime, and `READn`/`WRITEn` hand the address to their slow path, which stores it before an access that can raise an exception or wait.
+- COP0 Count is computed when the game reads it (`Ps2ReadCount`), not written at every checkpoint. It is one register for all threads: turning `keep_speed` on, or loading a state, took it up from the running thread's copy, which could be old. It now comes from the main thread's, the only one that reads it.
+- MOVZ and MOVN copy 64 bits, as on the R5900, and leave the upper half of the register; they copied all 128.
+- `cmake/Burnout.cmake`: with MSVC, three of the game's start-up functions (GCC's static initialisation, up to 15,600 lines each, run once) are compiled apart and without `/d2OptimizeHugeFunctions`. The largest took 175 s and 8 GB at the end of every installation, alone; it takes 29 s with the other files and 0.8 GB. The whole game builds in 200 s instead of 381 s (16 cores).
+- Checked in six deterministic scenes (race, crash replay, glacier, race start, results, car select) against the previous version: same GIF packets, and same EE memory but for 0 to 12 words in the upper halves of saved registers. With the old MOVZ and MOVN put back in the translated code, no word differs.
+- The game thread takes 10% less time in the deterministic race (2.96 s against 3.28 s, four runs each, alternated). The race itself takes 3.40 s instead of 3.49 s: the GS worker now sets most of its pace.
+- `ps2xTest`: the checkpoints' exact cycles at 60 and 120 Hz, events and stops from another thread, calls through both tables, pc and delay slot on slow accesses, Count across a save state. `PS2X_TEST_SHARD=i/n` shares the suite between processes (68 s instead of 147 s with eight).
+
 ## Cheaper checkpoints and scratchpad accesses (December 26, 2026)
 
 - `ps2xRuntime/src/lib/Kernel/EeScheduler.cpp`: `checkpointDue` runs about 80,000 times a VBlank, and the test for the declared polling loops, added since it was made short, was a call: it gave it a stack frame again. It now compares the pc with the range of the declared loops in place; a pc inside takes the whole path, which looks the loop up as before.

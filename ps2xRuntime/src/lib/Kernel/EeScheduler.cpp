@@ -4,14 +4,14 @@
 #include "ps2_log.h"
 #include "runtime/ps2_wait_stats.h"
 #include "runtime/host_settings.h"
-#include "runtime/ee_unwind.h"
 #include "ps2_runtime_macros.h"
 
 #include "runtime/ee_idle_loops.h"
-#include "runtime/ee_count.h"
 #include "runtime/vblank_rate.h"
 #include "runtime/host_sleep.h"
 #include "runtime/video_skip.h"
+#include "ps2x/iop/iop_subsystem.h"
+#include "ps2x/state_archive.h"
 
 #include <algorithm>
 #include <array>
@@ -249,8 +249,6 @@ namespace
     // time twice when the wait ended before the VBlank: the race ran up to 60%
     // fast.) Replays (BDR_DETERMINISTIC) count EE cycles only. Without keep_speed
     // Count is left alone (FINDINGS.md E019).
-    uint64_t g_countLagCycles = 0u;
-    bool g_countRuns = false;
     constexpr auto kCountStallLimit = std::chrono::milliseconds(250);
 
     uint64_t hostDurationToEeCycles(std::chrono::nanoseconds duration)
@@ -299,7 +297,7 @@ namespace
 }
 
 EeScheduler::EeScheduler(PS2Runtime &runtime)
-    : m_runtime(runtime)
+    : m_runtime(runtime), m_clock(runtime.eeClock), m_eeCycle(runtime.eeClock.cycle)
 {
 }
 
@@ -340,8 +338,9 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     m_insideInterrupt = false;
     m_pendingEeTimerInterrupts = 0u;
     m_eeCycle = 0u;
-    g_countLagCycles = 0u;
-    m_deviceCycleDebt = 0u;
+    m_clock.countLag = 0u;
+    m_clock.horizon.store(0u);
+    m_deviceCycle = 0u;
     m_sliceEndCycle = kDefaultTimeSliceCycles;
     m_stopRequested.store(false, std::memory_order_release);
     m_checkpointPending.store(false, std::memory_order_release);
@@ -582,7 +581,7 @@ void EeScheduler::run()
             m_insideInterrupt = !running->invocations.empty() && running->invocations.back().kind == GuestInvocationKind::Interrupt;
             m_guestExecuting.store(true, std::memory_order_release);
             const uint32_t dispatchedPc = context.pc;
-            ps2_ee_unwind::g_returningToScheduler = false;
+            m_clock.returning = false;
             if (g_dispatchHistoryEnabled)
             {
                 g_dispatchRecords[g_dispatchNext++ % kDispatchHistory] =
@@ -597,7 +596,7 @@ void EeScheduler::run()
             // on it: from generated code, dispatchGuestBranch returns to the caller. Run from here
             // (a checkpoint fell on the call, or a jump went to it), it returns to ra, or it would
             // run again forever: Burnout's pad RPC 0x80001302, 550,000 times a second.
-            if (context.pc == dispatchedPc && !ps2_ee_unwind::g_returningToScheduler &&
+            if (context.pc == dispatchedPc && !m_clock.returning &&
                 ps2_game_overrides::isBoundHandler(dispatchedPc))
             {
                 context.pc = getRegU32(&context, 31);
@@ -643,7 +642,7 @@ void EeScheduler::run()
 void EeScheduler::requestStop()
 {
     m_stopRequested.store(true, std::memory_order_release);
-    m_checkpointPending.store(true, std::memory_order_release);
+    raiseCheckpoint();
     m_eventCv.notify_all();
 }
 
@@ -658,7 +657,7 @@ void EeScheduler::postEvent(EeEvent event)
     {
         std::lock_guard lock(m_eventMutex);
         m_events.push_back(event);
-        m_checkpointPending.store(true, std::memory_order_release);
+        raiseCheckpoint();
     }
     m_eventCv.notify_one();
 }
@@ -701,62 +700,59 @@ namespace
     }
 }
 
-#if defined(_MSC_VER)
-__forceinline
-#else
-inline __attribute__((always_inline))
-#endif
+void EeScheduler::raiseCheckpoint() noexcept
+{
+    m_checkpointPending.store(true);
+    m_clock.horizon.store(0u);
+}
+
+void EeScheduler::updateHorizon() noexcept
+{
+    const uint32_t percent = g_eeCycleScalePercent.load(std::memory_order_relaxed);
+    m_clock.callCycles = static_cast<uint32_t>(scaledCycles(kGuestDispatchCycles, percent));
+    m_clock.loopCycles = static_cast<uint32_t>(scaledCycles(kGeneratedCheckpointCycles, percent));
+    m_clock.firstIdleLoop = g_firstIdleLoop;
+    m_clock.idleLoopSpan = g_idleLoopSpan;
+
+    const uint64_t deadline = m_nextDeadlineCycle.load();
+    const uint64_t horizon = std::min(m_sliceEndCycle, m_deviceCycle + kDeviceBatchCycles);
+    m_clock.horizon.store(deadline == 0u ? horizon : std::min(horizon, deadline));
+    // Another thread may have asked for a checkpoint since: its 0 must not be lost.
+    if (m_checkpointPending.load() || m_stopRequested.load() || m_nextDeadlineCycle.load() != deadline)
+        m_clock.horizon.store(0u);
+}
+
 void EeScheduler::chargeCycles(uint32_t cycles) noexcept
 {
-    const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
-    m_eeCycle += elapsed;
-    if (g_countRuns)
-    {
-        // currentThread()'s cache test in place: MSVC keeps that call out of line.
-        GuestThread *running = m_currentThreadId != 0 && m_currentThreadId == m_cachedThreadId ? m_cachedThread : currentThread();
-        if (running)
-            running->activeContext().cop0_count = static_cast<uint32_t>(m_eeCycle + g_countLagCycles);
-    }
-    m_deviceCycleDebt += elapsed;
-    if (m_deviceCycleDebt >= kDeviceBatchCycles) [[unlikely]]
+    m_eeCycle += std::max<uint64_t>(1u, cycles);
+    if (m_eeCycle - m_deviceCycle >= kDeviceBatchCycles)
     {
         flushDeviceCycles();
     }
     if (m_pendingEeTimerInterrupts != 0u)
     {
-        m_checkpointPending.store(true, std::memory_order_release);
+        raiseCheckpoint();
     }
 }
 
 void EeScheduler::flushDeviceCycles() noexcept
 {
-    const uint64_t debt = m_deviceCycleDebt;
-    m_deviceCycleDebt = 0u;
+    const uint64_t debt = m_eeCycle - m_deviceCycle;
+    m_deviceCycle = m_eeCycle;
     m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(debt);
+    if (m_pendingEeTimerInterrupts != 0u)
+        m_clock.horizon.store(0u);
     m_runtime.advanceIopEeCycles(debt);
 }
 
 bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 {
-    // Nearly always nothing is due and the whole path below only charges the cycles. That
-    // case is tested first and done here without a call, so this function needs no stack
-    // frame; anything else goes through the whole path, from its start.
+    // Nearly always nothing is due and the whole path only charges the cycles: that case is
+    // done here, as generated code does it (EeClock).
+    if ((!g_runningContext || g_runningContext->pc - g_firstIdleLoop >= g_idleLoopSpan) &&
+        m_clock.charge(scaledCycles(cycles, g_eeCycleScalePercent.load(std::memory_order_relaxed))))
     {
-        const uint64_t elapsed = scaledCycles(cycles, g_eeCycleScalePercent.load(std::memory_order_relaxed));
-        const uint64_t cycle = m_eeCycle + elapsed;
-        const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
-        if (m_deviceCycleDebt + elapsed < kDeviceBatchCycles && m_pendingEeTimerInterrupts == 0u &&
-            cycle < m_sliceEndCycle && (nextEventCycle == 0u || cycle < nextEventCycle) &&
-            (!g_countRuns || (m_currentThreadId != 0 && m_currentThreadId == m_cachedThreadId)) &&
-            !m_checkpointPending.load(std::memory_order_acquire) && !m_stopRequested.load(std::memory_order_acquire) &&
-            (!g_runningContext || g_runningContext->pc - g_firstIdleLoop >= g_idleLoopSpan))
-        {
-            m_eeCycle = cycle;
-            if (g_countRuns) // a cached id always has its thread
-                m_cachedThread->activeContext().cop0_count = static_cast<uint32_t>(cycle + g_countLagCycles);
-            m_deviceCycleDebt += elapsed;
-            return false;
-        }
+        return false;
     }
     return checkpointDueSlow(cycles);
 }
@@ -777,20 +773,21 @@ bool EeScheduler::checkpointDueSlow(uint32_t cycles) noexcept
     if (m_checkpointPending.load(std::memory_order_acquire) ||
         m_stopRequested.load(std::memory_order_acquire))
     {
-        ps2_ee_unwind::g_returningToScheduler = true;
+        m_clock.returning = true;
         return true;
     }
 
     const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
     if (nextEventCycle != 0u && m_eeCycle >= nextEventCycle)
     {
-        m_checkpointPending.store(true, std::memory_order_release);
-        ps2_ee_unwind::g_returningToScheduler = true;
+        raiseCheckpoint();
+        m_clock.returning = true;
         return true;
     }
 
     if (m_eeCycle < m_sliceEndCycle)
     {
+        updateHorizon();
         return false;
     }
 
@@ -799,22 +796,32 @@ bool EeScheduler::checkpointDueSlow(uint32_t cycles) noexcept
     {
         m_rescheduleRequested = true;
         m_timeSliceExpired = true;
-        ps2_ee_unwind::g_returningToScheduler = true;
+        m_clock.returning = true;
         return true;
     }
 
     renewTimeSlice();
+    updateHorizon();
     return false;
+}
+
+void EeScheduler::publishCount()
+{
+    if (GuestThread *main = m_clock.countRuns ? thread(kMainThreadId) : nullptr)
+        main->context.cop0_count = m_clock.count();
+}
+
+void EeScheduler::continueCount()
+{
+    // Count goes on from its last value, whatever its offset to the EE clock: after a state
+    // load, or when keep_speed is turned on again.
+    const GuestThread *main = thread(kMainThreadId);
+    if (main && !deterministicTiming())
+        m_clock.countLag = static_cast<uint32_t>(main->context.cop0_count - static_cast<uint32_t>(m_eeCycle));
 }
 
 namespace ps2x
 {
-    void continueGuestCount(const GuestThread *running, uint64_t eeCycle)
-    {
-        if (running && !deterministicTiming())
-            g_countLagCycles = static_cast<uint32_t>(running->activeContext().cop0_count - static_cast<uint32_t>(eeCycle));
-    }
-
     void setVBlankRate(uint32_t perSecond)
     {
         g_vblankRate.store(perSecond, std::memory_order_relaxed);
@@ -1595,7 +1602,7 @@ void EeScheduler::queueInvocation(GuestInvocation invocation)
     assertExecutor();
     invocation.sequence = ++m_invocationSequence;
     m_pendingInvocations.push_back(std::move(invocation));
-    m_checkpointPending.store(true, std::memory_order_release);
+    raiseCheckpoint();
 }
 
 [[noreturn]] void EeScheduler::invokeCurrent(GuestInvocation invocation)
@@ -2234,7 +2241,7 @@ void EeScheduler::requestPreemptionIfHigher(const GuestThread &readyThread, bool
     m_rescheduleRequested = true;
     if (interruptSafe || m_insideInterrupt)
     {
-        m_checkpointPending.store(true, std::memory_order_release);
+        raiseCheckpoint();
     }
 }
 
@@ -2298,7 +2305,8 @@ void EeScheduler::processPendingEvents()
         const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
         const bool cycleEventDue = nextEventCycle != 0u && m_eeCycle >= nextEventCycle;
         const bool pendingWork = !m_events.empty() || cycleEventDue || m_stopRequested.load(std::memory_order_acquire);
-        m_checkpointPending.store(pendingWork, std::memory_order_release);
+        m_checkpointPending.store(pendingWork);
+        m_clock.horizon.store(0u); // the next checkpoint looks again
     }
     applyPendingPreemption();
 }
@@ -2393,11 +2401,11 @@ void EeScheduler::processDueDeadlines()
                 // frames at once (the car and camera jumped). Let it lag one period at most.
                 const auto base = std::clamp(scheduled.hostDeadline, hostNow - period, hostNow);
                 const auto dropped = std::chrono::duration_cast<std::chrono::nanoseconds>((hostNow - period) - scheduled.hostDeadline);
-                if (g_countRuns && !deterministicTiming() && !m_fastForward &&
+                if (m_clock.countRuns && !deterministicTiming() && !m_fastForward &&
                     dropped > std::chrono::nanoseconds::zero() && dropped < kCountStallLimit)
                 {
                     const uint64_t lag = hostDurationToEeCycles(std::min<std::chrono::nanoseconds>(dropped, 2 * period));
-                    g_countLagCycles += lag;
+                    m_clock.countLag += lag;
                     // The IOP runs through the lag too: on a console it never waits for the EE's frames.
                     // Otherwise the SPU2 played at the emulated speed while the race kept its own, its
                     // sound time-stretched and, below half speed, broken up (GitHub issue 14).
@@ -2421,20 +2429,25 @@ void EeScheduler::processEvent(const EeEvent &event)
         break;
     case EeEventType::VBlankStart:
         ++m_vsyncTick;
-        if (ps2x::hostSettings().keepSpeed != g_countRuns)
+        publishCount();
+        if (ps2x::hostSettings().keepSpeed != m_clock.countRuns)
         {
-            g_countRuns = !g_countRuns;
-            if (g_countRuns)
-                ps2x::continueGuestCount(currentThread(), m_eeCycle);
+            m_clock.countRuns = !m_clock.countRuns;
+            if (m_clock.countRuns)
+                continueCount();
         }
         m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
-        // BDR_RDRAM_DUMP=vsync,file: EE RAM at that VSync tick, for offline inspection.
+        // BDR_RDRAM_DUMP=vsync,file: EE RAM at that VSync tick, then the IOP's part of a save
+        // state (its RAM, threads and SPU2), for offline inspection.
         if (static const char *dump = std::getenv("BDR_RDRAM_DUMP"); dump && std::strtoull(dump, nullptr, 10) == m_vsyncTick)
         {
             if (const char *path = std::strchr(dump, ','))
                 if (FILE *file = std::fopen(path + 1, "wb"))
                 {
                     std::fwrite(m_runtime.memory().getRDRAM(), 1, PS2_RAM_SIZE, file);
+                    ps2x::StateArchive iop = ps2x::StateArchive::writer();
+                    m_runtime.m_iopSubsystem->serialize(iop);
+                    std::fwrite(iop.data().data(), 1, iop.data().size(), file);
                     std::fclose(file);
                 }
         }
@@ -2630,7 +2643,7 @@ void EeScheduler::waitForEvent()
             accountCycles(step);
             remaining -= step;
         }
-        m_checkpointPending.store(true, std::memory_order_release);
+        raiseCheckpoint();
     }
 }
 
@@ -2650,7 +2663,8 @@ void EeScheduler::updateNextDeadline()
 {
     if (m_deadlines.empty())
     {
-        m_nextDeadlineCycle.store(0u, std::memory_order_release);
+        m_nextDeadlineCycle.store(0u);
+        m_clock.horizon.store(0u);
         return;
     }
     const auto it = std::min_element(m_deadlines.begin(), m_deadlines.end(),
@@ -2662,7 +2676,8 @@ void EeScheduler::updateNextDeadline()
                                          }
                                          return left.sequence < right.sequence;
                                      });
-    m_nextDeadlineCycle.store(it->deadlineCycle, std::memory_order_release);
+    m_nextDeadlineCycle.store(it->deadlineCycle);
+    m_clock.horizon.store(0u);
 }
 
 bool EeScheduler::hasReadyAtOrAbovePriority(int priority) const

@@ -9,10 +9,14 @@ extern const uint32_t g_ps2RecompiledFunctionTableEnd = PS2_RAM_SIZE;
 extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = (g_ps2RecompiledFunctionTableEnd - g_ps2RecompiledFunctionTableBase) >> 2;
 
 PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[g_ps2RecompiledFunctionTableSlotCount] = {};
+extern const uint32_t g_ps2CallTargetCount = 3u;
+extern const uint32_t g_ps2CallTargetAddresses[] = {0x3300u, 0x3400u, 0x3500u};
+PS2Runtime::RecompiledFunction g_ps2CallTargets[] = {nullptr, nullptr, nullptr};
 
 void reset_ps2_test_function_table()
 {
     std::fill(g_ps2RecompiledFunctionTable,
               g_ps2RecompiledFunctionTable + g_ps2RecompiledFunctionTableSlotCount,
               nullptr);
+    std::fill(g_ps2CallTargets, g_ps2CallTargets + g_ps2CallTargetCount, nullptr);
 }

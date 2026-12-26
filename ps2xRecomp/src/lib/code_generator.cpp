@@ -108,6 +108,12 @@ namespace ps2recomp
     void CodeGenerator::setRenamedFunctions(const std::unordered_map<uint32_t, std::string> &renames)
     {
         m_renamedFunctions = renames;
+        m_callTargets.clear();
+        for (const auto &[address, name] : renames)
+        {
+            m_callTargets.push_back(address);
+        }
+        std::sort(m_callTargets.begin(), m_callTargets.end());
     }
 
     void CodeGenerator::setBootstrapInfo(const BootstrapInfo &info)

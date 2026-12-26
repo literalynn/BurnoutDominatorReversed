@@ -1621,6 +1621,62 @@ void register_code_generator_tests()
                      "truncated trailing JAL must not degrade to comment-only output");
         });
 
+        tc.Run("JAL to a generated function calls it through the call target table", [](TestCase &t) {
+            Function func;
+            func.name = "caller";
+            func.start = 0xA000;
+            func.end = 0xA010;
+            func.isRecompiled = true;
+            func.isStub = false;
+
+            CodeGenerator gen({}, {});
+            gen.setRenamedFunctions({{0xB000u, "callee_0xb000"}, {0xA000u, "caller_0xa000"}});
+            const std::string generated = gen.generateFunction(
+                func, {makeJal(0xA000, 0xB000), makeNop(0xA004), makeJal(0xA008, 0xB004), makeNop(0xA00C)}, false);
+            printGeneratedCode("JAL to a generated function calls it through the call target table", generated);
+
+            const size_t due = generated.find("if (Ps2CallDue(runtime)) { return; }");
+            const size_t call = generated.find("g_ps2CallTargets[1](rdram, ctx, runtime); // callee_0xb000");
+            const size_t returned = generated.find("if (!Ps2CallReturned(ctx, runtime, 0xB000u, 0xA008u)) { return; }");
+            t.IsTrue(generated.find("ctx->pc = 0xB000u;") < due && due < call && call < returned && returned != std::string::npos,
+                     "the call publishes its target, charges its cycles, calls and checks the return, in this order");
+            t.IsTrue(generated.find("runtime->dispatchGuestBranch(rdram, ctx, 0xB004u") != std::string::npos,
+                     "a JAL inside a function still goes through the runtime");
+
+            const std::string registration = gen.generateFunctionRegistration({func}, {});
+            t.IsTrue(registration.find("g_ps2CallTargetCount = 2u;") != std::string::npos &&
+                         registration.find("    0xa000u,\n    0xb000u,\n") != std::string::npos &&
+                         registration.find("    caller_0xa000,\n    callee_0xb000,\n") != std::string::npos,
+                     "the table lists the functions by address");
+        });
+
+        tc.Run("only code that can trap says where it is", [](TestCase &t) {
+            Function func;
+            func.name = "lazy_pc";
+            func.start = 0xC000;
+            func.end = 0xC018;
+            func.isRecompiled = true;
+            func.isStub = false;
+
+            CodeGenerator gen({}, {});
+            const std::string generated = gen.generateFunction(
+                func,
+                {makeAddiu(0xC000, 2, 3, 4), makeLw(0xC004, 5, 4, 8), makeSyscall(0xC008), makeJr(0xC00C, 31),
+                 makeSw(0xC010, 5, 4, 8), makeAddiu(0xC014, 2, 2, 1)},
+                false);
+            printGeneratedCode("only code that can trap says where it is", generated);
+
+            t.IsTrue(generated.find("0xc000u;") == std::string::npos && generated.find("0xC000u;") == std::string::npos,
+                     "arithmetic on registers does not");
+            t.IsTrue(generated.find("{ const uint32_t guest_pc = 0xc004u; ") != std::string::npos,
+                     "a load hands its address to the slow path");
+            t.IsTrue(generated.find("ctx->pc = 0xc008u;") != std::string::npos, "a system call publishes it");
+            t.IsTrue(generated.find("const uint32_t guest_pc = 0xC010u, guest_branch_pc = 0xC00Cu;") != std::string::npos,
+                     "a store in a delay slot hands its branch over too");
+            t.IsTrue(generated.find("ctx->pc = 0xc018u;") != std::string::npos,
+                     "running off the end publishes the next address");
+        });
+
         tc.Run("JAL to internal target becomes goto", [](TestCase &t) {
             Function func;
             func.name = "jal_internal";
@@ -1735,7 +1791,7 @@ void register_code_generator_tests()
                      "mid-function backward loop head should be re-enterable after returning to the dispatcher");
             t.IsTrue(generated.find("ctx->pc = 0x1104u;") != std::string::npos,
                      "backward internal branch should preserve the loop target in ctx->pc");
-            t.IsTrue(generated.find("if (runtime->eeCheckpointDue()) {") != std::string::npos,
+            t.IsTrue(generated.find("if (Ps2BackEdge(runtime, 0x1104u)) {") != std::string::npos,
                      "backward internal branch should consult the EE event checkpoint before re-entering the loop");
             t.IsTrue(generated.find("return;") != std::string::npos,
                      "backward internal branch should return to the dispatcher when the runtime preemption policy requests it");

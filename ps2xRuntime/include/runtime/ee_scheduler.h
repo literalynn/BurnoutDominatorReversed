@@ -269,8 +269,8 @@ public:
     static constexpr int kLastThreadId = 255;
     static constexpr int kPriorityCount = 128;
     static constexpr uint64_t kEeClockHz = 294912000ull;
-    static constexpr uint32_t kGeneratedCheckpointCycles = 32u;
-    static constexpr uint32_t kGuestDispatchCycles = 8u;
+    static constexpr uint32_t kGeneratedCheckpointCycles = EeClock::kLoopCycles;
+    static constexpr uint32_t kGuestDispatchCycles = EeClock::kCallCycles;
     static constexpr uint64_t kDefaultTimeSliceCycles = 65536ull;
     // The IOP and the EE timers are advanced in batches of this many EE cycles
     // (about 7 us). Guest dispatch charges 8 cycles at a time; running the IOP
@@ -412,9 +412,16 @@ private:
     void updateNextDeadline();
     [[nodiscard]] bool hasReadyAtOrAbovePriority(int priority) const;
     void renewTimeSlice();
-    // accountCycles' work, inlined into checkpointDue (reached about 80,000 times a VBlank).
     void chargeCycles(uint32_t cycles) noexcept;
     void flushDeviceCycles() noexcept;
+    // Sends the next checkpoint to checkpointDueSlow; any thread may ask for it.
+    void raiseCheckpoint() noexcept;
+    // Sets how far generated code may charge its cycles without looking at anything else.
+    void updateHorizon() noexcept;
+    // COP0 Count, one register for all threads, from the clock to the main thread's context and
+    // back (EeClock::countRuns): the running thread's own copy may be much older.
+    void publishCount();
+    void continueCount();
     // checkpointDue's whole work, for the checkpoints where something is due.
     [[nodiscard]] bool checkpointDueSlow(uint32_t cycles) noexcept;
     [[nodiscard]] static bool hasGeneratedFunction(uint32_t address) noexcept;
@@ -454,8 +461,9 @@ private:
     bool m_timeSliceExpired = false;
     bool m_insideInterrupt = false;
     uint32_t m_pendingEeTimerInterrupts = 0;
-    uint64_t m_eeCycle = 0;
-    uint64_t m_deviceCycleDebt = 0; // EE cycles accounted but not yet given to the timers and the IOP
+    EeClock &m_clock; // the runtime's, where generated code finds it
+    uint64_t &m_eeCycle;
+    uint64_t m_deviceCycle = 0; // the timers and the IOP were given the EE cycles up to here
     uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
     std::thread::id m_executorThread{};
     std::atomic<bool> m_running{false};

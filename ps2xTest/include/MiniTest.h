@@ -1,4 +1,6 @@
 #pragma once
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <string>
 #include <vector>
@@ -125,6 +127,18 @@ public:
         int failedCount = 0;
         int totalTests = 0;
 
+        // PS2X_TEST_SHARD=2/8 runs the tests 2, 10, 18... so that eight processes, 0/8 to 7/8,
+        // share the whole suite.
+        int shard = 0, shards = 1, index = 0;
+        if (const char* value = std::getenv("PS2X_TEST_SHARD"))
+        {
+            if (std::sscanf(value, "%d/%d", &shard, &shards) != 2 || shards < 1 || shard < 0 || shard >= shards)
+            {
+                std::cerr << "PS2X_TEST_SHARD must be like 2/8" << std::endl;
+                return 1;
+            }
+        }
+
         for (auto& c : m_cases)
         {
             const std::string& suiteName = c.first;
@@ -144,6 +158,11 @@ public:
             {
                 const std::string& testName = cc.first;
                 const TestRunnerCallback& testFn = cc.second;
+
+                if (index++ % shards != shard)
+                {
+                    continue;
+                }
 
                 totalTests++;
                 testCase.ClearFailures();

@@ -1,4 +1,5 @@
 #include "ps2recomp/Emitters/function_emitter.h"
+#include "ps2recomp/Emitters/guest_pc_use.h"
 #include "ps2recomp/code_generator.h"
 #include "ps2recomp/gif_dma_kick_analyzer.h"
 #include "ps2recomp/instructions.h"
@@ -90,7 +91,7 @@ namespace ps2recomp
         ss << "\n";
         if (!resumeTargets.empty())
         {
-            ss << "    switch (ctx->pc) {\n";
+            ss << "    if (ctx->pc != 0x" << std::hex << function.start << std::dec << "u) switch (ctx->pc) {\n";
             for (uint32_t target : resumeTargets)
             {
                 ss << "        case 0x" << std::hex << target << "u: goto label_" << target << ";\n"
@@ -99,16 +100,12 @@ namespace ps2recomp
             ss << "        default: break;\n";
             ss << "    }\n\n";
         }
-        ss << "    ctx->pc = 0x" << std::hex << function.start << "u;\n"
-           << std::dec;
-        ss << "\n";
-
-        bool lastInstructionWasControlFlow = false;
+        uint32_t endPc = function.end;
 
         for (size_t i = 0; i < instructions.size(); ++i)
         {
             const Instruction &inst = instructions[i];
-            lastInstructionWasControlFlow = inst.hasDelaySlot;
+            endPc = inst.hasDelaySlot ? inst.address + 8u : function.end;
 
             if (internalTargets.contains(inst.address))
             {
@@ -200,10 +197,23 @@ namespace ps2recomp
                         continue;
                     }
 
-                    ss << "    ctx->pc = 0x" << std::hex << inst.address << "u;\n"
-                       << std::dec;
                     const MemoryAccessHint memoryHint = resolveMemoryAccessHint(inst, constantRegisters);
-                    ss << "    " << cg.translateInstruction(inst, memoryHint);
+                    const std::string code = cg.translateInstruction(inst, memoryHint);
+                    const GuestPcUse pcUse = guestPcUse(code);
+                    if (pcUse == GuestPcUse::Always)
+                    {
+                        ss << "    ctx->pc = 0x" << std::hex << inst.address << "u;\n"
+                           << std::dec;
+                    }
+                    if (pcUse == GuestPcUse::SlowAccess)
+                    {
+                        ss << "    { const uint32_t guest_pc = 0x" << std::hex << inst.address << "u; " << std::dec
+                           << code << " }";
+                    }
+                    else
+                    {
+                        ss << "    " << code;
+                    }
                     if (inst.isMmio)
                     {
                         ss << " // MMIO: 0x" << std::hex << inst.mmioAddress << std::dec;
@@ -226,10 +236,10 @@ namespace ps2recomp
             }
         }
 
-        // Fallthrough with no terminating branch: publish the next PC so the EE dispatcher does not re-enter this function.
-        if (!instructions.empty() && !lastInstructionWasControlFlow)
+        // Off the end of the function: publish the next PC so the EE dispatcher does not re-enter it.
+        if (!instructions.empty())
         {
-            ss << "    ctx->pc = 0x" << std::hex << function.end << "u;\n"
+            ss << "    ctx->pc = 0x" << std::hex << endPc << "u;\n"
                << std::dec;
         }
 

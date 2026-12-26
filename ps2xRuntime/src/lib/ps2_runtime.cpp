@@ -11,7 +11,6 @@
 #include "runtime/ee_scheduler.h"
 #include "runtime/gs_worker.h"
 #include "runtime/ps2_wait_stats.h"
-#include "runtime/ee_unwind.h"
 #include "ThreadNaming.h"
 #include "Kernel/Stubs/Audio.h"
 #include "Kernel/Stubs/GS.h"
@@ -1234,6 +1233,19 @@ namespace
         slot = offset >> 2;
         return slot < g_ps2RecompiledFunctionTableSlotCount;
     }
+
+    // In g_ps2CallTargets for a function without code: reports the call as dispatchGuestBranch
+    // does, and sends the callers back to the scheduler.
+    void missingCallTarget(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t target = ctx->pc;
+        const uint32_t returnPc = getRegU32(ctx, 31);
+        runtime->reportMissingFunction(rdram, ctx, target, returnPc - 8u, PS2Runtime::GuestBranchKind::DirectCall, "JAL");
+        if (runtime->missingFunctionPolicy() == PS2Runtime::MissingFunctionPolicy::SkipCallDebug)
+            ctx->pc = returnPc;
+        else
+            runtime->eeClock.returning = true;
+    }
 }
 
 bool PS2Runtime::replaceFunction(uint32_t address, RecompiledFunction func)
@@ -1249,6 +1261,9 @@ bool PS2Runtime::replaceFunction(uint32_t address, RecompiledFunction func)
     }
 
     g_ps2RecompiledFunctionTable[slot] = func;
+    const uint32_t *const targets = g_ps2CallTargetAddresses, *const end = targets + g_ps2CallTargetCount;
+    if (const uint32_t *const target = std::lower_bound(targets, end, address); target != end && *target == address)
+        g_ps2CallTargets[target - targets] = func ? func : &missingCallTarget;
     return true;
 }
 
@@ -1548,7 +1563,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     const uint32_t entryPc = ctx->pc;
     targetFn(rdram, ctx, this);
 
-    if (isStopRequested() || ctx->pc == 0u || ps2_ee_unwind::g_returningToScheduler)
+    if (isStopRequested() || ctx->pc == 0u || eeClock.returning)
     {
         return false;
     }

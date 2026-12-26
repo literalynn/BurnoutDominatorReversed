@@ -356,11 +356,24 @@ static inline bool Ps2IsScratchpadQuad(uint32_t addr)
     return addr - PS2_SCRATCHPAD_BASE < PS2_SCRATCHPAD_SIZE && (addr & 15u) == 0u;
 }
 
-PS2_MEMORY_SLOW inline __m128i Ps2SlowRead128(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr)
+// The value in a register: MSVC passes it by address otherwise.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define PS2_VECTORCALL __vectorcall
+#else
+#define PS2_VECTORCALL
+#endif
+
+PS2_MEMORY_SLOW inline __m128i PS2_VECTORCALL Ps2OtherRead128(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr)
+{
+    return PS2Runtime::isSpecialAddress(addr) ? runtime->Load128(rdram, ctx, addr) : Ps2FastRead128(rdram, addr);
+}
+
+// The rest apart, in a tail call: these two need no stack frame.
+PS2_MEMORY_SLOW inline __m128i PS2_VECTORCALL Ps2SlowRead128(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr)
 {
     if (Ps2IsScratchpadQuad(addr))
         return _mm_loadu_si128(reinterpret_cast<const __m128i *>(runtime->memory().getScratchpad() + (addr - PS2_SCRATCHPAD_BASE)));
-    return PS2Runtime::isSpecialAddress(addr) ? runtime->Load128(rdram, ctx, addr) : Ps2FastRead128(rdram, addr);
+    return Ps2OtherRead128(rdram, ctx, runtime, addr);
 }
 
 #define PS2_SLOW_STORE(Name, Type, Store, Fast, Op, Lo, Hi)                                       \
@@ -380,11 +393,9 @@ PS2_SLOW_STORE(Ps2SlowWrite32, uint32_t, Store32, Ps2FastWrite32, "WRITE32", val
 PS2_SLOW_STORE(Ps2SlowWrite64, uint64_t, Store64, Ps2FastWrite64, "WRITE64", value, 0u)
 #undef PS2_SLOW_STORE
 
-PS2_MEMORY_SLOW inline void Ps2SlowWrite128(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr, __m128i value)
+PS2_MEMORY_SLOW inline void PS2_VECTORCALL Ps2OtherWrite128(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr, __m128i value)
 {
-    if (Ps2IsScratchpadQuad(addr))
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(runtime->memory().getScratchpad() + (addr - PS2_SCRATCHPAD_BASE)), value);
-    else if (PS2Runtime::isSpecialAddress(addr))
+    if (PS2Runtime::isSpecialAddress(addr))
         runtime->Store128(rdram, ctx, addr, value);
     else
     {
@@ -394,16 +405,51 @@ PS2_MEMORY_SLOW inline void Ps2SlowWrite128(uint8_t *rdram, R5900Context *ctx, P
     }
 }
 
+PS2_MEMORY_SLOW inline void PS2_VECTORCALL Ps2SlowWrite128(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr, __m128i value)
+{
+    if (Ps2IsScratchpadQuad(addr))
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(runtime->memory().getScratchpad() + (addr - PS2_SCRATCHPAD_BASE)), value);
+    else
+        Ps2OtherWrite128(rdram, ctx, runtime, addr, value);
+}
+
+// Where an instruction is, for the exception its memory access may raise: generated code declares
+// these around it (the second in a branch delay slot only), and the context gets them only on
+// the slow path. 0 leaves the context as it is.
+inline constexpr uint32_t guest_pc = 0u;
+inline constexpr uint32_t guest_branch_pc = 0u;
+
+PS2_MEMORY_INLINE void Ps2EnterSlowAccess(R5900Context *ctx, uint32_t pc, uint32_t branchPc)
+{
+    if (pc != 0u)
+        ctx->pc = pc;
+    if (branchPc != 0u)
+    {
+        ctx->in_delay_slot = true;
+        ctx->branch_pc = branchPc;
+    }
+}
+
+PS2_MEMORY_INLINE void Ps2LeaveSlowAccess(R5900Context *ctx, uint32_t branchPc)
+{
+    if (branchPc != 0u)
+        ctx->in_delay_slot = false;
+}
+
 #define PS2_LOAD(Name, Type, Slow)                                                                \
-    PS2_MEMORY_INLINE Type Name(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr) \
+    PS2_MEMORY_INLINE Type Name(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr, \
+                                uint32_t pc = 0u, uint32_t branchPc = 0u)                         \
     {                                                                                             \
+        Type value;                                                                               \
         if (addr <= PS2_RAM_SIZE - sizeof(Type)) [[likely]]                                       \
         {                                                                                         \
-            Type value;                                                                           \
             std::memcpy(&value, rdram + addr, sizeof(Type));                                      \
             return value;                                                                         \
         }                                                                                         \
-        return Slow(rdram, ctx, runtime, addr);                                                   \
+        Ps2EnterSlowAccess(ctx, pc, branchPc);                                                    \
+        value = Slow(rdram, ctx, runtime, addr);                                                  \
+        Ps2LeaveSlowAccess(ctx, branchPc);                                                        \
+        return value;                                                                             \
     }
 PS2_LOAD(Ps2Read8, uint8_t, Ps2SlowRead8)
 PS2_LOAD(Ps2Read16, uint16_t, Ps2SlowRead16)
@@ -413,14 +459,17 @@ PS2_LOAD(Ps2Read128, __m128i, Ps2SlowRead128)
 #undef PS2_LOAD
 
 #define PS2_STORE(Name, Type, Slow)                                                               \
-    PS2_MEMORY_INLINE void Name(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr, Type value) \
+    PS2_MEMORY_INLINE void Name(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr, Type value, \
+                                uint32_t pc = 0u, uint32_t branchPc = 0u)                         \
     {                                                                                             \
         if (addr <= PS2_RAM_SIZE - sizeof(Type)) [[likely]]                                       \
         {                                                                                         \
             std::memcpy(rdram + addr, &value, sizeof(Type));                                      \
             return;                                                                               \
         }                                                                                         \
+        Ps2EnterSlowAccess(ctx, pc, branchPc);                                                    \
         Slow(rdram, ctx, runtime, addr, value);                                                   \
+        Ps2LeaveSlowAccess(ctx, branchPc);                                                        \
     }
 PS2_STORE(Ps2Write8, uint8_t, Ps2SlowWrite8)
 PS2_STORE(Ps2Write16, uint16_t, Ps2SlowWrite16)
@@ -429,17 +478,60 @@ PS2_STORE(Ps2Write64, uint64_t, Ps2SlowWrite64)
 PS2_STORE(Ps2Write128, __m128i, Ps2SlowWrite128)
 #undef PS2_STORE
 
-#define READ8(addr) Ps2Read8(rdram, ctx, runtime, (uint32_t)(addr))
-#define READ16(addr) Ps2Read16(rdram, ctx, runtime, (uint32_t)(addr))
-#define READ32(addr) Ps2Read32(rdram, ctx, runtime, (uint32_t)(addr))
-#define READ64(addr) Ps2Read64(rdram, ctx, runtime, (uint32_t)(addr))
-#define READ128(addr) Ps2Read128(rdram, ctx, runtime, (uint32_t)(addr))
+#define READ8(addr) Ps2Read8(rdram, ctx, runtime, (uint32_t)(addr), guest_pc, guest_branch_pc)
+#define READ16(addr) Ps2Read16(rdram, ctx, runtime, (uint32_t)(addr), guest_pc, guest_branch_pc)
+#define READ32(addr) Ps2Read32(rdram, ctx, runtime, (uint32_t)(addr), guest_pc, guest_branch_pc)
+#define READ64(addr) Ps2Read64(rdram, ctx, runtime, (uint32_t)(addr), guest_pc, guest_branch_pc)
+#define READ128(addr) Ps2Read128(rdram, ctx, runtime, (uint32_t)(addr), guest_pc, guest_branch_pc)
 
-#define WRITE8(addr, val) Ps2Write8(rdram, ctx, runtime, (uint32_t)(addr), (uint8_t)(val))
-#define WRITE16(addr, val) Ps2Write16(rdram, ctx, runtime, (uint32_t)(addr), (uint16_t)(val))
-#define WRITE32(addr, val) Ps2Write32(rdram, ctx, runtime, (uint32_t)(addr), (uint32_t)(val))
-#define WRITE64(addr, val) Ps2Write64(rdram, ctx, runtime, (uint32_t)(addr), (uint64_t)(val))
-#define WRITE128(addr, val) Ps2Write128(rdram, ctx, runtime, (uint32_t)(addr), (__m128i)(val))
+#define WRITE8(addr, val) Ps2Write8(rdram, ctx, runtime, (uint32_t)(addr), (uint8_t)(val), guest_pc, guest_branch_pc)
+#define WRITE16(addr, val) Ps2Write16(rdram, ctx, runtime, (uint32_t)(addr), (uint16_t)(val), guest_pc, guest_branch_pc)
+#define WRITE32(addr, val) Ps2Write32(rdram, ctx, runtime, (uint32_t)(addr), (uint32_t)(val), guest_pc, guest_branch_pc)
+#define WRITE64(addr, val) Ps2Write64(rdram, ctx, runtime, (uint32_t)(addr), (uint64_t)(val), guest_pc, guest_branch_pc)
+#define WRITE128(addr, val) Ps2Write128(rdram, ctx, runtime, (uint32_t)(addr), (__m128i)(val), guest_pc, guest_branch_pc)
+
+// A backward branch to target, already in ctx->pc: true when the scheduler wants the thread back.
+PS2_MEMORY_INLINE bool Ps2BackEdge(PS2Runtime *runtime, uint32_t target)
+{
+    EeClock &clock = runtime->eeClock;
+    if (target - clock.firstIdleLoop >= clock.idleLoopSpan && clock.charge(clock.loopCycles)) [[likely]]
+        return false;
+    return runtime->eeCheckpointDue(EeClock::kLoopCycles);
+}
+
+// The same before a JAL to a known function. A declared polling loop is not looked for here: it
+// is entered by its own branch (ee_idle_loops.h).
+PS2_MEMORY_INLINE bool Ps2CallDue(PS2Runtime *runtime)
+{
+    EeClock &clock = runtime->eeClock;
+    if (clock.charge(clock.callCycles)) [[likely]]
+        return false;
+    return runtime->eeCheckpointDue(EeClock::kCallCycles);
+}
+
+// A runtime handler bound over the function leaves pc on it: the call is finished all the same.
+PS2_MEMORY_SLOW inline bool Ps2CallLeftPc(R5900Context *ctx, const PS2Runtime *runtime, uint32_t target, uint32_t returnPc)
+{
+    if (runtime->eeClock.returning || ctx->pc != target)
+        return false;
+    ctx->pc = returnPc;
+    return true;
+}
+
+// After that call: false when it did not come back to returnPc, and its caller must return too.
+PS2_MEMORY_INLINE bool Ps2CallReturned(R5900Context *ctx, const PS2Runtime *runtime, uint32_t target, uint32_t returnPc)
+{
+    if (!runtime->eeClock.returning && ctx->pc == returnPc) [[likely]]
+        return true;
+    return Ps2CallLeftPc(ctx, runtime, target, returnPc);
+}
+
+static inline uint32_t Ps2ReadCount(R5900Context *ctx, const PS2Runtime *runtime)
+{
+    if (runtime->eeClock.countRuns)
+        ctx->cop0_count = runtime->eeClock.count();
+    return ctx->cop0_count;
+}
 
 // Packed Compare Greater Than (PCGT)
 #define PS2_PCGTW(a, b) _mm_cmpgt_epi32((__m128i)(a), (__m128i)(b))

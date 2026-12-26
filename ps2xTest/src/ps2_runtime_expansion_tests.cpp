@@ -1,4 +1,3 @@
-#include "runtime/ee_unwind.h"
 #include "MiniTest.h"
 #include "ps2recomp/code_generator.h"
 #include "ps2recomp/instructions.h"
@@ -190,9 +189,9 @@ namespace
 
     // A recursive inner call stopped by a checkpoint: the resume point is the
     // entry of the function the outer call was running.
-    void testGuestBranchCheckpointAtEntryHandler(uint8_t *, R5900Context *ctx, PS2Runtime *)
+    void testGuestBranchCheckpointAtEntryHandler(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
     {
-        ps2_ee_unwind::g_returningToScheduler = true;
+        runtime->eeClock.returning = true;
         if (ctx)
         {
             ctx->pc = 0x3300u;
@@ -752,12 +751,66 @@ void register_ps2_runtime_expansion_tests()
                 0x2008u,
                 PS2Runtime::GuestBranchKind::DirectCall,
                 "test-jal-checkpoint");
-            ps2_ee_unwind::g_returningToScheduler = false;
 
             t.IsFalse(returnedToFallthrough,
                       "the caller must return to the scheduler instead of continuing after the call");
             t.Equals(ctx.pc, 0x3300u,
                      "the resume point must reach the scheduler unchanged");
+        });
+
+        tc.Run("generated calls reach the bound function and know when it did not return", [](TestCase &t)
+        {
+            constexpr uint32_t kTarget = 0x3400u, kReturn = 0x2008u;
+            PS2Runtime runtime;
+            R5900Context ctx{};
+            const auto call = [&]
+            {
+                setRegU32(ctx, 31, kReturn);
+                ctx.pc = kTarget;
+                g_ps2CallTargets[1](nullptr, &ctx, &runtime);
+                return Ps2CallReturned(&ctx, &runtime, kTarget, kReturn);
+            };
+
+            runtime.replaceFunction(kTarget, &testGuestBranchImplicitReturnHandler);
+            t.IsTrue(g_ps2CallTargets[0] == nullptr && g_ps2CallTargets[2] == nullptr, "only its own slot changes");
+            t.IsTrue(call() && ctx.pc == kReturn, "a handler that leaves pc on its entry has returned");
+
+            runtime.replaceFunction(kTarget, &testGuestBranchTransferHandler);
+            t.IsTrue(!call() && ctx.pc == 0x33330000u, "a transfer elsewhere goes on to the scheduler");
+
+            // The resume point can be the address after the call: the flag tells it from a return.
+            runtime.replaceFunction(kTarget, [](uint8_t *, R5900Context *context, PS2Runtime *owner)
+                                    { owner->eeClock.returning = true; context->pc = 0x2008u; });
+            t.IsTrue(!call() && ctx.pc == kReturn, "a call stopped by a checkpoint has not returned");
+            runtime.eeClock.returning = false;
+
+            runtime.setMissingFunctionPolicy(PS2Runtime::MissingFunctionPolicy::ContinueToTarget);
+            runtime.replaceFunction(kTarget, nullptr);
+            t.IsTrue(!call() && ctx.pc == kTarget, "a removed function goes to the scheduler, which reports it");
+        });
+
+        tc.Run("a slow memory access knows its instruction and its branch", [](TestCase &t)
+        {
+            PS2Runtime runtime;
+            t.IsTrue(runtime.memory().initialize(), "RDRAM should initialize");
+            std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0u);
+            R5900Context ctx{};
+            ctx.pc = 0x1234u;
+            (void)Ps2Read32(rdram.data(), &ctx, &runtime, 0x100u, 0x2000u, 0x1FFCu);
+            t.IsTrue(ctx.pc == 0x1234u && !ctx.in_delay_slot, "plain RAM leaves the context alone");
+
+            (void)Ps2Read32(rdram.data(), &ctx, &runtime, PS2_SCRATCHPAD_BASE, 0x2000u, 0x1FFCu);
+            t.IsTrue(ctx.pc == 0x2000u && ctx.branch_pc == 0x1FFCu && !ctx.in_delay_slot,
+                     "the slow path places the instruction, and leaves the delay slot");
+
+            (void)Ps2Read32(rdram.data(), &ctx, &runtime, PS2_SCRATCHPAD_BASE + 2u, 0x2000u, 0x1FFCu);
+            t.IsTrue(ctx.cop0_epc == 0x1FFCu && (ctx.cop0_cause & COP0_CAUSE_BD) != 0u,
+                     "an unaligned load in a delay slot reports the branch");
+
+            ctx = R5900Context{};
+            Ps2Write32(rdram.data(), &ctx, &runtime, PS2_SCRATCHPAD_BASE + 2u, 1u, 0x3000u);
+            t.IsTrue(ctx.cop0_epc == 0x3000u && (ctx.cop0_cause & COP0_CAUSE_BD) == 0u,
+                     "an unaligned store outside one reports itself");
         });
 
         tc.Run("dispatchGuestBranch call returns false when callee transfers elsewhere", [](TestCase &t)

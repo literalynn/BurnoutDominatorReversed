@@ -26,6 +26,7 @@
 #include <unordered_set>
 
 #include "ps2_log.h"
+#include "runtime/ee_clock.h"
 #include "runtime/ps2_address.h"
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include "runtime/ps2_memory.h"
@@ -282,6 +283,9 @@ class GsWorker;
 class PS2Runtime
 {
 public:
+    // First, so that generated code reaches it with the shortest addresses.
+    EeClock eeClock;
+
     struct IoPaths
     {
         std::filesystem::path elfPath;
@@ -622,5 +626,10 @@ extern const uint32_t g_ps2RecompiledFunctionTableBase;
 extern const uint32_t g_ps2RecompiledFunctionTableEnd;
 extern const uint32_t g_ps2RecompiledFunctionTableSlotCount;
 extern PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[];
+// The functions a JAL can name, by address: generated calls go through this table, a fiftieth of
+// the size of the one above, which has a slot for each guest word. replaceFunction keeps both.
+extern const uint32_t g_ps2CallTargetCount;
+extern const uint32_t g_ps2CallTargetAddresses[];
+extern PS2Runtime::RecompiledFunction g_ps2CallTargets[];
 
 #endif // PS2_RUNTIME_H

@@ -2,7 +2,6 @@
 // HLE kernel) written to one file and restored at a scheduler quiet point.
 #include "ps2_runtime.h"
 #include "runtime/ee_scheduler.h"
-#include "runtime/ee_count.h"
 #include "runtime/vblank_rate.h"
 #include "runtime/gs_worker.h"
 #include "runtime/gs/gif_packet_filter.h"
@@ -255,6 +254,8 @@ bool EeScheduler::stateQuiet(std::string &reason) const
 void EeScheduler::serialize(ps2x::StateArchive &archive)
 {
     archive.tag("EESC");
+    if (!archive.loading())
+        publishCount();
     for (auto &queue : m_readyQueues)
         archive.sequence(queue, [](ps2x::StateArchive &a, int &id) { a.value(id); });
     archive.map(m_threads, [](ps2x::StateArchive &a, GuestThread &thread)
@@ -340,7 +341,9 @@ void EeScheduler::serialize(ps2x::StateArchive &archive)
     archive.value(m_timeSliceExpired);
     archive.value(m_pendingEeTimerInterrupts);
     archive.value(m_eeCycle);
-    archive.value(m_deviceCycleDebt);
+    uint64_t deviceCycleDebt = m_eeCycle - m_deviceCycle;
+    archive.value(deviceCycleDebt);
+    m_deviceCycle = m_eeCycle - deviceCycleDebt;
     archive.value(m_sliceEndCycle);
     {
         std::lock_guard<std::mutex> lock(m_eventMutex);
@@ -391,7 +394,7 @@ void EeScheduler::serialize(ps2x::StateArchive &archive)
         m_cachedThreadId = 0;
         m_cachedThread = nullptr;
         m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
-        ps2x::continueGuestCount(currentThread(), m_eeCycle);
+        continueCount();
         updateNextDeadline();
         publishSnapshot();
     }

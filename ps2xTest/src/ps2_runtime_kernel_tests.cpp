@@ -4,10 +4,12 @@
 #include "ps2_runtime_macros.h"
 #include "ps2_syscalls.h"
 #include "ps2_stubs.h"
+#include "ps2x/state_archive.h"
 #include "runtime/ee_idle_loops.h"
 #include "runtime/gs_worker.h"
 #include "runtime/host_settings.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/vblank_rate.h"
 
 #include <array>
 #include <atomic>
@@ -613,6 +615,77 @@ void register_ps2_runtime_kernel_tests()
             ps2x::registerIdleLoop(0x00ABC120u, check);
             t.IsTrue(ps2x::idleLoopAt(0x00ABC120u) == check, "the registered loop is found");
             t.IsTrue(ps2x::idleLoopAt(0x00ABC124u) == nullptr, "other pcs are not idle loops");
+        });
+
+        tc.Run("generated code charges its cycles in place until something is due", [](TestCase &t)
+        {
+            TestEnv env;
+            t.IsTrue(env.runtime.memory().initialize(), "RDRAM should initialize");
+            EeScheduler &scheduler = env.runtime.eeScheduler();
+            EeClock &clock = env.runtime.eeClock;
+            R5900Context mainContext{};
+            mainContext.pc = K_SCHED_MAIN;
+            const auto restart = [&]
+            {
+                scheduler.reset(env.rdram.data(), mainContext);
+                clock.returning = false;
+            };
+
+            for (const uint32_t rate : {60u, 120u})
+            {
+                ps2x::setVBlankRate(rate);
+                const uint32_t loop = 32u * 60u / rate, call = 8u * 60u / rate;
+                restart();
+                // The first VBlank: many device batches and time slices away.
+                const uint64_t deadline = scheduler.snapshot().nextEventCycle;
+                uint64_t expected = 0u;
+                bool exact = true, due = false;
+                while (!due && expected < deadline + 1'000'000u)
+                {
+                    due = Ps2BackEdge(&env.runtime, 0x1000u);
+                    expected += loop;
+                    if (!due)
+                    {
+                        due = Ps2CallDue(&env.runtime);
+                        expected += call;
+                    }
+                    exact = exact && clock.cycle == expected && due == (expected >= deadline);
+                }
+                t.IsTrue(exact && due && clock.returning, "a checkpoint returns at the deadline, not before, and counts every cycle");
+            }
+            ps2x::setVBlankRate(0u);
+
+            restart();
+            t.IsFalse(Ps2BackEdge(&env.runtime, 0x1000u) || Ps2CallDue(&env.runtime), "nothing is due after a restart");
+            t.IsTrue(clock.horizon.load() > clock.cycle, "the next checkpoints stay in place");
+            std::thread([&] { scheduler.postEvent(EeEvent{EeEventType::ExternalWake, 1u, 0u}); }).join();
+            t.IsTrue(Ps2CallDue(&env.runtime) && clock.returning, "an event from another thread stops the next call");
+
+            restart();
+            (void)Ps2BackEdge(&env.runtime, 0x1000u);
+            scheduler.requestStop();
+            t.IsTrue(Ps2BackEdge(&env.runtime, 0x1000u) && clock.returning, "a stop ends the next loop pass");
+        });
+
+        tc.Run("Count goes on across a save state when the main thread is not running", [](TestCase &t)
+        {
+            TestEnv env;
+            t.IsTrue(env.runtime.memory().initialize(), "RDRAM should initialize");
+            EeScheduler &scheduler = env.runtime.eeScheduler();
+            EeClock &clock = env.runtime.eeClock;
+            R5900Context mainContext{};
+            mainContext.pc = K_SCHED_MAIN;
+            scheduler.reset(env.rdram.data(), mainContext); // no thread is current before the first dispatch
+            clock.countRuns = true;
+            clock.cycle = 5000u;
+            clock.countLag = 700u;
+            ps2x::StateArchive saved = ps2x::StateArchive::writer();
+            scheduler.serialize(saved);
+
+            scheduler.reset(env.rdram.data(), mainContext);
+            ps2x::StateArchive loaded = ps2x::StateArchive::reader(saved.data(), 6u);
+            scheduler.serialize(loaded);
+            t.Equals(clock.count(), 5700u, "the clock takes Count up from the state");
         });
 
         tc.Run("unsigned loads and ABI word writes extend independently", [](TestCase &t)

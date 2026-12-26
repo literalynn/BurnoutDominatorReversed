@@ -11,7 +11,6 @@
 #include "runtime/ee_scheduler.h"
 #include "runtime/run_marks.h"
 #include "runtime/settings_menu.h"
-#include "runtime/ee_unwind.h"
 #include "runtime/host_settings.h"
 #include "runtime/vblank_rate.h"
 #include "runtime/video_skip.h"
@@ -293,7 +292,7 @@ bool callGuest(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime, uint32_t 
     setArg(ctx, 31, continuation);
     ctx->pc = function;
     runtime->lookupFunction(function)(rdram, ctx, runtime);
-    return ctx->pc == continuation && !ps2_ee_unwind::g_returningToScheduler;
+    return ctx->pc == continuation && !runtime->eeClock.returning;
 }
 
 void continueFrequencySkip(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
@@ -407,7 +406,7 @@ void continueVideoEnd(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
             setArg(ctx, 31, g_videoContinuation);
             ctx->pc = 0x19E6A0u;
             g_videoUpdate(rdram, ctx, runtime);
-            finished = ctx->pc == g_videoContinuation && !ps2_ee_unwind::g_returningToScheduler;
+            finished = ctx->pc == g_videoContinuation && !runtime->eeClock.returning;
         } else if (step == 1 && !videoShown(rdram)) // it ended or stopped by itself
             g_videoEnd.step = 5;
         else if (step == 1 && std::strcmp(reinterpret_cast<const char*>(rdram + 0x43E1A4u), "none") == 0)

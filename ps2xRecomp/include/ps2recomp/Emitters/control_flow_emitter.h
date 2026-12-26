@@ -59,7 +59,6 @@ namespace ps2recomp
         void emitResumeFromDelaySlotEntry();
         void emitInternalTarget(uint32_t target, uint32_t sourcePc, std::string_view indent);
         void emitFallthroughLabelIfNeeded();
-        void emitFinalFallthrough();
 
         void emitStaticJump(StaticBranchKind kind);
         void emitRegisterJump(RegisterBranchKind kind);

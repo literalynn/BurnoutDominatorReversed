@@ -52,6 +52,13 @@ if(BDR_BUILD_GAME)
         # hundreds of KB on a 1 MB thread stack.
         if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
             target_compile_options(ps2EntryRunner PRIVATE /d2OptimizeHugeFunctions)
+            # Three of them set up static objects, once, when the game starts (.ctors calls each with
+            # 1 and 0xFFFF). Optimizing the first took 3 minutes and 9 GB of memory, against
+            # 6 seconds and 1 GB without.
+            foreach(BDR_STATIC_INIT FUN_00140d18_0x140d18 FUN_00241d80_0x241d80 FUN_0031c3c0_0x31c3c0)
+                set_source_files_properties("${BDR_GENERATED_DIR}/${BDR_STATIC_INIT}.cpp" TARGET_DIRECTORY ps2EntryRunner
+                    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON COMPILE_OPTIONS /d2OptimizeHugeFunctions-)
+            endforeach()
         endif()
         # A PDB lets BDR_PROFILE name the guest functions and runtime code it samples.
         target_link_options(ps2EntryRunner PRIVATE $<$<CONFIG:Release>:/DEBUG>)

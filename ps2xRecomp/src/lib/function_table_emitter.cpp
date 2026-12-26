@@ -157,6 +157,22 @@ namespace ps2recomp
         ss << "extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = " << std::dec << slotCount << "u;\n";
         ss << "PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[" << std::dec << (slotCount == 0u ? 1u : slotCount) << "u] = {};\n\n";
 
+        // An empty array is not C++: one unused element then.
+        const std::vector<uint32_t> &callTargets = cg.m_callTargets;
+        ss << "extern const uint32_t g_ps2CallTargetCount = " << callTargets.size() << "u;\n";
+        ss << "extern const uint32_t g_ps2CallTargetAddresses[] = {\n" << std::hex;
+        for (const uint32_t address : callTargets)
+        {
+            ss << "    0x" << address << "u,\n";
+        }
+        ss << (callTargets.empty() ? "    0u,\n" : "") << "};\n" << std::dec;
+        ss << "PS2Runtime::RecompiledFunction g_ps2CallTargets[] = {\n";
+        for (const uint32_t address : callTargets)
+        {
+            ss << "    " << cg.getFunctionName(address) << ",\n";
+        }
+        ss << (callTargets.empty() ? "    nullptr,\n" : "") << "};\n\n";
+
         ss << "namespace {\n";
         ss << "struct GeneratedFunctionTableInitializer {\n";
         ss << "    GeneratedFunctionTableInitializer() {\n";
