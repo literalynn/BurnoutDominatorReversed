@@ -9,7 +9,7 @@ Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json
 - `src/lib/gs/hardware/gpu_bridge.*`, `gs_renderer.*`, `threaded_renderer.cpp`, `gpu.cpp`, `gpu_internal.h`, `vk_device.cpp`, `shaders/gs.frag` and its three `.spv.h`: the fast engine, which has GS memory at hand and replaces the sky too. 8 MB a picture, and no more memory than the GPU can spare: the images not drawn for longest leave first.
 - `cmake/ParallelGS.cmake`: `parallel-gs` is compiled as C++20, for the header above.
 - Outside the upstream tree: `src/burnout_main.cpp` gives the engines the `mods` folder next to settings.ini; `tools/launcher_mods.py` lists the mods, downloads them and turns them on or off.
-- Tests: `ps2xTest/src/ps2_texture_pack_tests.cpp` (names, files, order of the mods, levels, uploads into the copy). Without a mod the pictures of six scenes are the same bit for bit on both engines. With Panda_Venom's pack (6,342 images), the race, a start and the car choice take as long as without, on both.
+- Tests: `ps2xTest/src/ps2_texture_pack_tests.cpp` (names, files, order of the mods, levels, uploads into the copy). Without a mod the pictures of six scenes are the same bit for bit on both engines. With Panda_Venom's pack (6,342 images), the race, a start and the car choice take as long as without, on both. `data/clang.profdata` was recorded again: the accurate engine's front end lost 5 % of its speed with the old one.
 
 ## The American, Japanese, Asian and Korean versions (December 26, 2026)
 

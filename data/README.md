@@ -34,4 +34,4 @@ How often each part of the game's code ran in recorded scenes, for clang-cl: `cm
 
 Provenance: the game built with `-DBDR_CLANG_PROFILE=RECORD` by the Clang that `tools/portable_toolchain.py` pins (from Microsoft's whole package: the players' download has neither the profile library nor `llvm-profdata`), run without a window from thirteen deterministic starts (`BDR_DETERMINISTIC=1`, `BDR_STOP_AT_VSYNC`, one `LLVM_PROFILE_FILE` each): three races (one in 16:9) and a crash, a race's end, the car choice, a loading, the start-up with its videos, a race with 16 samples, a race (at 1 and at 4 samples) and the car choice with `renderer = fast`, and a race at 1,000 frames a second. Then `llvm-profdata merge --sparse`, which leaves out what never ran.
 
-SHA256: `1d79e6d68fd196c54a2c6465419e188c5ef8c3b41062867175ca4003820ab727`
+SHA256: `5b2e60ca75a1d449b2145ce68f8f6eb00c06bef38f8ac4f87f69da5bf47fb390`
