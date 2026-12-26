@@ -308,6 +308,16 @@ void shadowFinish(uint32_t unit, const uint8_t *data, const VU1State &state, uin
             ++offset;
         difference = "GIF packets differ at byte " + std::to_string(offset) + " (" + std::to_string(shadow.nativeSizes.size()) +
                      " packets, microcode " + std::to_string(shadow.microcodeSizes.size()) + ")";
+        const size_t qword = offset / 16;
+        if ((qword + 1) * 16 <= std::min(shadow.nativeKicks.size(), shadow.microcodeKicks.size()))
+        {
+            uint32_t a[4], b[4];
+            std::memcpy(a, shadow.nativeKicks.data() + qword * 16, sizeof(a));
+            std::memcpy(b, shadow.microcodeKicks.data() + qword * 16, sizeof(b));
+            char text[120];
+            std::snprintf(text, sizeof(text), ": %08x %08x %08x %08x, microcode %08x %08x %08x %08x", a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
+            difference += text;
+        }
     }
     else if (std::memcmp(shadow.data.data(), data, shadow.data.size()) != 0)
     {

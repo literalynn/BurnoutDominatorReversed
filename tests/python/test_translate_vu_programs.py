@@ -125,12 +125,22 @@ class Translate(unittest.TestCase):
 
 
     def test_sqrt_and_rsqrt_land_in_q_after_their_latency(self):
-        for op, call, cycles in ((SQRT_VF1X, "qp = sqrtQ(lane<0>(f1));", 10),
-                                 (RSQRT_VF1X, "qp = rsqrtQ(lane<0>(f1), lane<0>(f1));", 16)):
+        for op, call, cycles in ((SQRT_VF1X, "qp = sqrtQ(lane<0>(finite(f1)));", 10),
+                                 (RSQRT_VF1X, "qp = rsqrtQ(lane<0>(finite(f1)), lane<0>(finite(f1)));", 16)):
             _, text = translate(program((op, NOP_UPPER), (WAITQ, NOP_UPPER), END, NOP))
             self.assertIn(call, text)
             self.assertIn("q = qp;", text)
             self.assertIn(f"cycle += {cycles};", text)  # WAITQ issues when Q lands, at 7 or 13
+
+    def test_only_values_from_elsewhere_are_read_through_finite(self):
+        add, checked = "const V u = add(f1, f1);", "const V u = add(finite(f1), finite(f1));"
+        _, text = translate(program((NOP_LOWER, ADD), (NOP_LOWER, ADD), (LQ_VF1_5, NOP_UPPER), (NOP_LOWER, ADD), END, NOP))
+        self.assertEqual(re.findall(r"const V u = .*", text), [checked, add, checked])  # the start's, a sum, a load
+        loop = [(IADDIU_3, ADD), (ISUBIU_1, ADD), (IBNE_TO_08, NOP_UPPER)]
+        _, text = translate(program(*loop, NOP, END, NOP))
+        self.assertEqual(text.count(checked), 1)  # before the loop; in it, a sum on both ways in
+        _, text = translate(program(*loop, (LQ_VF1_5, NOP_UPPER), END, NOP))
+        self.assertNotIn(add, text.split("L0008_")[-1])  # the load of the last round
 
     def test_efu_result_reaches_p_then_mfp(self):
         translator, text = translate(program((ESQRT_VF1X, NOP_UPPER), (WAITP, NOP_UPPER), (MFP_VF2, NOP_UPPER), END, NOP))

@@ -23,9 +23,9 @@ namespace ps2_vu_native
 {
 // VU arithmetic as the interpreter does it (ps2_vu1_upper_engine.h). Rounding toward zero,
 // denormal operands read as zero and results below FLT_MIN flushed to zero come from the MXCSR
-// run() sets; rounding toward zero never overflows finite operands to infinity, so a result
-// with exponent 255 means an operand had one, and the lanes are computed again from operands
-// normalized as the interpreter reads them.
+// run() sets. The operands of the arithmetic below never have exponent 255: rounding toward
+// zero does not overflow finite operands to infinity, so only a value that comes from elsewhere
+// (memory, an integer, the start) can, and the translator reads those through finite().
 namespace ops
 {
 using V = __m128;
@@ -35,11 +35,16 @@ PS2_VU_NATIVE_INLINE V bits(uint32_t value) { return _mm_castsi128_ps(_mm_set1_e
 // into x, whatever the floating-point model, where the VU reads a denormal x as zero.
 PS2_VU_NATIVE_INLINE V opaque(V value)
 {
+#if defined(__clang__) || defined(__GNUC__)
+    __asm__("" : "+x"(value));
+    return value;
+#else
     alignas(16) uint32_t lanes[4];
     _mm_store_si128(reinterpret_cast<__m128i *>(lanes), _mm_castps_si128(value));
     volatile uint32_t slot[4] = {lanes[0], lanes[1], lanes[2], lanes[3]};
     return _mm_castsi128_ps(_mm_setr_epi32(static_cast<int>(slot[0]), static_cast<int>(slot[1]), static_cast<int>(slot[2]),
                                            static_cast<int>(slot[3])));
+#endif
 }
 PS2_VU_NATIVE_INLINE V splat(float value) { return _mm_set1_ps(value); }
 PS2_VU_NATIVE_INLINE V load(const float *lanes) { return _mm_loadu_ps(lanes); }
@@ -67,13 +72,14 @@ PS2_VU_NATIVE_INLINE float lane(V value) { return _mm_cvtss_f32(bc<Lane>(value))
 template <int Lane>
 PS2_VU_NATIVE_INLINE uint32_t laneBits(V value) { return static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_castps_si128(bc<Lane>(value)))); }
 
-// Whether a lane has exponent 255 (infinity or NaN).
-PS2_VU_NATIVE_INLINE bool special(V value)
+// What arithmetic reads: exponent 255 as FLT_MAX with the value's sign. The signed minimum brings
+// down the positive ones, the unsigned one the negative ones.
+PS2_VU_NATIVE_INLINE V finite(V value)
 {
-    const __m128i exponent = _mm_and_si128(_mm_castps_si128(value), _mm_set1_epi32(0x7F800000));
-    return _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(exponent, _mm_set1_epi32(0x7F800000)))) != 0;
+    const __m128i positive = _mm_min_epi32(_mm_castps_si128(value), _mm_set1_epi32(0x7F7FFFFF));
+    return _mm_castsi128_ps(_mm_min_epu32(positive, _mm_set1_epi32(static_cast<int>(0xFF7FFFFFu))));
 }
-// normalizeOperand: what arithmetic reads, denormals as zeros and exponent 255 as FLT_MAX.
+// normalizeOperand: finite(), and denormals as zeros.
 PS2_VU_NATIVE_INLINE V normalize(V value)
 {
     const __m128i raw = _mm_castps_si128(value);
@@ -85,37 +91,15 @@ PS2_VU_NATIVE_INLINE V normalize(V value)
     result = _mm_blendv_epi8(result, _mm_or_si128(sign, _mm_set1_epi32(0x7F7FFFFF)), huge);
     return _mm_castsi128_ps(result);
 }
-PS2_VU_NATIVE_INLINE V add(V a, V b)
-{
-    const V result = _mm_add_ps(a, b);
-    return special(result) ? _mm_add_ps(normalize(a), normalize(b)) : result;
-}
-PS2_VU_NATIVE_INLINE V sub(V a, V b)
-{
-    const V result = _mm_sub_ps(a, b);
-    return special(result) ? _mm_sub_ps(normalize(a), normalize(b)) : result;
-}
-PS2_VU_NATIVE_INLINE V mul(V a, V b)
-{
-    const V result = _mm_mul_ps(a, b);
-    return special(result) ? _mm_mul_ps(normalize(a), normalize(b)) : result;
-}
+PS2_VU_NATIVE_INLINE V add(V a, V b) { return _mm_add_ps(a, b); }
+PS2_VU_NATIVE_INLINE V sub(V a, V b) { return _mm_sub_ps(a, b); }
+PS2_VU_NATIVE_INLINE V mul(V a, V b) { return _mm_mul_ps(a, b); }
 
 // acc + a * b (or acc - a * b) rounded once, as the interpreter's fused product sum. Where the
 // interpreter takes the exact value's sign instead (an exact value of zero, below FLT_MIN or
 // above FLT_MAX), rounding toward zero and flushing give the same zero or FLT_MAX.
-template <bool Subtract>
-PS2_VU_NATIVE_INLINE V fused(V acc, V a, V b) { return Subtract ? _mm_fnmadd_ps(a, b, acc) : _mm_fmadd_ps(a, b, acc); }
-template <bool Subtract, int>
-PS2_VU_NATIVE_INLINE V productSum(V acc, V a, V b)
-{
-    const V result = fused<Subtract>(acc, a, b);
-    return special(result) ? fused<Subtract>(normalize(acc), normalize(a), normalize(b)) : result;
-}
-template <int Dest>
-PS2_VU_NATIVE_INLINE V madd(V acc, V a, V b) { return productSum<false, Dest>(acc, a, b); }
-template <int Dest>
-PS2_VU_NATIVE_INLINE V msub(V acc, V a, V b) { return productSum<true, Dest>(acc, a, b); }
+PS2_VU_NATIVE_INLINE V madd(V acc, V a, V b) { return _mm_fmadd_ps(a, b, acc); }
+PS2_VU_NATIVE_INLINE V msub(V acc, V a, V b) { return _mm_fnmadd_ps(a, b, acc); }
 // OPMULA and OPMSUB pair fs.yzx with ft.zxy; w is zero.
 PS2_VU_NATIVE_INLINE V outerLeft(V a) { return _mm_shuffle_ps(a, a, _MM_SHUFFLE(3, 0, 2, 1)); }
 PS2_VU_NATIVE_INLINE V outerRight(V b) { return _mm_shuffle_ps(b, b, _MM_SHUFFLE(3, 1, 0, 2)); }
@@ -140,33 +124,29 @@ PS2_VU_NATIVE_INLINE V itof(V a)
     else
         return _mm_mul_ps(value, _mm_set1_ps(1.0f / static_cast<float>(1 << Shift)));
 }
-// Truncates, saturating at INT32_MAX and INT32_MIN.
+// Truncates, saturating at INT32_MAX and INT32_MIN; exponent 255 is a large value of its sign.
 template <int Shift>
 PS2_VU_NATIVE_INLINE V ftoi(V a)
 {
     const V scaled = Shift == 0 ? a : _mm_mul_ps(a, _mm_set1_ps(static_cast<float>(1 << Shift)));
     const __m128i value = _mm_cvttps_epi32(scaled);
-    const __m128i positiveOverflow = _mm_and_si128(_mm_cmpeq_epi32(value, _mm_set1_epi32(INT32_MIN)),
-                                                   _mm_castps_si128(_mm_cmpgt_ps(scaled, _mm_setzero_ps())));
-    return _mm_castsi128_ps(_mm_xor_si128(value, _mm_and_si128(positiveOverflow, _mm_set1_epi32(-1))));
+    const __m128i positiveOverflow = _mm_andnot_si128(_mm_srai_epi32(_mm_castps_si128(a), 31), _mm_cmpeq_epi32(value, _mm_set1_epi32(INT32_MIN)));
+    return _mm_castsi128_ps(_mm_xor_si128(value, positiveOverflow));
 }
 
-// CLIP: +x, -x, +y, -y, +z, -z beyond |w|, as six bits.
+// CLIP: +x, -x, +y, -y, +z, -z beyond |w|, as six bits. A w with exponent 0 reads as 0x007FFFFF.
 PS2_VU_NATIVE_INLINE uint32_t clip(V fs, V ft)
 {
-    const uint32_t wBits = laneBits<3>(ft);
-    const int32_t limit = (wBits & 0x7F800000u) != 0u ? static_cast<int32_t>(wBits & 0x7FFFFFFFu) : 0x007FFFFF;
     const __m128i raw = _mm_castps_si128(fs);
-    const __m128i bound = _mm_set1_epi32(limit);
-    const int positive = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(raw, bound)));
-    const int negative = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(_mm_xor_si128(raw, _mm_set1_epi32(INT32_MIN)), bound)));
-    return static_cast<uint32_t>((positive & 1) | (negative & 1) << 1 | (positive & 2) << 1 | (negative & 2) << 2 |
-                                 (positive & 4) << 2 | (negative & 4) << 3);
+    const __m128i bound = _mm_max_epi32(_mm_castps_si128(abs(bc<3>(ft))), _mm_set1_epi32(0x007FFFFF));
+    const __m128i positive = _mm_cmpgt_epi32(raw, bound);
+    const __m128i negative = _mm_cmpgt_epi32(_mm_xor_si128(raw, _mm_set1_epi32(INT32_MIN)), bound);
+    const __m128i pairs = _mm_packs_epi32(_mm_unpacklo_epi32(positive, negative), _mm_unpackhi_epi32(positive, negative));
+    return static_cast<uint32_t>(_mm_movemask_epi8(_mm_packs_epi16(pairs, _mm_setzero_si128()))) & 0x3Fu;
 }
 
-// DIV: Q = fs / ft, both finite; a zero divisor gives FLT_MAX with the quotient's sign.
-// Q and P as the interpreter computes them (ps2_vu1_lower.inl): operands with exponent 255 read
-// as FLT_MAX, a zero divisor gives FLT_MAX with the quotient's sign.
+// Q and P as the interpreter computes them (ps2_vu1_lower.inl): a zero divisor gives FLT_MAX with
+// the quotient's sign. The operands of Q are finite, like the arithmetic's; P's are any value.
 PS2_VU_NATIVE_INLINE float operand(float value) { return _mm_cvtss_f32(normalize(_mm_set_ss(value))); }
 PS2_VU_NATIVE_INLINE float root(float value) { return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(value))); }
 PS2_VU_NATIVE_INLINE bool negative(float value) { return (_mm_movemask_ps(_mm_set_ss(value)) & 1) != 0; }
@@ -174,19 +154,16 @@ PS2_VU_NATIVE_INLINE float magnitude(float value) { return _mm_cvtss_f32(abs(_mm
 
 PS2_VU_NATIVE_INLINE float div(float numerator, float denominator)
 {
-    numerator = operand(numerator);
-    denominator = operand(denominator);
     if (denominator == 0.0f)
         return (negative(numerator) != negative(denominator)) ? -3.40282347e+38f : 3.40282347e+38f;
     return numerator / denominator;
 }
 
-PS2_VU_NATIVE_INLINE float sqrtQ(float value) { return root(magnitude(operand(value))); }
+PS2_VU_NATIVE_INLINE float sqrtQ(float value) { return root(magnitude(value)); }
 
 PS2_VU_NATIVE_INLINE float rsqrtQ(float numerator, float radicand)
 {
-    numerator = operand(numerator);
-    const float denominator = root(magnitude(operand(radicand)));
+    const float denominator = root(magnitude(radicand));
     if (denominator == 0.0f)
         return negative(numerator) ? -3.40282347e+38f : 3.40282347e+38f;
     return numerator / denominator;
@@ -234,7 +211,7 @@ PS2_VU_NATIVE_INLINE uint32_t flags(V acc, V a, V b, V result)
     __m128i normal;
     if constexpr (Op == Arith::MAdd || Op == Arith::MSub)
     {
-        // productSum's test: an exponent from 2 to 253 is where the exact value is too.
+        // The product sum's test: an exponent from 2 to 253 is where the exact value is too.
         const __m128i exponent = _mm_and_si128(_mm_srli_epi32(raw, 23), _mm_set1_epi32(0xFF));
         normal = _mm_and_si128(_mm_cmpgt_epi32(exponent, _mm_set1_epi32(1)), _mm_cmplt_epi32(exponent, _mm_set1_epi32(254)));
     }

@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## VU programs without a check after every operation, denormals with Clang (December 26, 2026)
+
+- `ps2xRuntime/include/runtime/ps2_vu1_native_ops.h`: the translations' additions, multiplications and product sums no longer look for an exponent of 255 (infinity or NaN on a PC, a large number on the VU) in every result. Rounding toward zero cannot produce one from operands without one, so `tools/translate_vu_programs.py` follows, lane by lane, which registers hold a result of arithmetic, and reads the others (loads from memory, moves from an integer register, what the program starts with) through `finite()`. `opaque()` costs nothing with Clang and GCC, `clip()` is shorter, and `ftoi()` gives an infinity or a NaN the limit of its sign, as the interpreter does.
+- `CMakeLists.txt`: Clang is told that the processor may read denormals as zeros (`-fdenormal-fp-math=dynamic`). It assumed the contrary and wrote an integer test for zero as a float comparison, so a quotient too small for a PS2 float stayed a denormal instead of becoming zero. No released version was built with Clang.
+- `ps2xRuntime/src/lib/vu/ps2_vu1_native.cpp`: shadow mode prints the values of a GIF packet that differs. `ps2xTest/src/ps2_vu1_tests.cpp`: a DIV whose quotient is below FLT_MIN.
+- `tests/native/vu1_native_tests.cpp`: `BDR_VU_NATIVE_POISON=N` runs the recorded starts N times with extreme values in place of some of their numbers. Of 278,539 such starts in six scenes, 85 differ from the microcode, before and after this change: a program that such values send elsewhere writes into a packet still being sent (NATIVE_RENDERER.md).
+- Measured on a Ryzen 7 9800X3D: 1,500 VBlanks of a race take the GS worker 1.64 s instead of 2.35 s, and 2.24 s in all instead of 2.52 s. In shadow mode, 7.6 million starts in five scenes are all identical. The six deterministic scenes send the same GIF packets and end with the same EE and IOP memory.
+
 ## A shorter instruction loop for the IOP (December 26, 2026)
 
 - `ps2xIOP/src/emulator/core/iop_cpu.h`, `iop_cpu_execute.h`: `IopCpuCore::runCommon` runs the common instructions in RAM with the program counter, the branch and the load in progress in host registers. It stops before anything else (a hardware register, an exception, an import stub, a branch in a delay slot), which `executeInstruction` then runs as before. `src/emulator/iop_emulator.cpp` calls it first; `iop_memory.h` gives it the RAM.

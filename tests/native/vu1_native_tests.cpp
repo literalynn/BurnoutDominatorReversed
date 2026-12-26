@@ -3,7 +3,9 @@
 // vu0-*.code, .data and .state); each start of a translated program runs on VU1Interpreter in
 // shadow mode, once stepped by the interpreter and once by the compiled routines, and the
 // translation's GIF packets, VU memory, registers and cycles must be the microcode's. Without captures, or in a
-// build without translations, there is nothing to compare. BDR_VU_NATIVE_BENCH=N then times N
+// build without translations, there is nothing to compare. BDR_VU_NATIVE_POISON=N then runs N rounds
+// with some of each start's floating-point values replaced by infinities, NaNs, denormals and other
+// extremes, which the game hardly produces. BDR_VU_NATIVE_BENCH=N times N
 // rounds of the starts with the compiled routines and with the translations. An MSVC build
 // compiles no routine for these starts (compile_vu_programs.py --native-programs): the
 // interpreter runs them in both passes.
@@ -20,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -100,8 +103,25 @@ int main()
             starts.push_back(std::move(start));
     }
 
-    const auto runAll = [&](bool compiled, unsigned rounds)
+    // One in 32 of the words that look like floating-point values (not the counts and addresses), an extreme.
+    const auto poison = [](void *bytes, size_t size, std::mt19937 &random)
     {
+        static constexpr uint32_t kExtremes[] = {0x7F800000u, 0xFF800000u, 0x7FC00000u, 0xFFC00000u, 0x7FFFFFFFu, 0xFFFFFFFFu, 0x7F7FFFFFu,
+                                                 0xFF7FFFFFu, 0x00000001u, 0x807FFFFFu, 0x00800000u, 0x80800000u, 0x00000000u, 0x80000000u};
+        for (size_t at = 0; at + 4u <= size; at += 4u)
+        {
+            uint32_t word;
+            std::memcpy(&word, static_cast<uint8_t *>(bytes) + at, sizeof(word));
+            const uint32_t exponent = (word >> 23) & 0xFFu;
+            if (exponent < 64u || exponent > 190u || random() % 32u != 0u)
+                continue;
+            word = kExtremes[random() % std::size(kExtremes)];
+            std::memcpy(static_cast<uint8_t *>(bytes) + at, &word, sizeof(word));
+        }
+    };
+    const auto runAll = [&](bool compiled, unsigned rounds, bool poisoned = false)
+    {
+        std::mt19937 random(1u);
         VU1Interpreter vu0(VU1Interpreter::Unit::VU0), vu1(VU1Interpreter::Unit::VU1);
         vu0.setCompiledExecutionEnabled(compiled);
         vu1.setCompiledExecutionEnabled(compiled);
@@ -113,6 +133,14 @@ int main()
                 upload(start);
                 std::memcpy(unit.data, start.data.data(), start.data.size());
                 vu.state() = start.state;
+                if (poisoned)
+                {
+                    poison(unit.data, start.data.size(), random);
+                    poison(vu.state().vf, sizeof(vu.state().vf), random);
+                    poison(vu.state().acc, sizeof(vu.state().acc), random);
+                    poison(&vu.state().q, sizeof(vu.state().q), random);
+                    poison(&vu.state().i, sizeof(vu.state().i), random);
+                }
                 vu.execute(unit.code, unit.codeSize, unit.data, unit.dataSize, gs, &memory, start.state.pc, start.state.top,
                            start.state.itop, unit.cycles);
             }
@@ -121,6 +149,8 @@ int main()
     ps2_vu_native::setMode(ps2_vu_native::Mode::Shadow);
     runAll(false, 1);
     runAll(true, 1);
+    if (const char *rounds = std::getenv("BDR_VU_NATIVE_POISON"))
+        runAll(true, static_cast<unsigned>(std::strtoul(rounds, nullptr, 10)), true);
     std::fputs(ps2_vu_native::report().c_str(), stdout);
     uint64_t compared = 0, identical = 0;
     ps2_vu_native::totals(compared, identical);

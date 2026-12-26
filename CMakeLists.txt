@@ -19,6 +19,12 @@ option(PS2X_BUILD_ANALYZER "Build ps2xAnalyzer" ON)
 option(PS2X_BUILD_TEST "Build ps2xTest" ON)
 option(PS2X_BUILD_STUDIO "Build ps2xStudio" ON)
 
+# The runtime turns denormal operands into zeros in the processor (DAZ). Clang assumes that no program
+# does, and writes an integer test for a zero as a float comparison, which then takes denormals for zeros.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT CMAKE_CXX_COMPILER_VERSION VERSION_LESS 17)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-Xclang -fdenormal-fp-math=dynamic>")
+endif()
+
 if(ANDROID)
     message(STATUS "Android target detected, building runtime only")
     set(PS2X_BUILD_RECOMP OFF)

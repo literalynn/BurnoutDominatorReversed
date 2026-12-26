@@ -2456,6 +2456,24 @@ void register_ps2_vu1_tests()
             t.Equals(vu1.state().q, 5.0f, "WAITQ should expose SQRT after its seven-cycle latency");
         });
 
+        tc.Run("a DIV quotient below FLT_MIN reaches Q as a signed zero", [](TestCase &t)
+        {
+            // Clang took the quotient's bits for zero already (CMakeLists.txt, denormal-fp-math).
+            Vu1Fixture fx;
+            t.IsTrue(fx.initialize(), "VU1 fixture should initialize");
+
+            writeVuInstructionPair(fx.code, 0u, makeVuDiv(1u, 1u, 0u, 1u), kVuUpperNop);     // Q = vf1.x / vf1.y
+            writeVuInstructionPair(fx.code, 8u, makeVuLowerSpecial(0x3Bu, 0u), kVuUpperNop); // WAITQ
+
+            VU1Interpreter vu1;
+            vu1.state().vf[1][0] = -1.0f;
+            vu1.state().vf[1][1] = std::numeric_limits<float>::max();
+            vu1.execute(fx.code, PS2_VU1_CODE_SIZE, fx.data, PS2_VU1_DATA_SIZE, fx.gs, &fx.mem, 0u, 0u, 0u, 8u);
+            uint32_t q = 0u;
+            std::memcpy(&q, &vu1.state().q, sizeof(q));
+            t.Equals(q, 0x80000000u, "Q should hold no denormal");
+        });
+
         tc.Run("FDIV resource serializes back-to-back scalar operations", [](TestCase &t)
         {
             Vu1Fixture fx;

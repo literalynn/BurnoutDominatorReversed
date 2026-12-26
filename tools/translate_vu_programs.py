@@ -159,22 +159,26 @@ class Upper:
         else:
             self.kind, self.op = "arith", kind
 
-    def operands(self):
-        a = vf(self.fs)
+    def operands(self, known=None):
+        """The C++ of the two operands; known (Finite's lanes) has arithmetic read the others through finite()."""
+        def read(text, register, lanes):
+            return text if known is None or not lanes & ~known[register] else f"finite({text})"
+        lanes = 0xE if self.outer else self.dest
+        a = read(vf(self.fs), self.fs, lanes)
         second = self.second
         if second[0] == "bc":
-            b = f"bc<{second[1]}>({vf(self.ft)})"
+            b = f"bc<{second[1]}>({read(vf(self.ft), self.ft, lane_bit(second[1]))})"
         elif second[0] == "q":
-            b = "splat(q)"
+            b = read("splat(q)", "q", lanes)
         elif second[0] == "i":
             b = "iN" if self.kind == "arith" else "iR"  # MAXi and MINIi compare the raw bits
         else:
-            b = vf(self.ft)
+            b = read(vf(self.ft), self.ft, lanes)
         if self.outer:
             a, b = f"outerLeft({a})", f"outerRight({b})"
         return a, b
 
-    def result(self):
+    def result(self, known):
         k = self.kind
         if k in ("itof", "ftoi"):
             return f"{k}<{self.shift}>({vf(self.fs)})"
@@ -184,9 +188,10 @@ class Upper:
             a, b = self.operands()
             return f"{k}({a}, {b})"
         if k == "arith":
-            a, b = self.operands()
+            a, b = self.operands(known)
             if self.op in ("madd", "msub"):
-                return f"{self.op}<{self.dest}>(acc, {a}, {b})"
+                acc = "finite(acc)" if self.dest & ~known["acc"] else "acc"
+                return f"{self.op}({acc}, {a}, {b})"
             return f"{self.op}({a}, {b})"
         return None
 
@@ -523,6 +528,52 @@ class Values:
         return tuple(regs), tuple(sorted(words.items())), frozenset(clobbered), state[3]
 
 
+class Finite:
+    """The lanes of the registers (VF by number, "acc", "q", "p", "i") that cannot have exponent 255 at a
+    point of the translation. Arithmetic gives finite results; loads, moves from VI, FTOI and what the start
+    finds can hold anything, and are read through finite()."""
+
+    @staticmethod
+    def start():
+        return {**{reg: 0 for reg in range(1, 32)}, 0: 15, "acc": 0, "q": 0, "p": 0, "i": 0}
+
+    @staticmethod
+    def merge(a, b):
+        return {key: lanes & b[key] for key, lanes in a.items()}
+
+    @staticmethod
+    def after(line, known):
+        """What is known after a line of a block: Q or P lands, or a pair ends."""
+        if line[0] == "land":  # Q and P come from finite operands, a zero divisor gives FLT_MAX
+            return {**known, line[1]: 15}
+        if line[0] != "pair":
+            return known
+        u, l, new = line[1].upper, line[1].lower, dict(known)
+
+        def write(target, dest, lanes):
+            new[target] = new[target] & ~dest | lanes & dest
+        if u.out:
+            if u.kind in ("arith", "itof"):
+                lanes = 15
+            elif u.kind == "abs":
+                lanes = known[u.fs]
+            elif u.kind in ("max", "min"):  # one of the operands, unchanged
+                kind = u.second[0]
+                second = known[u.ft] if kind == "vec" else known[kind] if kind in ("q", "i") else (
+                    15 if known[u.ft] & lane_bit(u.second[1]) else 0)
+                lanes = known[u.fs] & second
+            else:
+                lanes = 0
+            write("acc" if u.out[0] == "acc" else u.out[1], u.dest, lanes)
+        if line[1].lower_vf_write:
+            reg, dest = line[1].lower_vf_write
+            moved = known[l.is_] if l.op in ("move", "mr32") else 0
+            write(reg, dest, {"move": moved, "mr32": (moved << 1 | moved >> 3) & 15, "mfp": known["p"]}.get(l.op, 0))
+        if line[1].ibit:
+            new["i"] = 15 if (line[1].imm >> 23) & 0xFF != 0xFF else 0
+        return new
+
+
 def s16(value):
     value &= 0xFFFF
     return value - 0x10000 if value & 0x8000 else value
@@ -531,7 +582,8 @@ def s16(value):
 class Block:
     def __init__(self, label):
         self.label = label
-        # str, or ("macflags", producer, code) / ("maccommit", producer) / ("macread",)
+        # str, or ("macflags", producer, code) / ("maccommit", producer) / ("macread",), or for Finite
+        # ("upper"|"fdiv", pair) written with what is known there / ("land", "q"|"p", code) / ("pair", pair)
         self.lines = [f"{label}:"]
         self.successors = []
 
@@ -752,9 +804,9 @@ class Translator:
                 elif kind == "clip":
                     lines.append(f"    clip = clip_{producer:04x};")
                 elif kind == "p":
-                    lines.append(f"    p = p_{producer:04x};")
+                    lines.append(("land", "p", f"    p = p_{producer:04x};"))
                 else:
-                    lines.append("    q = qp;")
+                    lines.append(("land", "q", "    q = qp;"))
             else:
                 keep.append((t - cycles, kind, producer))
         state.pending = tuple(keep)
@@ -819,16 +871,16 @@ class Translator:
     def emit_pair(self, p, state, lines, successors):
         u = p.upper
         lines.append(f"    {{ // {p.pc:04x}")
-        result = u.result()
-        if result is not None:
-            lines.append(f"    const V u = {result};")
+        computes = u.kind not in ("nop", "clip")
+        if computes:
+            lines.append(("upper", p))
             if u.mac:
                 lines.append(("macflags", p.pc, f"    mac_{p.pc:04x} = {u.flags('u')};"))
         if u.kind == "clip":
             lines.append(f"    clipW = ((clipW << 6) | ops::clip({vf(u.fs)}, {vf(u.ft)})) & 0xFFFFFFu;")
             lines.append(f"    clip_{p.pc:04x} = clipW;")
         lines += self.lower_code(p, state, successors)
-        if result is not None and u.out:
+        if computes and u.out:
             target = "acc" if u.out[0] == "acc" else vf(u.out[1])
             lines.append(f"    {target} = blend<{u.dest}>({target}, u);")
         if p.lower_vf_write:
@@ -836,7 +888,7 @@ class Translator:
             lines.append(f"    {vf(reg)} = blend<{lanes}>({vf(reg)}, lv);")
         if p.ibit:
             lines.append(f"    iBits = 0x{p.imm:08x}u; iR = opaque(bits(0x{p.imm:08x}u)); iN = opaque(bits(0x{normalized_bits(p.imm):08x}u));")
-        lines.append("    }")
+        lines += ["    }", ("pair", p)]
 
     def lower_code(self, p, state, successors):
         l = p.lower
@@ -935,12 +987,8 @@ class Translator:
             if l.vit:
                 out.append(f"    {vi(l.vit)} = vi16({vi(l.vit)} - 1);")
             out.append(f"    sq<{l.dest}{self.sq_args}>(mem, {vi(l.vit)}, {vf(l.is_)});")
-        elif op == "div":
-            out.append(f"    qp = div(lane<{l.fsf}>({vf(l.is_)}), lane<{l.ftf}>({vf(l.it)}));")
-        elif op == "sqrt":
-            out.append(f"    qp = sqrtQ(lane<{l.ftf}>({vf(l.it)}));")
-        elif op == "rsqrt":
-            out.append(f"    qp = rsqrtQ(lane<{l.fsf}>({vf(l.is_)}), lane<{l.ftf}>({vf(l.it)}));")
+        elif op in ("div", "sqrt", "rsqrt"):
+            out.append(("fdiv", p))
         elif op in ("esqrt", "ersqrt", "ercpr"):
             out.append(f"    p_{p.pc:04x} = {op}(lane<{l.fsf}>({vf(l.is_)}));")
         elif op == "mfp":
@@ -1106,6 +1154,32 @@ class Translator:
                     work.append(succ)
         self.needed = needed - {"init"}
 
+    def finite_lanes(self):
+        """What Finite knows where each block starts."""
+        by_label = {b.label: b for b in self.blocks}
+        entering = {label: Finite.start() for label in self.entry_labels}
+        work = list(self.entry_labels)
+        while work:
+            block = by_label[work.pop()]
+            known = entering[block.label]
+            for line in block.lines:
+                if isinstance(line, tuple):
+                    known = Finite.after(line, known)
+            for succ in block.successors:
+                merged = Finite.merge(entering[succ], known) if succ in entering else known
+                if merged != entering.get(succ):
+                    entering[succ] = merged
+                    work.append(succ)
+        return entering
+
+    @staticmethod
+    def fdiv(l, known):
+        def lane(field, register):
+            text = vf(register) if known[register] & lane_bit(field) else f"finite({vf(register)})"
+            return f"lane<{field}>({text})"
+        operands = ([lane(l.fsf, l.is_)] if l.op != "sqrt" else []) + [lane(l.ftf, l.it)]
+        return f"    qp = {l.op if l.op == 'div' else l.op + 'Q'}({', '.join(operands)});"
+
     def function(self):
         """The C++ function, run_<name>, after the parts it calls when the translation is long.
         With several starts it takes the start's index; generate() writes what calls it."""
@@ -1138,11 +1212,18 @@ class Translator:
                 test += [f"{start_value(token)} != {number}" for number in sorted(numbers)]
                 out.append(f"    if ({' && '.join(test)})")
                 out.append("        return false;")
-        blocks = []
+        blocks, entering = [], self.finite_lanes()
         for block in sorted(self.blocks, key=lambda b: b.label):
-            lines = []
+            lines, known = [], entering[block.label]
             for line in block.lines:
                 if isinstance(line, tuple):
+                    if line[0] == "upper":
+                        lines.append(f"    const V u = {line[1].upper.result(known)};")
+                    elif line[0] == "fdiv":
+                        lines.append(self.fdiv(line[1].lower, known))
+                    elif line[0] == "land":
+                        lines.append(line[2])
+                    known = Finite.after(line, known)
                     if line[0] == "macflags" and line[1] in self.needed:
                         lines.append(line[2])
                     elif line[0] == "maccommit" and line[1] in self.needed:
