@@ -62,3 +62,12 @@ void ps2x::giveTransferBuffer(std::vector<uint8_t> &&buffer)
 {
     transferBuffers().give(std::move(buffer));
 }
+
+ps2x::SharedTransferBuffer ps2x::shareTransferBuffer(std::vector<uint8_t> &&buffer)
+{
+    return {new std::vector<uint8_t>(std::move(buffer)), [](std::vector<uint8_t> *shared)
+            {
+                giveTransferBuffer(std::move(*shared));
+                delete shared;
+            }};
+}

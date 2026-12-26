@@ -344,6 +344,7 @@ private:
 	} transfer_state;
 
 	void flush_pending_transfer(bool keep_alive);
+	void flush_pending_transfer(bool keep_alive, const uint64_t *payload, size_t qwords);
 	void check_pending_transfer();
 	void init_transfer();
 
@@ -588,11 +589,26 @@ private:
 	void drawing_kick_primitive(bool adc);
 	template <bool list_primitive, bool fan_primitive, bool quad, unsigned num_vertices>
 	void drawing_kick_append();
+	template <bool quad, unsigned num_vertices>
+	PrimitiveAttribute drawing_kick_primitive_attribute() const;
+	bool triangles_are_steady() const;
+	enum class VertexFormat
+	{
+		ST_RGBAQ_XYZ2,
+		ST_RGBAQ_XYZF2,
+		ST_XYZF2,
+		RegList_ST_XYZ2
+	};
+	template <VertexFormat format, bool list_primitive>
+	uint32_t draw_steady_triangles(const uint8_t *&words, uint32_t num_vertices);
+	void packed_STXYZF_strip(const void *words, uint32_t num_loops);
+	void reglist_STXYZ_strip(const void *words, uint32_t num_vertices);
 	template <bool list_primitive, bool fan_primitive, bool quad, unsigned num_vertices>
 	void drawing_kick_maintain_queue();
 
 	void drawing_kick_invalid(bool);
 	void post_draw_kick_handler();
+	bool render_pass_is_full() const;
 
 	struct
 	{

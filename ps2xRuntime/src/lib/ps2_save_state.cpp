@@ -105,13 +105,25 @@ void PS2Memory::serialize(ps2x::StateArchive &archive)
     archive.value(m_path3Masked);
     archive.value(m_vif1PendingPath2ImageQwc);
     archive.value(m_vif1PendingPath2DirectHl);
-    if (!archive.loading() && m_path3FifoHead != 0u && !m_path3MaskedFifo.empty())
     {
-        auto &first = m_path3MaskedFifo.front();
-        first.erase(first.begin(), first.begin() + static_cast<std::ptrdiff_t>(m_path3FifoHead));
+        std::vector<std::vector<uint8_t>> packets;
+        if (!archive.loading())
+        {
+            for (const auto &packet : m_path3MaskedFifo)
+            {
+                const size_t head = packets.empty() ? m_path3FifoHead : 0u;
+                packets.emplace_back(packet->begin() + static_cast<std::ptrdiff_t>(head), packet->end());
+            }
+        }
+        archive.sequence(packets, [](ps2x::StateArchive &a, std::vector<uint8_t> &packet) { a.vector(packet); });
+        if (archive.loading())
+        {
+            m_path3MaskedFifo.clear();
+            for (auto &packet : packets)
+                m_path3MaskedFifo.push_back(ps2x::shareTransferBuffer(std::move(packet)));
+            m_path3FifoHead = 0u;
+        }
     }
-    m_path3FifoHead = 0u;
-    archive.sequence(m_path3MaskedFifo, [](ps2x::StateArchive &a, std::vector<uint8_t> &packet) { a.vector(packet); });
     archive.value(m_path3Window);
     archive.value(m_path3WindowReleased);
     archive.value(m_path3WindowBudget);
@@ -121,6 +133,7 @@ void PS2Memory::serialize(ps2x::StateArchive &archive)
     {
         std::lock_guard<std::mutex> lock(m_completedDmacMutex);
         archive.vector(m_completedDmacCauses);
+        m_hasCompletedDmacCauses.store(!m_completedDmacCauses.empty(), std::memory_order_release);
     }
     archive.value(m_eeTimers);
     m_ipu->serialize(archive);

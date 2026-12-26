@@ -338,9 +338,24 @@ static inline void Ps2FastWrite128(uint8_t *rdram, uint32_t addr, __m128i value)
 #define PS2_MEMORY_SLOW __attribute__((noinline))
 #endif
 
+// An aligned value in the scratchpad, where Burnout moves most of its per-object data, done here:
+// the runtime's loads and stores do the same, a second call later.
+template <class T>
+static inline uint8_t *Ps2ScratchpadValue(PS2Runtime *runtime, uint32_t addr)
+{
+    const uint32_t offset = addr - PS2_SCRATCHPAD_BASE;
+    return offset < PS2_SCRATCHPAD_SIZE && (offset & (sizeof(T) - 1u)) == 0u ? runtime->memory().getScratchpad() + offset : nullptr;
+}
+
 #define PS2_SLOW_LOAD(Name, Type, Load, Fast)                                                     \
     PS2_MEMORY_SLOW inline Type Name(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr) \
     {                                                                                             \
+        if (const uint8_t *from = Ps2ScratchpadValue<Type>(runtime, addr))                        \
+        {                                                                                         \
+            Type value;                                                                           \
+            std::memcpy(&value, from, sizeof(Type));                                              \
+            return value;                                                                         \
+        }                                                                                         \
         return PS2Runtime::isSpecialAddress(addr) ? runtime->Load(rdram, ctx, addr) : Fast(rdram, addr); \
     }
 PS2_SLOW_LOAD(Ps2SlowRead8, uint8_t, Load8, Ps2FastRead8)
@@ -348,13 +363,6 @@ PS2_SLOW_LOAD(Ps2SlowRead16, uint16_t, Load16, Ps2FastRead16)
 PS2_SLOW_LOAD(Ps2SlowRead32, uint32_t, Load32, Ps2FastRead32)
 PS2_SLOW_LOAD(Ps2SlowRead64, uint64_t, Load64, Ps2FastRead64)
 #undef PS2_SLOW_LOAD
-
-// LQ and SQ in the scratchpad, where Burnout moves most of its per-object data, done here:
-// PS2Runtime::Load128 and Store128 do the same, a second call later.
-static inline bool Ps2IsScratchpadQuad(uint32_t addr)
-{
-    return addr - PS2_SCRATCHPAD_BASE < PS2_SCRATCHPAD_SIZE && (addr & 15u) == 0u;
-}
 
 // The value in a register: MSVC passes it by address otherwise.
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -371,15 +379,19 @@ PS2_MEMORY_SLOW inline __m128i PS2_VECTORCALL Ps2OtherRead128(uint8_t *rdram, R5
 // The rest apart, in a tail call: these two need no stack frame.
 PS2_MEMORY_SLOW inline __m128i PS2_VECTORCALL Ps2SlowRead128(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr)
 {
-    if (Ps2IsScratchpadQuad(addr))
-        return _mm_loadu_si128(reinterpret_cast<const __m128i *>(runtime->memory().getScratchpad() + (addr - PS2_SCRATCHPAD_BASE)));
+    if (const uint8_t *from = Ps2ScratchpadValue<__m128i>(runtime, addr))
+        return _mm_loadu_si128(reinterpret_cast<const __m128i *>(from));
     return Ps2OtherRead128(rdram, ctx, runtime, addr);
 }
 
+// Store32 also runs the handlers of the DMA channels that have finished.
 #define PS2_SLOW_STORE(Name, Type, Store, Fast, Op, Lo, Hi)                                       \
     PS2_MEMORY_SLOW inline void Name(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr, Type value) \
     {                                                                                             \
-        if (PS2Runtime::isSpecialAddress(addr))                                                   \
+        uint8_t *to = Ps2ScratchpadValue<Type>(runtime, addr);                                    \
+        if (to && (sizeof(Type) != 4u || !runtime->memory().hasCompletedDmacCauses()))            \
+            std::memcpy(to, &value, sizeof(Type));                                                \
+        else if (PS2Runtime::isSpecialAddress(addr))                                              \
             runtime->Store(rdram, ctx, addr, value);                                              \
         else                                                                                      \
         {                                                                                         \
@@ -407,8 +419,8 @@ PS2_MEMORY_SLOW inline void PS2_VECTORCALL Ps2OtherWrite128(uint8_t *rdram, R590
 
 PS2_MEMORY_SLOW inline void PS2_VECTORCALL Ps2SlowWrite128(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr, __m128i value)
 {
-    if (Ps2IsScratchpadQuad(addr))
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(runtime->memory().getScratchpad() + (addr - PS2_SCRATCHPAD_BASE)), value);
+    if (uint8_t *to = Ps2ScratchpadValue<__m128i>(runtime, addr))
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(to), value);
     else
         Ps2OtherWrite128(rdram, ctx, runtime, addr, value);
 }

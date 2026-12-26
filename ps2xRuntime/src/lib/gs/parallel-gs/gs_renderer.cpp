@@ -3232,6 +3232,39 @@ void GSRenderer::emit_copy_vram(Vulkan::CommandBuffer &cmd,
 	}
 }
 
+// [Burnout] The front end reuses its buffer: the render thread copies the data later, from here.
+void GSRenderer::keep_upload_data(CopyTask &task)
+{
+	constexpr size_t BlockSize = 1024 * 1024;
+	const size_t size = task.desc.host_data_size;
+	if (!fe_upload_block || size > fe_upload_block->size() - fe_upload_block_used)
+	{
+		fe_upload_block.reset();
+		fe_upload_block_used = 0;
+		for (auto &block : fe_upload_blocks)
+		{
+			if (block.use_count() == 1 && block->size() >= size)
+			{
+				// Pairs with the release of the render thread's last reference.
+				std::atomic_thread_fence(std::memory_order_acquire);
+				fe_upload_block = block;
+				break;
+			}
+		}
+		if (!fe_upload_block)
+		{
+			fe_upload_block = std::make_shared<std::vector<uint8_t>>(std::max(size, BlockSize));
+			fe_upload_blocks.push_back(fe_upload_block);
+		}
+	}
+
+	uint8_t *data = fe_upload_block->data() + fe_upload_block_used;
+	memcpy(data, task.desc.host_data, size);
+	fe_upload_block_used += size;
+	task.desc.host_data = data;
+	task.block = fe_upload_block;
+}
+
 // [Burnout] Front end: counts the copy and keeps its data; the render thread records it (rt_copy_vram).
 void GSRenderer::copy_vram(const CopyDescriptor &desc, const PageRect &damage_rect)
 {
@@ -3245,14 +3278,9 @@ void GSRenderer::copy_vram(const CopyDescriptor &desc, const PageRect &damage_re
 	if (desc.trxdir.desc.XDIR == HOST_TO_LOCAL)
 	{
 		stats.allocated_scratch_memory += desc.host_data_size;
-		// The front end reuses its buffer: the render thread copies it later.
 		if (desc.host_data_size)
-		{
-			const auto *data = static_cast<const uint8_t *>(desc.host_data);
-			task->host_data.assign(data, data + desc.host_data_size);
-		}
+			keep_upload_data(*task);
 	}
-	task->desc.host_data = nullptr;
 	fe_pending_copies++;
 	defer([this, task]() { rt_copy_vram(*task); });
 
@@ -3271,7 +3299,7 @@ void GSRenderer::rt_copy_vram(CopyTask &task)
 		ensure_command_buffer(direct_cmd, Vulkan::CommandBuffer::Type::Generic);
 		alloc = direct_cmd->request_scratch_buffer_memory(desc.host_data_size);
 		if (desc.host_data_size)
-			memcpy(alloc.host, task.host_data.data(), desc.host_data_size);
+			memcpy(alloc.host, desc.host_data, desc.host_data_size);
 	}
 	pending_copies.push_back({ desc, std::move(alloc) });
 	// [Burnout] Only host uploads skip the prepare pass.

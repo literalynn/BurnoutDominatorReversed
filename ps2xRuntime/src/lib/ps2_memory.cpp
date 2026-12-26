@@ -395,6 +395,7 @@ bool PS2Memory::initialize(size_t ramSize)
     {
         std::lock_guard<std::mutex> lock(m_completedDmacMutex);
         m_completedDmacCauses.clear();
+        m_hasCompletedDmacCauses.store(false, std::memory_order_release);
     }
     m_codeRegions.clear();
     m_path3Masked = false;
@@ -1865,7 +1866,7 @@ void PS2Memory::processPendingTransfers()
             if (data.size() >= 16u && (m_path3Masked || (m_path3Window && !m_path3MaskedFifo.empty())))
             {
                 hashGifPacket(GifPathId::Path3, data.data(), static_cast<uint32_t>(data.size()));
-                m_path3MaskedFifo.push_back(std::move(data));
+                m_path3MaskedFifo.push_back(ps2x::shareTransferBuffer(std::move(data)));
                 return;
             }
             submitGifPacket(GifPathId::Path3, data.data(), static_cast<uint32_t>(data.size()), false);
@@ -2148,6 +2149,7 @@ void PS2Memory::queueCompletedDmacCause(uint32_t cause)
 {
     std::lock_guard<std::mutex> lock(m_completedDmacMutex);
     m_completedDmacCauses.push_back(cause);
+    m_hasCompletedDmacCauses.store(true, std::memory_order_release);
 }
 
 std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
@@ -2155,6 +2157,7 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
     std::lock_guard<std::mutex> lock(m_completedDmacMutex);
     std::vector<uint32_t> causes;
     causes.swap(m_completedDmacCauses);
+    m_hasCompletedDmacCauses.store(false, std::memory_order_release);
     return causes;
 }
 
@@ -2173,13 +2176,11 @@ void PS2Memory::flushMaskedPath3Packets(bool drainImmediately)
 
     for (size_t i = 0; i < m_path3MaskedFifo.size(); ++i)
     {
-        const auto &packet = m_path3MaskedFifo[i];
+        const auto &packet = *m_path3MaskedFifo[i];
         const size_t head = i == 0u ? m_path3FifoHead : 0u;
         if (packet.size() >= head + 16u)
             emit(packet.data() + head, static_cast<uint32_t>(packet.size() - head));
     }
-    for (auto &packet : m_path3MaskedFifo)
-        ps2x::giveTransferBuffer(std::move(packet));
     m_path3MaskedFifo.clear();
     m_path3FifoHead = 0;
 
@@ -2196,7 +2197,7 @@ uint32_t PS2Memory::releaseMaskedPath3Packets(uint32_t budgetQwords)
     // released bytes are copied, as a frame can open a hundred windows on a 300 KiB queue.
     size_t queued = 0u;
     for (const auto &packet : m_path3MaskedFifo)
-        queued += packet.size();
+        queued += packet->size();
     queued -= m_path3FifoHead;
     // Tags are read in order: the chunk holding the last one is where the search for the next
     // starts (`chunkStart` is that chunk's byte offset in the queue). A tag read whole is one
@@ -2205,16 +2206,16 @@ uint32_t PS2Memory::releaseMaskedPath3Packets(uint32_t budgetQwords)
     const auto readTag = [&](size_t q)
     {
         size_t offset = m_path3FifoHead + q * 16u - chunkStart;
-        while (chunk < m_path3MaskedFifo.size() && offset >= m_path3MaskedFifo[chunk].size())
+        while (chunk < m_path3MaskedFifo.size() && offset >= m_path3MaskedFifo[chunk]->size())
         {
-            offset -= m_path3MaskedFifo[chunk].size();
-            chunkStart += m_path3MaskedFifo[chunk].size();
+            offset -= m_path3MaskedFifo[chunk]->size();
+            chunkStart += m_path3MaskedFifo[chunk]->size();
             ++chunk;
         }
         uint64_t tag = 0;
         if (chunk == m_path3MaskedFifo.size())
             return tag;
-        const auto &packet = m_path3MaskedFifo[chunk];
+        const auto &packet = *m_path3MaskedFifo[chunk];
         if (packet.size() - offset >= sizeof(tag))
             std::memcpy(&tag, packet.data() + offset, sizeof(tag));
         else
@@ -2247,15 +2248,15 @@ uint32_t PS2Memory::releaseMaskedPath3Packets(uint32_t budgetQwords)
 
     std::vector<uint8_t> bytes;
     const uint8_t *released = nullptr;
-    if (cut != 0u && m_path3MaskedFifo.front().size() - m_path3FifoHead >= cut * 16u)
+    ps2x::SharedTransferBuffer held; // the chunk that `released` is in
+    if (cut != 0u && m_path3MaskedFifo.front()->size() - m_path3FifoHead >= cut * 16u)
     {
-        // All in the first queued chunk: read in place (`bytes` keeps a finished chunk alive).
-        auto &packet = m_path3MaskedFifo.front();
-        released = packet.data() + m_path3FifoHead;
+        // All in the first queued chunk: read in place.
+        held = m_path3MaskedFifo.front();
+        released = held->data() + m_path3FifoHead;
         m_path3FifoHead += cut * 16u;
-        if (m_path3FifoHead == packet.size())
+        if (m_path3FifoHead == held->size())
         {
-            bytes = std::move(packet);
             m_path3MaskedFifo.erase(m_path3MaskedFifo.begin());
             m_path3FifoHead = 0u;
         }
@@ -2267,14 +2268,13 @@ uint32_t PS2Memory::releaseMaskedPath3Packets(uint32_t budgetQwords)
     }
     while (!released && bytes.size() < cut * 16u)
     {
-        auto &packet = m_path3MaskedFifo.front();
+        const auto &packet = *m_path3MaskedFifo.front();
         const size_t take = std::min(packet.size() - m_path3FifoHead, cut * 16u - bytes.size());
         bytes.insert(bytes.end(), packet.begin() + static_cast<std::ptrdiff_t>(m_path3FifoHead),
                      packet.begin() + static_cast<std::ptrdiff_t>(m_path3FifoHead + take));
         m_path3FifoHead += take;
         if (m_path3FifoHead == packet.size())
         {
-            ps2x::giveTransferBuffer(std::move(packet));
             m_path3MaskedFifo.erase(m_path3MaskedFifo.begin());
             m_path3FifoHead = 0u;
         }
@@ -2286,7 +2286,11 @@ uint32_t PS2Memory::releaseMaskedPath3Packets(uint32_t budgetQwords)
         if (!released)
             released = bytes.data();
         if (m_gifArbiter && m_gifArbiter->empty())
+        {
+            ps2x::t_packetBuffer = held ? &held : nullptr;
             m_gifArbiter->process(GifPathId::Path3, released, static_cast<uint32_t>(cut * 16u));
+            ps2x::t_packetBuffer = nullptr;
+        }
         else if (m_gifArbiter)
         {
             m_gifArbiter->submit(GifPathId::Path3, released, static_cast<uint32_t>(cut * 16u), false);
@@ -2320,7 +2324,7 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
         // During an unmask window queued packets keep their place: the window releases them.
         if (m_path3Masked || (m_path3Window && !m_path3MaskedFifo.empty()))
         {
-            m_path3MaskedFifo.push_back(ps2x::copyToTransferBuffer(data, data + sizeBytes));
+            m_path3MaskedFifo.push_back(ps2x::shareTransferBuffer(ps2x::copyToTransferBuffer(data, data + sizeBytes)));
             return;
         }
         flushMaskedPath3Packets(false);

@@ -13,6 +13,7 @@
 #include <memory>
 
 #include "gs/ps2_gif_arbiter.h"
+#include "transfer_buffers.h"
 #if defined(_MSC_VER)
 #include <intrin.h>
 #elif defined(USE_SSE2NEON)
@@ -367,6 +368,8 @@ public:
     void processVIF1Data(const uint8_t *data, uint32_t sizeBytes);
     void processPendingTransfers();
     std::vector<uint32_t> consumeCompletedDmacCauses();
+    // Whether there are any, without the lock: every 32-bit store to a special address asks.
+    bool hasCompletedDmacCauses() const { return m_hasCompletedDmacCauses.load(std::memory_order_acquire); }
 
     int pollDmaRegisters();
 
@@ -488,7 +491,7 @@ public:
     uint32_t m_vif1PendingPath2ImageQwc = 0u;
     bool m_vif1PendingPath2DirectHl = false;
     bool m_gifPathsKeepTagState = false;
-    std::vector<std::vector<uint8_t>> m_path3MaskedFifo;
+    std::vector<ps2x::SharedTransferBuffer> m_path3MaskedFifo;
     size_t m_path3FifoHead = 0; // bytes of the first queued chunk already sent
     // An MSKPATH3 unmask window inside a VIF1 stream: PATH3 advances about one qword
     // per VIF1 command and stops at the end of its current GIF packet when masked again.
@@ -508,6 +511,7 @@ public:
     std::vector<PendingTransfer> m_pendingVif1Transfers;
     std::mutex m_completedDmacMutex;
     std::vector<uint32_t> m_completedDmacCauses;
+    std::atomic<bool> m_hasCompletedDmacCauses{false}; // written under the mutex
     std::unique_ptr<Ps2Ipu> m_ipu;
 
     struct CodeRegion

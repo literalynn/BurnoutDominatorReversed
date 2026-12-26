@@ -210,6 +210,7 @@ public:
 
 	// This may flush everything. Should be called after each call that may allocate resources.
 	void flush_if_memory_pressure();
+	bool has_memory_pressure() const { return memory_pressure; }
 
 private:
 	GSInterface &cb;

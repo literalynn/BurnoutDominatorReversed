@@ -6,10 +6,12 @@
 #include "ps2_runtime_macros.h"
 #include "Stubs/DMA.h"
 #include "Stubs/GS.h"
+#include "ps2x/state_archive.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 namespace
@@ -1076,6 +1078,42 @@ void register_ps2_memory_tests()
             t.IsTrue(emitted.size() == 240u && emitted[96] == 0xB2u && emitted[176] == 0xC3u, "in order");
         });
 
+        tc.Run("a save state keeps the masked PATH3 packets that have not gone", [](TestCase &t)
+        {
+            const auto saved = std::make_unique<PS2Memory>(), loaded = std::make_unique<PS2Memory>();
+            t.IsTrue(saved->initialize() && loaded->initialize(), "PS2Memory initialize should succeed");
+            std::vector<uint8_t> emitted;
+            const auto emit = [&](const uint8_t *data, uint32_t sizeBytes) { emitted.insert(emitted.end(), data, data + sizeBytes); };
+            saved->setGifPacketCallback(emit);
+            loaded->setGifPacketCallback(emit);
+
+            // One transfer of two IMAGE packets of 4 qwords: the first goes in a window, the second is saved.
+            std::vector<uint8_t> packets(160u, 0xA1u);
+            std::memset(packets.data() + 80, 0xB2, 80u);
+            for (size_t at : {0u, 80u})
+            {
+                const uint64_t tag[2] = {4u | (1ull << 15) | (2ull << 58), 0u};
+                std::memcpy(packets.data() + at, tag, sizeof(tag));
+            }
+            const uint32_t setMask = makeVifCmd(0x06u, 0u, 0x8000u), clearMask = makeVifCmd(0x06u, 0u, 0x0000u);
+            saved->processVIF1Data(reinterpret_cast<const uint8_t *>(&setMask), sizeof(setMask));
+            saved->submitGifPacket(GifPathId::Path3, packets.data(), static_cast<uint32_t>(packets.size()));
+            const uint32_t window[] = {clearMask, 0u, 0u, setMask};
+            saved->processVIF1Data(reinterpret_cast<const uint8_t *>(window), sizeof(window));
+            t.Equals(emitted.size(), static_cast<size_t>(80u), "the first packet has gone");
+
+            ps2x::StateArchive out = ps2x::StateArchive::writer();
+            saved->serialize(out);
+            ps2x::StateArchive in = ps2x::StateArchive::reader(out.data());
+            loaded->serialize(in);
+            for (PS2Memory *memory : {saved.get(), loaded.get()})
+            {
+                emitted.clear();
+                memory->processVIF1Data(reinterpret_cast<const uint8_t *>(&clearMask), sizeof(clearMask));
+                t.IsTrue(emitted.size() == 80u && emitted[16] == 0xB2u, "the second goes, once, before and after the load");
+            }
+        });
+
         tc.Run("GIF arbiter prioritizes PATH1 then PATH2 then PATH3", [](TestCase &t)
         {
             std::vector<uint8_t> order;
@@ -2061,7 +2099,9 @@ void register_ps2_memory_tests()
             t.Equals(mem.readIORegister(kChannel + 0x80u), (kSadr + kBytes) & 0x3FFFu, "SPR_FROM should advance SADR");
             t.IsTrue((mem.readIORegister(0x1000E010u) & (1u << 8u)) != 0u, "SPR_FROM should raise D_STAT channel 8");
 
+            t.IsTrue(mem.hasCompletedDmacCauses(), "a completion waits");
             const std::vector<uint32_t> causes = mem.consumeCompletedDmacCauses();
+            t.IsFalse(mem.hasCompletedDmacCauses(), "and no longer once taken");
             t.Equals(causes.size(), static_cast<size_t>(1u), "SPR_FROM should queue one DMAC completion");
             if (!causes.empty())
                 t.Equals(causes[0], 8u, "SPR_FROM completion should use DMAC cause 8");

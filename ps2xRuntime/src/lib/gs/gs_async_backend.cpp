@@ -1,4 +1,5 @@
 #include "runtime/gs/gs_parallel_backend.h"
+#include "runtime/transfer_buffers.h"
 
 #include "ThreadNaming.h"
 
@@ -56,7 +57,13 @@ namespace
         bool UsesRawCommands() const override { return m_inner->UsesRawCommands(); }
         void ProcessGIF(uint32_t path, const uint8_t *data, uint32_t sizeBytes) override
         {
-            push(Kind::Gif, path, 0u, data, sizeBytes);
+            // Textures (2.5 MB a frame in a race) are read where they are. The packet filter may
+            // have replaced the packet, and small ones are cheaper to copy.
+            const ps2x::SharedTransferBuffer *shared = ps2x::t_packetBuffer;
+            if (shared && (sizeBytes < 1024u || data < (*shared)->data() ||
+                           data + sizeBytes > (*shared)->data() + (*shared)->size()))
+                shared = nullptr;
+            push(Kind::Gif, path, 0u, data, sizeBytes, nullptr, shared);
         }
         void WriteRegisterRaw(uint8_t addr, uint64_t value) override { push(Kind::Register, addr, value, nullptr, 0u); }
 
@@ -160,14 +167,15 @@ namespace
             Present,
         };
 
-        // A job's data lies in the queue's bytes at offset, a presentation's request in its
-        // requests, in order: a Job with a vector and a request of its own was 160 bytes
-        // and often a heap block per GIF packet.
+        // A job's data lies in the queue's bytes at offset, or at `shared` in a buffer that the
+        // queue holds; a presentation's request in its requests, in order: a Job with a vector
+        // and a request of its own was 160 bytes and often a heap block per GIF packet.
         struct Job
         {
             Kind kind;
             uint32_t argument;
             uint64_t value;
+            const uint8_t *shared;
             uint32_t offset;
             uint32_t size;
         };
@@ -176,7 +184,7 @@ namespace
         static constexpr size_t kMaxQueuedBytes = 64u << 20;
 
         void push(Kind kind, uint32_t argument, uint64_t value, const uint8_t *data, uint32_t size,
-                  const GSPresentationRequest *request = nullptr)
+                  const GSPresentationRequest *request = nullptr, const ps2x::SharedTransferBuffer *shared = nullptr)
         {
             std::unique_lock<std::mutex> lock(m_mutex);
             if (m_queuedBytes > kMaxQueuedBytes)
@@ -190,12 +198,16 @@ namespace
             }
             // The vectors come back from the thread with their room, so steady state allocates nothing.
             const uint32_t offset = static_cast<uint32_t>(m_bytes.size());
-            if (size != 0u)
+            if (shared)
             {
-                m_bytes.insert(m_bytes.end(), data, data + size);
-                m_queuedBytes += size;
+                if (m_shared.empty() || m_shared.back() != *shared)
+                    m_shared.push_back(*shared);
             }
-            m_queue.push_back(Job{kind, argument, value, offset, size});
+            else if (size != 0u)
+                m_bytes.insert(m_bytes.end(), data, data + size);
+            m_queuedBytes += size;
+            m_newBytes += size;
+            m_queue.push_back(Job{kind, argument, value, shared ? data : nullptr, offset, size});
             if (kind == Kind::Present)
             {
                 m_requests.push_back(*request);
@@ -231,6 +243,7 @@ namespace
             // and allocated one at every packet.
             std::vector<Job> batch;
             std::vector<uint8_t> bytes;
+            std::vector<ps2x::SharedTransferBuffer> shared;
             std::vector<GSPresentationRequest> requests;
             std::unique_lock<std::mutex> lock(m_mutex);
             for (;;)
@@ -245,13 +258,15 @@ namespace
                 // Everything queued so far in one go, so that the lock is taken once per batch.
                 batch.swap(m_queue);
                 bytes.swap(m_bytes);
+                shared.swap(m_shared);
                 requests.swap(m_requests);
+                const size_t batchBytes = std::exchange(m_newBytes, 0u);
                 m_busy = true;
                 lock.unlock();
                 size_t nextRequest = 0u;
                 for (const Job &job : batch)
                 {
-                    const uint8_t *data = bytes.data() + job.offset;
+                    const uint8_t *data = job.shared ? job.shared : bytes.data() + job.offset;
                     switch (job.kind)
                     {
                     case Kind::Gif:
@@ -287,9 +302,10 @@ namespace
                     }
                     }
                 }
+                shared.clear();
                 lock.lock();
                 m_busy = false;
-                m_queuedBytes -= bytes.size();
+                m_queuedBytes -= batchBytes;
                 batch.clear();
                 bytes.clear();
                 requests.clear();
@@ -304,10 +320,12 @@ namespace
         mutable std::condition_variable m_drained;
         std::vector<Job> m_queue;
         std::vector<uint8_t> m_bytes;                  // the queued jobs' data, back to back
+        std::vector<ps2x::SharedTransferBuffer> m_shared; // the buffers that queued jobs read in place
         std::vector<GSPresentationRequest> m_requests; // the queued presentations'
         PresentationFrame m_presented; // the last frame presented, until Present takes it
         int m_presentedReadback = -1;  // and the readback to finish it with
-        size_t m_queuedBytes = 0u;
+        size_t m_queuedBytes = 0u; // queued or running
+        size_t m_newBytes = 0u;    // queued
         uint32_t m_queuedPresents = 0u; // queued or running
         bool m_busy = false;
         mutable bool m_sleeping = false;

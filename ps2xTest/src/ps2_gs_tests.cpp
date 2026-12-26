@@ -15,6 +15,7 @@
 #include "Stubs/Helpers/Support.h"
 #include "Stubs/GS.h"
 #include "ps2x/state_archive.h"
+#include "runtime/transfer_buffers.h"
 
 #include <atomic>
 #include <chrono>
@@ -1428,6 +1429,58 @@ void register_ps2_gs_tests()
             t.Equals(fake.finished.load(), frames, "every frame returned was finished, once");
         });
 
+        // A texture that PATH3 hands over is read where it lies (ps2x::t_packetBuffer), and its buffer lives until then.
+        tc.Run("async GS backend: a packet in a shared buffer is read in place", [](TestCase &t)
+        {
+            struct ReadsLate final : GSRasterBackend
+            {
+                std::vector<const uint8_t *> places;
+                std::vector<uint8_t> firstBytes;
+                void Initialize(uint8_t *, uint32_t) override {}
+                void Reset() override {}
+                void Submit(const GSPrimitiveBatch &) override {}
+                void LoadClut(const GSTex0Reg &, const GSTexClutReg &) override {}
+                void BeginTransfer(const GSTransferCommand &) override {}
+                void UploadImage(const uint8_t *, uint32_t) override {}
+                void ProcessGIF(uint32_t, const uint8_t *data, uint32_t) override
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    places.push_back(data);
+                    firstBytes.push_back(data[0]);
+                }
+                void Flush() override {}
+                void TextureFlush() override {}
+                void Sync(GSSyncReason) override {}
+                PresentationFrame Present(const GSPresentationRequest &) override { return {}; }
+                bool ClearFramebuffer(const GSContext &, uint32_t) override { return false; }
+                uint32_t ConsumeLocalToHostBytes(uint8_t *, uint32_t) override { return 0u; }
+                uint32_t ReadVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const override { return 0u; }
+                void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override {}
+                void SnapshotVram(std::vector<uint8_t> &) const override {}
+                GSTransferSnapshot GetTransferSnapshot() const override { return {}; }
+            };
+            auto inner = std::make_unique<ReadsLate>();
+            ReadsLate &late = *inner;
+            std::unique_ptr<GSRasterBackend> async = CreateAsyncGSBackend(std::move(inner));
+            std::vector<uint8_t> elsewhere(2048u, 3u);
+            ps2x::SharedTransferBuffer buffer = ps2x::shareTransferBuffer(std::vector<uint8_t>(4096u, 1u));
+            const std::weak_ptr<const std::vector<uint8_t>> alive = buffer;
+            const uint8_t *begin = buffer->data();
+            ps2x::t_packetBuffer = &buffer;
+            async->ProcessGIF(3u, begin + 1024, 2048u);
+            async->ProcessGIF(3u, begin, 16u);               // small: copied
+            async->ProcessGIF(3u, elsewhere.data(), 2048u); // not in the buffer (a filtered packet): copied
+            ps2x::t_packetBuffer = nullptr;
+            buffer.reset();
+            elsewhere.assign(2048u, 9u);
+            t.IsFalse(alive.expired(), "the queue holds the buffer");
+            async->Flush();
+            async->ReadVram(0u, 0u, 0u, 0u, 0u); // waits for the queue
+            t.IsTrue(late.firstBytes == std::vector<uint8_t>{1u, 1u, 3u}, "every packet arrives as it was sent");
+            t.IsTrue(late.places.size() == 3u && late.places[0] == begin + 1024 && late.places[1] != begin, "the large one in place");
+            t.IsTrue(alive.expired(), "and the buffer goes once it is read");
+        });
+
         // BDR_PGS_REPLAY=file (recorded with BDR_PGS_RECORD): feeds the same GS
         // input to the CPU rasterizer and to paraLLEl-GS and reports, at each
         // presentation, the 8 KiB pages whose contents differ. A debugging aid;
@@ -1938,6 +1991,100 @@ void register_ps2_gs_tests()
                 t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 8, 8), 0x10000070u, "each sprite reads what the last one left");
                 t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 31, 31), 0x10000070u, "to the last pixel");
                 t.Equals(backend->ReadVram(GS_PSM_CT32, 0, 1, 40, 40), 0u, "and nothing beside them");
+            });
+        }
+
+        // paraLLEl-GS draws the strips of a race without asking each vertex for the state (draw_steady_triangles): the
+        // same picture as from one register write at a time.
+        for (const auto &[name, create] : kGpuBackends)
+        {
+            tc.Run(std::string(name) + " draws a strip the same in every GIF format", [create](TestCase &t)
+            {
+                enum Format { StRgbaXyz2, StRgbaXyzf2, StXyzf2, ReglistStXyz2 };
+                const auto draw = [&](Format format, bool registerWrites, std::vector<uint8_t> &vram)
+                {
+                    GSRegisters regs{};
+                    const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                    if (!backend)
+                        return false;
+                    vram.assign(PS2_GS_VRAM_SIZE, 0u);
+                    for (uint32_t i = 0; i < 64u * 64u; ++i)
+                        GSMem::WriteCT32(vram.data(), 64u, 1u, i % 64u, i / 64u, 0x80000000u | i * 0x010307u);
+                    backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                    const bool colours = format == StRgbaXyz2 || format == StRgbaXyzf2;
+                    const bool fog = format == StRgbaXyzf2 || format == StXyzf2;
+                    const uint64_t one = 0x3F800000u; // Q
+                    std::vector<uint64_t> packet = {
+                        0ull, 0xEull, // the tag, below
+                        (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_FRAME_1,
+                        100ull, GS_REG_ZBUF_1,
+                        (55ull << 16) | (55ull << 48), GS_REG_SCISSOR_1,
+                        (1ull << 16) | (2ull << 17), GS_REG_TEST_1, // Z at least the buffer's
+                        64ull | (1ull << 14) | (6ull << 26) | (6ull << 30) | (1ull << 34), GS_REG_TEX0_1,
+                        0x00FF8040ull, GS_REG_FOGCOL,
+                        1ull, GS_REG_PRMODECONT,
+                        static_cast<uint64_t>(GS_PRIM_TRISTRIP) | (1ull << 3) | (1ull << 4) | (1ull << 5), GS_REG_PRIM,
+                        0x80604020ull | (one << 32), GS_REG_RGBAQ,
+                    };
+                    packet[0] = (packet.size() / 2u - 1u) | (1ull << 60); // PACKED A+D
+                    // There and back, so that the second half stays inside what the first covered.
+                    constexpr uint64_t kVertices = 64u;
+                    if (registerWrites)
+                        packet.insert(packet.end(), {kVertices * (colours ? 3u : 2u) | (1ull << 15) | (1ull << 60), 0xEull});
+                    else if (format == StRgbaXyz2)
+                        packet.insert(packet.end(), {kVertices | (1ull << 15) | (3ull << 60), 0x512ull});
+                    else if (format == StRgbaXyzf2)
+                        packet.insert(packet.end(), {(kVertices / 4u) | (1ull << 15) | (12ull << 60), 0x412412412412ull});
+                    else if (format == StXyzf2)
+                        packet.insert(packet.end(), {(kVertices / 4u) | (1ull << 15) | (8ull << 60), 0x42424242ull});
+                    else
+                        packet.insert(packet.end(), {kVertices | (1ull << 15) | (1ull << 58) | (2ull << 60), 0x52ull});
+                    for (uint32_t i = 0; i < kVertices; ++i)
+                    {
+                        const uint32_t along = i < 32u ? i : 63u - i;
+                        const uint64_t x = along * 31u, y = i % 2u ? 40u * 16u + i * 5u : 30u + i, z = 1000u + i * 77u;
+                        const uint64_t rgba = 0x80000000u | (i * 4u) | ((255u - i * 3u) << 8) | ((i % 8u * 30u) << 16), f = i * 4u;
+                        const bool skipped = format != ReglistStXyz2 && i % 11u == 10u; // ADC
+                        float st[2] = {along / 32.0f, (i % 2u) * 0.9f};
+                        uint64_t stBits;
+                        std::memcpy(&stBits, st, 8);
+                        const uint64_t xyz = x | (y << 16) | (z << 32) | (fog ? f << 56 : 0ull);
+                        if (registerWrites)
+                        {
+                            packet.insert(packet.end(), {stBits, GS_REG_ST});
+                            if (colours)
+                                packet.insert(packet.end(), {rgba | (one << 32), GS_REG_RGBAQ});
+                            packet.insert(packet.end(), {xyz, static_cast<uint64_t>(fog ? (skipped ? GS_REG_XYZF3 : GS_REG_XYZF2)
+                                                                                       : (skipped ? GS_REG_XYZ3 : GS_REG_XYZ2))});
+                            continue;
+                        }
+                        packet.push_back(stBits);
+                        if (format == ReglistStXyz2)
+                        {
+                            packet.push_back(xyz);
+                            continue;
+                        }
+                        packet.push_back(one);
+                        if (colours)
+                            packet.insert(packet.end(), {(rgba & 0xFFu) | ((rgba >> 8 & 0xFFu) << 32), (rgba >> 16 & 0xFFu) | (0x80ull << 32)});
+                        packet.insert(packet.end(), {x | (y << 32), (fog ? (z << 4) | (f << 36) : z) | (skipped ? 1ull << 47 : 0ull)});
+                    }
+                    backend->ProcessGIF(1, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                    backend->Flush();
+                    backend->SnapshotVram(vram);
+                    return true;
+                };
+                for (Format format : {StRgbaXyz2, StRgbaXyzf2, StXyzf2, ReglistStXyz2})
+                {
+                    std::vector<uint8_t> strip, writes;
+                    if (!draw(format, false, strip) || !draw(format, true, writes))
+                        return;
+                    uint32_t lit = 0;
+                    for (uint32_t i = 0; i < 64u * 64u; ++i)
+                        lit += GSMem::ReadCT32(writes.data(), 0, 1, i % 64u, i / 64u) != 0u;
+                    t.IsTrue(lit > 1000u, "the strip covers part of the frame");
+                    t.IsTrue(strip == writes, "format " + std::to_string(format) + " draws what the registers do");
+                }
             });
         }
 

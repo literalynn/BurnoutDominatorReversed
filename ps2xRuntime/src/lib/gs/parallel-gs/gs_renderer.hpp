@@ -657,7 +657,7 @@ private:
 	{
 		CopyDescriptor desc;
 		PageRect damage_rect;
-		std::vector<uint8_t> host_data;
+		std::shared_ptr<std::vector<uint8_t>> block; // holds desc.host_data
 	};
 
 	// Render thread state, from the task it runs.
@@ -669,7 +669,12 @@ private:
 	std::vector<VkDeviceAddress> fe_qword_clears;
 	uint32_t fe_rt_qword_clears = 0; // queued for the render thread, counted in the statistics
 	uint32_t fe_pending_copies = 0;
+	// Upload data that waits for the render thread. A block that only this list holds is free again.
+	std::vector<std::shared_ptr<std::vector<uint8_t>>> fe_upload_blocks;
+	std::shared_ptr<std::vector<uint8_t>> fe_upload_block;
+	size_t fe_upload_block_used = 0;
 
+	void keep_upload_data(CopyTask &task);
 	bool take_attribute_flush(AttributeScratch &scratch, AttributeFlush &flush);
 	void rt_flush_attribute(const AttributeFlush &flush);
 	SubmitTask prepare_submit();

@@ -68,20 +68,24 @@ HANDLE openGameThread() {
 // The return addresses of a context, walked with the loaded modules' unwind tables only.
 int unwind(CONTEXT context, uint64_t* pcs, int capacity) {
     int depth = 0;
-    for (; depth < capacity && context.Rip != 0; ++depth) {
-        pcs[depth] = context.Rip;
-        DWORD64 imageBase = 0;
-        RUNTIME_FUNCTION* function = RtlLookupFunctionEntry(context.Rip, &imageBase, nullptr);
-        if (!function) {
-            // A leaf function: the return address is at the top of the stack.
-            context.Rip = *reinterpret_cast<const uint64_t*>(context.Rsp);
-            context.Rsp += 8;
-            continue;
+    __try {
+        for (; depth < capacity && context.Rip != 0; ++depth) {
+            pcs[depth] = context.Rip;
+            DWORD64 imageBase = 0;
+            RUNTIME_FUNCTION* function = RtlLookupFunctionEntry(context.Rip, &imageBase, nullptr);
+            if (!function) {
+                // A leaf function: the return address is at the top of the stack.
+                context.Rip = *reinterpret_cast<const uint64_t*>(context.Rsp);
+                context.Rsp += 8;
+                continue;
+            }
+            void* handlerData = nullptr;
+            DWORD64 establisherFrame = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, function, &context, &handlerData,
+                             &establisherFrame, nullptr);
         }
-        void* handlerData = nullptr;
-        DWORD64 establisherFrame = 0;
-        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, function, &context, &handlerData,
-                         &establisherFrame, nullptr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // Code without unwind data (a driver's) led the walk astray: keep the frames found so far.
     }
     return depth;
 }

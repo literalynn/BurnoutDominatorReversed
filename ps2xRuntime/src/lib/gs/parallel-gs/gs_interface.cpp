@@ -10,7 +10,12 @@
 #include "muglm/muglm_impl.hpp"
 #include "gs_registers_debug.hpp"
 #if defined(_M_X64) || defined(__x86_64__)
-#include <emmintrin.h>
+#include <smmintrin.h>
+#endif
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+#define BDR_TARGET_SSE41 __attribute__((target("sse4.1")))
+#else
+#define BDR_TARGET_SSE41
 #endif
 
 namespace ParallelGS
@@ -2565,6 +2570,61 @@ GSInterface::deduce_color_feedback_mode(const VertexPosition *pos, const VertexA
 	return FBFeedbackMode::Pixel;
 }
 
+// [Burnout] What the primitives of the current state have in common: all but the bounding box.
+template <bool quad, unsigned num_vertices>
+PrimitiveAttribute GSInterface::drawing_kick_primitive_attribute() const
+{
+	constexpr bool is_line = !quad && num_vertices == 2;
+	auto &prim = registers.prim;
+	auto &ctx = registers.ctx[prim.desc.CTXT];
+
+	const auto &prim_state = state_tracker.prim_template;
+
+	PrimitiveAttribute prim_attr;
+	prim_attr.tex = prim_state.tex;
+	prim_attr.tex2 = prim_state.tex2;
+	extern bool bdr_smooth_ui; // defined further down; GCC and Clang need it declared before this template body
+	const bool bdr_smooth = bdr_smooth_ui && prim.desc.TME && ctx.tex1.desc.MMAG == TEX1Bits::LINEAR &&
+	                        (ctx.tex0.desc.PSM == PSMT8 || ctx.tex0.desc.PSM == PSMT4);
+	if (bdr_smooth && !quad && !is_line)
+		prim_attr.tex |= 1u << 27;
+	prim_attr.state = prim_state.state;
+	prim_attr.fbmsk = ctx.frame.desc.FBMSK;
+	prim_attr.fogcol = registers.fogcol.words[0];
+	prim_attr.alpha = (ctx.alpha.desc.FIX << ALPHA_AFIX_OFFSET) |
+	                  (ctx.test.desc.AREF << ALPHA_AREF_OFFSET);
+
+	if (quad)
+	{
+		prim_attr.state |= 1u << STATE_BIT_PARALLELOGRAM;
+		prim_attr.state |= 1u << STATE_BIT_SPRITE;
+		if (!bdr_smooth)
+			prim_attr.state |= (1u << STATE_BIT_SNAP_RASTER) | (1u << STATE_BIT_SNAP_ATTRIBUTE);
+		prim_attr.state &= ~(1u << STATE_BIT_MULTISAMPLE);
+	}
+	else if (is_line)
+	{
+		prim_attr.state |= 1u << STATE_BIT_PARALLELOGRAM;
+		prim_attr.state |= 1u << STATE_BIT_LINE;
+		// Lines always have less than full coverage, if using AA1, never write Z.
+		if ((prim_attr.state & (1u << STATE_BIT_MULTISAMPLE)) != 0)
+			prim_attr.state &= ~(1u << STATE_BIT_Z_WRITE);
+	}
+
+	if (num_vertices == 1)
+	{
+		// Don't interpolate anything.
+		prim_attr.state |= 1u << STATE_BIT_FIX;
+		// Don't think we can reasonably upscale a point. Games can rely on the rounding to generate an exact pixel.
+		prim_attr.state |= 1u << STATE_BIT_SNAP_RASTER;
+		prim_attr.state |= 1u << STATE_BIT_SNAP_ATTRIBUTE;
+	}
+
+	prim_attr.state |= render_pass.current_instance << STATE_VERTEX_RENDER_PASS_INSTANCE_OFFSET;
+
+	return prim_attr;
+}
+
 template <bool list_primitive, bool fan_primitive, bool quad, unsigned num_vertices>
 void GSInterface::drawing_kick_append()
 {
@@ -2768,49 +2828,7 @@ void GSInterface::drawing_kick_append()
 
 	auto &fb_instance = render_pass.instances[render_pass.current_instance];
 
-	const auto &prim_state = state_tracker.prim_template;
-
-	PrimitiveAttribute prim_attr;
-	prim_attr.tex = prim_state.tex;
-	prim_attr.tex2 = prim_state.tex2;
-	extern bool bdr_smooth_ui; // defined further down; GCC and Clang need it declared before this template body
-	const bool bdr_smooth = bdr_smooth_ui && prim.desc.TME && ctx.tex1.desc.MMAG == TEX1Bits::LINEAR &&
-	                        (ctx.tex0.desc.PSM == PSMT8 || ctx.tex0.desc.PSM == PSMT4);
-	if (bdr_smooth && !quad && !is_line)
-		prim_attr.tex |= 1u << 27;
-	prim_attr.state = prim_state.state;
-	prim_attr.fbmsk = ctx.frame.desc.FBMSK;
-	prim_attr.fogcol = registers.fogcol.words[0];
-	prim_attr.alpha = (ctx.alpha.desc.FIX << ALPHA_AFIX_OFFSET) |
-	                  (ctx.test.desc.AREF << ALPHA_AREF_OFFSET);
-
-	if (quad)
-	{
-		prim_attr.state |= 1u << STATE_BIT_PARALLELOGRAM;
-		prim_attr.state |= 1u << STATE_BIT_SPRITE;
-		if (!bdr_smooth)
-			prim_attr.state |= (1u << STATE_BIT_SNAP_RASTER) | (1u << STATE_BIT_SNAP_ATTRIBUTE);
-		prim_attr.state &= ~(1u << STATE_BIT_MULTISAMPLE);
-	}
-	else if (is_line)
-	{
-		prim_attr.state |= 1u << STATE_BIT_PARALLELOGRAM;
-		prim_attr.state |= 1u << STATE_BIT_LINE;
-		// Lines always have less than full coverage, if using AA1, never write Z.
-		if ((prim_attr.state & (1u << STATE_BIT_MULTISAMPLE)) != 0)
-			prim_attr.state &= ~(1u << STATE_BIT_Z_WRITE);
-	}
-
-	if (num_vertices == 1)
-	{
-		// Don't interpolate anything.
-		prim_attr.state |= 1u << STATE_BIT_FIX;
-		// Don't think we can reasonably upscale a point. Games can rely on the rounding to generate an exact pixel.
-		prim_attr.state |= 1u << STATE_BIT_SNAP_RASTER;
-		prim_attr.state |= 1u << STATE_BIT_SNAP_ATTRIBUTE;
-	}
-
-	prim_attr.state |= render_pass.current_instance << STATE_VERTEX_RENDER_PASS_INSTANCE_OFFSET;
+	const PrimitiveAttribute prim_attr = drawing_kick_primitive_attribute<quad, num_vertices>();
 
 	// If our damage region expands, then mark hazards.
 	// This avoids spam where we have to remark pages as dirty every single draw.
@@ -3034,13 +3052,18 @@ void GSInterface::drawing_kick(bool adc)
 	post_draw_kick_handler();
 }
 
+bool GSInterface::render_pass_is_full() const
+{
+	return render_pass.pending_palette_updates >= (CLUTInstances - 1) ||
+	       render_pass.primitive_count >= MaxPrimitivesPerFlush ||
+	       render_pass.tex_infos.size() >= MaxTextures ||
+	       render_pass.state_vectors.size() >= MaxStateVectors;
+}
+
 void GSInterface::post_draw_kick_handler()
 {
 	// If we have buffered up too much, flush out automatically now.
-	if (render_pass.pending_palette_updates >= (CLUTInstances - 1) ||
-	    render_pass.primitive_count >= MaxPrimitivesPerFlush ||
-		render_pass.tex_infos.size() >= MaxTextures ||
-		render_pass.state_vectors.size() >= MaxStateVectors)
+	if (render_pass_is_full())
 	{
 		flush_pending_transfer(true);
 		tracker.flush_render_pass(FlushReason::Overflow);
@@ -3085,8 +3108,13 @@ void GSInterface::check_pending_transfer()
 
 void GSInterface::flush_pending_transfer(bool keep_alive)
 {
-	if (transfer_state.host_to_local_active &&
-	    transfer_state.host_to_local_payload.size() > transfer_state.last_flushed_qwords)
+	flush_pending_transfer(keep_alive, transfer_state.host_to_local_payload.data(),
+	                       transfer_state.host_to_local_payload.size());
+}
+
+void GSInterface::flush_pending_transfer(bool keep_alive, const uint64_t *payload, size_t qwords)
+{
+	if (transfer_state.host_to_local_active && qwords > transfer_state.last_flushed_qwords)
 	{
 #ifdef PARALLEL_GS_DEBUG
 		if (transfer_state.copy.bitbltbuf.bits != registers.bitbltbuf.bits)
@@ -3107,8 +3135,8 @@ void GSInterface::flush_pending_transfer(bool keep_alive)
 
 		bool copy_cpu = false;
 
-		transfer_state.copy.host_data = transfer_state.host_to_local_payload.data();
-		transfer_state.copy.host_data_size = transfer_state.host_to_local_payload.size() * sizeof(uint64_t);
+		transfer_state.copy.host_data = payload;
+		transfer_state.copy.host_data_size = qwords * sizeof(uint64_t);
 		transfer_state.copy.host_data_size_offset = transfer_state.last_flushed_qwords * sizeof(uint64_t);
 		transfer_state.copy.host_data_size_required = transfer_state.required_qwords * sizeof(uint64_t);
 
@@ -3239,7 +3267,7 @@ void GSInterface::flush_pending_transfer(bool keep_alive)
 
 		// Very possible we just have to flush early and we never receive more image data until
 		// game kicks a new transfer.
-		transfer_state.last_flushed_qwords = uint32_t(transfer_state.host_to_local_payload.size());
+		transfer_state.last_flushed_qwords = uint32_t(qwords);
 		tracker.invalidate_texture_cache(render_pass.clut_instance);
 		invalidate_promoted_backbuffer(transfer_state.copy.bitbltbuf.desc.DBP / PGS_BLOCKS_PER_PAGE);
 
@@ -3429,6 +3457,15 @@ void GSInterface::update_optimized_gif_handler(uint32_t path)
 	hand = nullptr;
 
 	auto &gif_path = paths[path];
+	const bool is_strip = PRIMType(registers.prim.desc.PRIM) == PRIMType::TriangleStrip;
+
+	// [Burnout] The strips that a race sends with REGLIST.
+	if (gif_path.tag.FLG == GIFTagBits::REGLIST && gif_path.tag.NLOOP != 0 && gif_path.tag.NREG == 2 && is_strip &&
+	    (gif_path.tag.REGS & 0xff) == (uint32_t(GIFAddr::ST) | (uint32_t(GIFAddr::XYZ2) << 4)))
+	{
+		hand = &GSInterface::reglist_STXYZ_strip;
+		return;
+	}
 
 	// Only care about PACKED
 	if (gif_path.tag.FLG != GIFTagBits::PACKED || gif_path.tag.NLOOP == 0)
@@ -3541,6 +3578,9 @@ void GSInterface::update_optimized_gif_handler(uint32_t path)
 			(uint32_t(GIFAddr::RGBAQ) << 12) |
 			(uint32_t(GIFAddr::XYZ2) << 16);
 
+	// [Burnout] Two more that Burnout's VU1 programs send.
+	constexpr uint64_t STXYZF2_x4_Mask = (uint32_t(GIFAddr::ST) | (uint32_t(GIFAddr::XYZF2) << 4)) * 0x01010101ull;
+
 	uint32_t nreg = gif_path.tag.NREG;
 
 	if (nreg == 3 && (gif_path.tag.REGS & 0xfff) == STQRGBAXYZ2_Mask)
@@ -3604,6 +3644,13 @@ void GSInterface::update_optimized_gif_handler(uint32_t path)
 	{
 		// Makes sense for trilist.
 		hand = &GSInterface::packed_STQRGBAXYZ<true, PRIMType::TriangleList, 3>;
+	}
+	else if (nreg == 8 && (gif_path.tag.REGS & 0xffffffffull) == STXYZF2_x4_Mask && is_strip)
+		hand = &GSInterface::packed_STXYZF_strip;
+	else if (nreg == 12 && (gif_path.tag.REGS & 0xffffffffffffull) == (STQRGBAXYZF2_TriList_Mask | (STQRGBAXYZF2_Mask << 36)) &&
+	         is_strip)
+	{
+		hand = &GSInterface::packed_STQRGBAXYZ<true, PRIMType::TriangleStrip, 4>;
 	}
 	else
 	{
@@ -4067,7 +4114,13 @@ void GSInterface::a_d_HWREG(uint64_t payload)
 
 void GSInterface::a_d_HWREG_multi(const uint64_t *payload, size_t count)
 {
-	if (transfer_state.host_to_local_active)
+	// [Burnout] An image that comes whole is read where it is.
+	if (transfer_state.host_to_local_active && transfer_state.host_to_local_payload.empty() &&
+	    count >= transfer_state.required_qwords)
+	{
+		flush_pending_transfer(false, payload, count);
+	}
+	else if (transfer_state.host_to_local_active)
 	{
 		transfer_state.host_to_local_payload.insert(transfer_state.host_to_local_payload.end(),
 													payload, payload + count);
@@ -4194,6 +4247,200 @@ void GSInterface::packed_XYZ(const void *words)
 	drawing_kick<PRIM>(adc);
 }
 
+// [Burnout] A race draws about 37,000 triangles a frame, and drawing_kick_append asked the same questions for each:
+// has the state changed, does the pass read what it draws, which pages to mark. While this holds, all of them
+// are answered by "nothing to do" for a triangle that stays inside the pass's bounding box.
+bool GSInterface::triangles_are_steady() const
+{
+	auto &prim = registers.prim;
+	auto &ctx = registers.ctx[prim.desc.CTXT];
+	auto &inst = render_pass.instances[render_pass.current_instance];
+
+	if (state_tracker.dirty_flags != 0 || state_tracker.degenerate_draw || prim.desc.enables_aa1() ||
+	    render_pass.is_color_feedback || render_pass.is_depth_feedback || render_pass.is_potential_feedback ||
+	    render_pass.can_fb_wraparound || render_pass_is_full() || tracker.has_memory_pressure())
+	{
+		return false;
+	}
+
+	if (prim.desc.TME &&
+	    (state_tracker.texflush_counter_pending ||
+	     state_tracker.texflush_counter != state_tracker.last_texture_index_valid_at_texflush ||
+	     (transfer_state.host_to_local_active &&
+	      transfer_state.host_to_local_payload.size() > transfer_state.last_flushed_qwords)))
+	{
+		return false;
+	}
+
+	return (!state_is_z_sensitive() || (inst.z_sensitive && (ctx.zbuf.desc.ZMSK != 0 || inst.z_write))) &&
+	       (~uint32_t(ctx.frame.desc.FBMSK) & ~inst.color_write_mask) == 0;
+}
+
+// [Burnout] Draws the vertices at words while triangles_are_steady() holds, the vertex queue in registers. It stops
+// before the first one whose triangle needs drawing_kick_append (it leaves the bounding box, may be half of a
+// rectangle, or fills the pass), moves words to it and returns how many vertices it took.
+template <GSInterface::VertexFormat format, bool list_primitive>
+BDR_TARGET_SSE41 uint32_t GSInterface::draw_steady_triangles(const uint8_t *&words, uint32_t num_vertices)
+{
+#if defined(_M_X64) || defined(__x86_64__)
+	if (!triangles_are_steady())
+		return 0;
+
+	constexpr bool FOG = format == VertexFormat::ST_RGBAQ_XYZF2 || format == VertexFormat::ST_XYZF2;
+	constexpr bool RGBA = format == VertexFormat::ST_RGBAQ_XYZ2 || format == VertexFormat::ST_RGBAQ_XYZF2;
+	constexpr bool REGLIST = format == VertexFormat::RegList_ST_XYZ2;
+	constexpr uint32_t stride = RGBA ? 48 : REGLIST ? 16 : 32;
+
+	auto &inst = render_pass.instances[render_pass.current_instance];
+	const PrimitiveAttribute common = drawing_kick_primitive_attribute<false, 3>();
+	const __m128i common_lo = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&common));
+	const __m128i common_hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&common) + 1);
+	static_assert(sizeof(common) == 32 && sizeof(VertexPosition) == 16 && sizeof(VertexAttribute) == 24,
+	              "Unexpected layout.");
+
+	const __m128i origin = _mm_setr_epi32(render_pass.ofx, render_pass.ofy, 0, 0);
+	const __m128i round_lo = _mm_set1_epi32(
+			render_pass.field_aware_rendering ? 0 : (1 << int(PGS_SUBPIXEL_BITS - sampling_rate_y_log2)) - 1);
+	const __m128i scissor_lo = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(&render_pass.scissor_lo));
+	const __m128i scissor_hi = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(&render_pass.scissor_hi));
+	const __m128i pass_lo = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(&inst.bb.x));
+	const __m128i pass_hi = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(&inst.bb.z));
+	const __m128i xyz_mask = _mm_setr_epi32(0xFFFF, 0xFFFF, FOG ? 0 : -1, 0);
+	const __m128i zf_mask = _mm_setr_epi32(0, 0, 0xFFFFFF, 0);
+	const __m128i byte_mask = _mm_set1_epi32(0xFF);
+	const __m128i one = _mm_set1_epi32(1);
+	const __m128i uv = _mm_cvtsi32_si128(int(registers.uv.words[0] & 0x3FFF3FFFu));
+	const __m128i q_rgba = _mm_setr_epi32(0, 0, int(registers.rgbaq.words[1]), int(registers.rgbaq.words[0]));
+
+	// The queue's newest vertex is always the last here. head: ST, Q, RGBA; tail: fog, UV.
+	struct Vertex
+	{
+		__m128i pos, head, tail;
+	};
+	Vertex old = {}, mid = {}, last = {};
+	uint32_t count = vertex_queue.count;
+	for (uint32_t i = 0; i < count; i++)
+	{
+		old = mid;
+		mid = last;
+		last.pos = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&vertex_queue.pos[i]));
+		last.head = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&vertex_queue.attr[i]));
+		last.tail = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(&vertex_queue.attr[i].fog));
+	}
+
+	Vertex next;
+	next.tail = _mm_unpacklo_epi32(_mm_castps_si128(_mm_set_ss(float(registers.fog.desc.FOG))), uv);
+
+	const uint32_t first_primitive = render_pass.primitive_count;
+	uint32_t primitive_count = first_primitive;
+	uint32_t i = 0;
+
+	for (; i < num_vertices; i++, words += stride)
+	{
+		const __m128i st = _mm_loadu_si128(reinterpret_cast<const __m128i *>(words));
+		if (RGBA)
+		{
+			const __m128i rgba = _mm_and_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(words + 16)), byte_mask);
+			const __m128i halves = _mm_packs_epi32(rgba, rgba);
+			next.head = _mm_blend_epi16(st, _mm_packus_epi16(halves, halves), 0xC0);
+		}
+		else
+			next.head = _mm_blend_epi16(st, q_rgba, 0xF0);
+
+		// A REGLIST word holds X and Y in 16 bits each, then Z, and always draws.
+		const __m128i xyz = REGLIST ?
+				_mm_blend_epi16(_mm_unpackhi_epi16(st, _mm_setzero_si128()), _mm_shuffle_epi32(st, 0xFF), 0x30) :
+				_mm_loadu_si128(reinterpret_cast<const __m128i *>(words + stride - 16));
+		const bool adc = !REGLIST && (words[stride - 3] & 0x80) != 0;
+
+		next.pos = _mm_and_si128(xyz, xyz_mask);
+		if (FOG)
+		{
+			const __m128i zf = _mm_srli_epi32(xyz, 4);
+			next.pos = _mm_or_si128(next.pos, _mm_and_si128(zf, zf_mask));
+			const __m128i fog = _mm_castps_si128(_mm_cvtepi32_ps(_mm_and_si128(_mm_srli_si128(zf, 12), byte_mask)));
+			next.tail = _mm_unpacklo_epi32(fog, uv);
+		}
+		next.pos = _mm_sub_epi32(next.pos, origin);
+
+		if (count >= 2 && !adc)
+		{
+			const __m128i lo = _mm_min_epi32(_mm_min_epi32(mid.pos, last.pos), next.pos);
+			const __m128i hi = _mm_max_epi32(_mm_max_epi32(mid.pos, last.pos), next.pos);
+			const __m128i box_lo = _mm_max_epi32(_mm_srai_epi32(_mm_add_epi32(lo, round_lo), PGS_SUBPIXEL_BITS), scissor_lo);
+			const __m128i box_hi = _mm_min_epi32(_mm_srai_epi32(_mm_sub_epi32(hi, one), PGS_SUBPIXEL_BITS), scissor_hi);
+
+			if ((_mm_movemask_epi8(_mm_cmpgt_epi32(box_lo, box_hi)) & 0xFF) == 0)
+			{
+				const __m128i outside = _mm_or_si128(_mm_cmpgt_epi32(pass_lo, box_lo), _mm_cmpgt_epi32(box_hi, pass_hi));
+				const __m128i same_z = _mm_and_si128(_mm_cmpeq_epi32(mid.pos, last.pos), _mm_cmpeq_epi32(last.pos, next.pos));
+				const __m128i same_rgba = _mm_and_si128(_mm_cmpeq_epi32(mid.head, last.head), _mm_cmpeq_epi32(last.head, next.head));
+				const bool flat = (_mm_movemask_epi8(_mm_unpackhi_epi32(same_z, same_rgba)) & 0xF00F) == 0xF00F;
+				if ((_mm_movemask_epi8(outside) & 0xFF) != 0 || flat || primitive_count + 1 >= MaxPrimitivesPerFlush)
+					break;
+
+				const __m128i box = _mm_unpacklo_epi64(box_lo, box_hi);
+				auto *prim_out = reinterpret_cast<__m128i *>(render_pass.prim + primitive_count);
+				_mm_storeu_si128(prim_out, _mm_blend_epi16(common_lo, _mm_packs_epi32(box, box), 0x0F));
+				_mm_storeu_si128(prim_out + 1, common_hi);
+
+				auto *pos_out = render_pass.positions + 3 * primitive_count;
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(pos_out + 0), next.pos);
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(pos_out + 1), last.pos);
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(pos_out + 2), mid.pos);
+
+				auto *attr_out = render_pass.attributes + 3 * primitive_count;
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(attr_out + 0), next.head);
+				_mm_storel_epi64(reinterpret_cast<__m128i *>(&attr_out[0].fog), next.tail);
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(attr_out + 1), last.head);
+				_mm_storel_epi64(reinterpret_cast<__m128i *>(&attr_out[1].fog), last.tail);
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(attr_out + 2), mid.head);
+				_mm_storel_epi64(reinterpret_cast<__m128i *>(&attr_out[2].fog), mid.tail);
+				primitive_count++;
+			}
+		}
+
+		old = mid;
+		mid = last;
+		last = next;
+		count = count >= 2 ? (list_primitive ? 0 : 3) : count + 1;
+	}
+
+	if (i == 0)
+		return 0;
+
+	if (primitive_count != first_primitive)
+	{
+		render_pass.primitive_count = primitive_count;
+		render_pass.last_triangle_is_parallelogram_candidate = false;
+		render_pass.current_primitive_is_channel_shuffle = false;
+	}
+
+	const Vertex queue[3] = { old, mid, last };
+	for (uint32_t j = 0; j < count; j++)
+	{
+		const Vertex &vertex = queue[3 - count + j];
+		_mm_storeu_si128(reinterpret_cast<__m128i *>(&vertex_queue.pos[j]), vertex.pos);
+		_mm_storeu_si128(reinterpret_cast<__m128i *>(&vertex_queue.attr[j]), vertex.head);
+		_mm_storel_epi64(reinterpret_cast<__m128i *>(&vertex_queue.attr[j].fog), vertex.tail);
+	}
+	vertex_queue.count = count;
+
+	// The registers as the last vertex leaves them.
+	memcpy(&registers.st.bits, words - stride, sizeof(registers.st.bits));
+	if (!REGLIST)
+		memcpy(&registers.internal_q, words - stride + 8, sizeof(registers.internal_q));
+	if (RGBA)
+	{
+		registers.rgbaq.words[0] = uint32_t(_mm_extract_epi32(last.head, 3));
+		registers.rgbaq.words[1] = uint32_t(_mm_extract_epi32(last.head, 2));
+	}
+	return i;
+#else
+	return 0;
+#endif
+}
+
 template <bool FOG, PRIMType PRIM, int factor>
 void GSInterface::packed_STQRGBAXYZ(const void *words_, uint32_t num_vertices)
 {
@@ -4202,9 +4449,48 @@ void GSInterface::packed_STQRGBAXYZ(const void *words_, uint32_t num_vertices)
 
 	for (uint32_t i = 0; i < num_vertices; i++, words += 48)
 	{
+		if (PRIM == PRIMType::TriangleStrip || PRIM == PRIMType::TriangleList)
+		{
+			constexpr VertexFormat format = FOG ? VertexFormat::ST_RGBAQ_XYZF2 : VertexFormat::ST_RGBAQ_XYZ2;
+			i += draw_steady_triangles<format, PRIM == PRIMType::TriangleList>(words, num_vertices - i);
+			if (i == num_vertices)
+				break;
+		}
 		packed_ST(words + 0);
 		packed_RGBAQ(words + 16);
 		packed_XYZ<false, FOG, PRIM>(words + 32);
+	}
+}
+
+// [Burnout] Strips of one color, four vertices a loop.
+void GSInterface::packed_STXYZF_strip(const void *words_, uint32_t num_loops)
+{
+	const auto *words = static_cast<const uint8_t *>(words_);
+	const uint32_t num_vertices = 4 * num_loops;
+
+	for (uint32_t i = 0; i < num_vertices; i++, words += 32)
+	{
+		i += draw_steady_triangles<VertexFormat::ST_XYZF2, false>(words, num_vertices - i);
+		if (i == num_vertices)
+			break;
+		packed_ST(words + 0);
+		packed_XYZ<false, true, PRIMType::TriangleStrip>(words + 16);
+	}
+}
+
+void GSInterface::reglist_STXYZ_strip(const void *words_, uint32_t num_vertices)
+{
+	const auto *words = static_cast<const uint8_t *>(words_);
+
+	for (uint32_t i = 0; i < num_vertices; i++, words += 16)
+	{
+		i += draw_steady_triangles<VertexFormat::RegList_ST_XYZ2, false>(words, num_vertices - i);
+		if (i == num_vertices)
+			break;
+		uint64_t st_xyz[2];
+		memcpy(st_xyz, words, sizeof(st_xyz));
+		a_d_ST(st_xyz[0]);
+		a_d_XYZ2(st_xyz[1]);
 	}
 }
 
@@ -4441,12 +4727,14 @@ void GSInterface::gif_transfer(uint32_t path_index, const void *data, size_t siz
 		}
 		else
 		{
-			if (path.reg == 0 && optimized_draw_handler[path_index])
+			// [Burnout] What is left of the transfer, not its whole size: a loop cut by its end is for the code below.
+			const uint32_t loop_size = path.tag.FLG == GIFTagBits::REGLIST ? nreg / 2 : nreg;
+			if (path.reg == 0 && optimized_draw_handler[path_index] && size - i >= loop_size)
 			{
 				// Should this divide be optimized to use divide by constant trick?
-				uint32_t nloops_to_run = std::min<uint32_t>(size / nreg, path.tag.NLOOP - path.loop);
+				uint32_t nloops_to_run = std::min<uint32_t>((size - i) / loop_size, path.tag.NLOOP - path.loop);
 				(this->*optimized_draw_handler[path_index])(&qwords[i], nloops_to_run);
-				i += nloops_to_run * nreg;
+				i += nloops_to_run * loop_size;
 				path.loop += nloops_to_run;
 			}
 			else if (path.tag.FLG == GIFTagBits::PACKED)
