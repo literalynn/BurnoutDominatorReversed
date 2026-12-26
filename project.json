@@ -1,14 +1,39 @@
 {
   "game": "Burnout Dominator",
   "platform": "PlayStation 2",
-  "region": "Europe",
-  "boot_path": "SLES_546.27",
-  "elf_size": 3472132,
-  "elf_sha256": "fe8b4b28e165620a35e55bcf6fb452de16cf7982ea6584ab28dc5f6b4b187301",
-  "iso_size": 4660166656,
-  "iso_sha256": "dc4fc4e9700d6a5ae26531618d880541b1ff2d2deaf191f1359b98d3f63f96a5",
   "entry": "0x00100008",
   "ps2recomp_commit": "2c5fbb9389e11dd95693385969490c9e8e6f57b4",
   "rea_commit": "50787b2faf1a4bea799d041960ca2b91199ef403",
-  "status": "in-progress"
+  "status": "in-progress",
+  "versions": [
+    {
+      "region": "Europe",
+      "serial": "SLES-54627",
+      "boot_path": "SLES_546.27",
+      "elf_size": 3472132,
+      "elf_sha256": "fe8b4b28e165620a35e55bcf6fb452de16cf7982ea6584ab28dc5f6b4b187301",
+      "iso_size": 4660166656,
+      "iso_sha256": "dc4fc4e9700d6a5ae26531618d880541b1ff2d2deaf191f1359b98d3f63f96a5"
+    },
+    {
+      "region": "Japan",
+      "serial": "SLPM-66739",
+      "boot_path": "SLPM_667.39",
+      "elf_size": 3472132,
+      "elf_sha256": "ca3c98b4f405ead0c540075be128b087caf57b3d8e1f428918374e016dca125f",
+      "iso_size": 4218716160,
+      "iso_sha256": "764967066aa4dc2f47aea3d3b3983c1aa66d1f64c1232d8f08752588f05e347d"
+    },
+    {
+      "region": "Asia",
+      "serial": "SLAJ-25094",
+      "boot_path": "SLAJ_250.94",
+      "elf_size": 3472132,
+      "elf_sha256": "98695456024258301cdfd470f2ba06dd94a97c61176e9ed59a7bf7d7cbda2019",
+      "iso_size": 1763016704,
+      "iso_sha256": "24c8580c07af5327e569858102b7c79588ab56fd5a63c3594ee0a9eb7f9a293e",
+      "moved": [["0x003A1B58", "0x003ACBC0", 7800], ["0x003ACBC0", "0x003B47E8", 7808], ["0x003B47E8", "0x003B6660", -76944], ["0x003B6660", "0x003BEB28", 8], ["0x003E3780", "0x003FC1D0", 16]],
+      "changed": [["0x001E4EE8", "0x001E501C"]]
+    }
+  ]
 }

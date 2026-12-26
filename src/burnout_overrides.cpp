@@ -1,4 +1,4 @@
-// Burnout Dominator PAL (SLES_546.27) runtime bindings.
+// Burnout Dominator runtime bindings, for every version of the game in project.json.
 //
 // The ELF is stripped. Sony SDK library functions statically linked into it are
 // identified by address (see docs/SDK_FUNCTIONS.md for the evidence of each one)
@@ -13,16 +13,15 @@
 
 #include <cstdint>
 #include <iostream>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace {
-constexpr const char* kElfName = "SLES_546.27";
 constexpr uint32_t kEntry = 0x00100008;
-constexpr uint32_t kElfCrc32 = 0xC804E2C1;
 
 struct Binding {
-    uint32_t address;
+    uint32_t address; // in the European version
     const char* handler;
 };
 
@@ -103,34 +102,65 @@ constexpr Binding kBindings[] = {
 };
 // clang-format on
 
-// rom0:ROMVER as a European console stores it: "VVVVRTYYYYMMDD", '\n' and a
+// The Asian version has the same SDK, linked in another order: these functions are `by` bytes further.
+// The same ranges as project.json's "moved", which tests/python/test_versions.py checks.
+struct Moved {
+    uint32_t start, end;
+    int32_t by;
+};
+constexpr Moved kMovedInAsia[] = {
+    {0x003A1B58, 0x003ACBC0, 7800},
+    {0x003ACBC0, 0x003B47E8, 7808},
+    {0x003B47E8, 0x003B6660, -76944},
+    {0x003B6660, 0x003BEB28, 8},
+};
+
+uint32_t movedInAsia(uint32_t address) {
+    for (const Moved& moved : kMovedInAsia)
+        if (address >= moved.start && address < moved.end) return address + moved.by;
+    return address;
+}
+
+uint32_t asInEurope(uint32_t address) { return address; }
+
+// rom0:ROMVER as a console stores it: "VVVVRTYYYYMMDD" (R: the region), '\n' and a
 // NUL, 16 bytes in the ROMDIR. The runtime's default file holds only the 14
 // visible characters. 0x379908 reads the file one byte at a time up to the NUL
 // and parses the 9 bytes before it as a date (> 20010608), so a missing
 // terminator makes it read past the end of the file.
-[[maybe_unused]] const bool kRomProfileRegistered = [] {
+bool addRomProfile(const char* elfName, uint32_t crc32, char region) {
+    std::string romVersion = "0200EC20040614\n";
+    romVersion[4] = region;
     PS2RomProfile profile;
-    profile.id = "burnout-dominator-pal";
+    profile.id = std::string("burnout-dominator-") + elfName;
     profile.provider = "burnout";
-    profile.matcher = {kElfName, kEntry, kElfCrc32};
-    constexpr char kRomVersion[] = "0200EC20040614\n";
-    static_assert(sizeof(kRomVersion) == 16);
-    profile.files["ROMVER"] = std::vector<uint8_t>(kRomVersion, kRomVersion + sizeof(kRomVersion));
+    profile.matcher = {elfName, kEntry, crc32};
+    profile.files["ROMVER"] = std::vector<uint8_t>(romVersion.c_str(), romVersion.c_str() + romVersion.size() + 1);
     PS2RomDevice::registerProfile(std::move(profile));
     return true;
-}();
+}
 
+template <uint32_t (*Address)(uint32_t)>
 void apply(PS2Runtime& runtime) {
     unsigned bound = 0;
     for (const Binding& binding : kBindings) {
-        if (ps2_game_overrides::bindAddressHandler(runtime, binding.address, binding.handler))
+        const uint32_t address = Address(binding.address);
+        if (ps2_game_overrides::bindAddressHandler(runtime, address, binding.handler))
             ++bound;
         else
             std::cerr << "[BDR] could not bind " << binding.handler << " at 0x" << std::hex
-                      << binding.address << std::dec << '\n';
+                      << address << std::dec << '\n';
     }
     std::cout << "[BDR] bound " << bound << '/' << std::size(kBindings) << " SDK functions\n";
 }
 } // namespace
 
-PS2_REGISTER_GAME_OVERRIDE("Burnout Dominator PAL", kElfName, kEntry, kElfCrc32, apply)
+// One line for each version: its executable, that file's CRC32, its console's region and where its SDK is.
+#define BURNOUT_VERSION(NAME, ELF_NAME, CRC32, ROM_REGION, ADDRESS)                                     \
+    [[maybe_unused]] static const bool PS2_GAME_OVERRIDE_JOIN(kRomProfile_, __LINE__) =                  \
+        addRomProfile(ELF_NAME, CRC32, ROM_REGION);                                                      \
+    PS2_REGISTER_GAME_OVERRIDE("Burnout Dominator " NAME, ELF_NAME, kEntry, CRC32, apply<ADDRESS>)
+
+BURNOUT_VERSION("Europe", "SLES_546.27", 0xC804E2C1, 'E', asInEurope)
+BURNOUT_VERSION("Japan", "SLPM_667.39", 0x1BECCD76, 'J', asInEurope)
+BURNOUT_VERSION("Asia", "SLAJ_250.94", 0x3FD6512B, 'H', movedInAsia)

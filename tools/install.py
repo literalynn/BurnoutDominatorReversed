@@ -23,6 +23,8 @@ import zlib
 
 import portable_toolchain
 import processes
+import versions
+from iso9660 import DiscError
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "tools" / "project.py"
@@ -358,7 +360,7 @@ def choose_iso(given: Path | None, recorded: Path | None, windows: bool) -> Path
     """The ISO given now, else the one recorded by the last extraction. The game
     reads it at every launch, so the recorded one must still exist."""
     if given is None and recorded is None:
-        raise SetupError("Give your Burnout Dominator ISO (European version). " + iso_hint(windows))
+        raise SetupError("Give your Burnout Dominator ISO. " + iso_hint(windows))
     source = given or recorded
     if not source.is_file():
         if given is None:
@@ -366,6 +368,20 @@ def choose_iso(given: Path | None, recorded: Path | None, windows: bool) -> Path
                              "It was moved or deleted. " + iso_hint(windows))
         raise SetupError(f"ISO not found: {source}")
     return source.resolve()
+
+
+def game_version(iso: Path | None, local: Path) -> dict:
+    """The version of the game on this ISO; without one, the version installed before."""
+    if not iso or not iso.is_file():  # choose_iso says so
+        return versions.of_disc(local / "disc") or versions.VERSIONS[0]
+    try:
+        version = versions.of_iso(iso)
+    except DiscError as error:
+        raise SetupError(f"{iso} is not a PlayStation 2 disc image (ISO): {error}") from None
+    if not version:
+        raise SetupError(f"{iso} is not Burnout Dominator, or a version that is not supported yet. "
+                         f"Supported: {versions.names()}.")
+    return version
 
 
 def iso_record(iso: Path, lock: dict) -> dict:
@@ -380,8 +396,7 @@ def verify_iso(iso: Path, local: Path, lock: dict) -> bool:
     record, cache = iso_record(iso, lock), local / ISO_RECORD_NAME
     if cache.is_file() and read_json(cache) == record:
         return False
-    expected = ("A 1:1 copy of the European Burnout Dominator disc (SLES-54627) is needed, "
-                "the one described in project.json.")
+    expected = (f"A 1:1 copy of the {lock['region']} disc ({lock['serial']}) is needed, the one described in project.json.")
     if record["size"] != lock["iso_size"]:
         raise SetupError(f"{iso} is not the expected ISO ({record['size']} bytes instead of {lock['iso_size']}). " + expected)
     say("Checking the ISO (only once, one to three minutes)")
@@ -409,7 +424,8 @@ def choose_function_map(local: Path, explicit: Path | None, shipped: Path) -> Pa
 def generation_inputs(lock: dict, recompiler: Path, map_path: Path, augmenter: Path = AUGMENTER) -> dict:
     return {"elf_sha256": lock["elf_sha256"], "ps2recomp_commit": lock["ps2recomp_commit"],
             "tool_sha256": sha256(recompiler), "augmenter_sha256": sha256(augmenter),
-            "function_map_sha256": sha256(map_path)}
+            "function_map_sha256": sha256(map_path) if not lock.get("moved") else
+            hashlib.sha256(versions.moved_map(lock, map_path.read_text(encoding="utf-8")).encode()).hexdigest()}
 
 
 def generation_changes(generated: Path, local: Path, current: dict) -> list[str]:
@@ -563,7 +579,8 @@ def setup(args: argparse.Namespace) -> int:
     work, write_config = choose_work_dir(args.work_dir, dict(os.environ), ROOT, Path.home(), windows)
     build_dir, local, generated = work / "build", work / "local", work / "generated"
     say(f"Work directory: {work}")
-    lock = read_json(ROOT / "project.json")
+    lock = game_version(iso or recorded_iso(local), local)
+    say(f"Version of the game: {lock['region']} ({lock['serial']})")
     disc = disc_state(local, lock)
     needed = required_space(disc == "ok", find_game(build_dir) is not None and (build_dir / "CMakeCache.txt").is_file())
     try:
@@ -616,6 +633,9 @@ def setup(args: argparse.Namespace) -> int:
     if not verify_iso(source, local, lock):
         say(f"ISO already checked: {source}")
     if disc != "ok":
+        if versions.of_disc(local / "disc") not in (None, lock):
+            say("Deleting the extracted files of the other version")
+            remove_inside(local / "disc", work)
         say("Extracting the disc (about 4.7 GB, a few minutes)")
         project(env, "extract", "--iso", str(source), "--all")
     elif source != known_iso:

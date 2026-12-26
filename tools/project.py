@@ -18,9 +18,9 @@ import subprocess
 import sys
 
 import processes
+import versions
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = json.loads((ROOT / "project.json").read_text(encoding="utf-8"))
 AUGMENTER = ROOT / "tools" / "augment_function_map.py"
 ISO_HINT = ("Drop the ISO on Installer.bat (Windows) or run: python tools/install.py --iso <ISO>. "
             "run --no-iso starts from the extracted files only (sector numbers differ from the disc).")
@@ -41,6 +41,7 @@ def work_root() -> Path:
 WORK = work_root()
 LOCAL = WORK / "local"
 GENERATED = WORK / "generated"
+LOCK = versions.of_disc(LOCAL / "disc") or versions.VERSIONS[0]  # the version of the game in this work directory
 VU_PROGRAMS = LOCAL / "vu-programs"  # VU1 programs recorded by `run --vu-capture`
 VU_MANIFEST = ROOT / "data" / "vu_programs.manifest"
 VU_SHIPPED = LOCAL / "vu-programs-shipped"  # the manifest's programs, taken from the extracted ELF
@@ -66,7 +67,7 @@ def checked_elf() -> Path:
     if not elf.is_file():
         raise RuntimeError("Extract the supplied ISO first: python tools/project.py extract --iso <path>")
     if elf.stat().st_size != LOCK["elf_size"] or sha256(elf) != LOCK["elf_sha256"]:
-        raise RuntimeError("Wrong ELF build: this project is locked to PAL SLES_546.27 with the SHA256 in project.json")
+        raise RuntimeError(f"Wrong ELF build: {elf} is not the {LOCK['serial']} executable of project.json (SHA256)")
     return elf
 
 
@@ -93,6 +94,10 @@ def run(command: list[str], log_name: str, *, timeout: int | None = None, extra_
 
 def extract(args) -> None:
     from analyze_disc import run as inventory
+    global LOCK
+    LOCK = versions.of_iso(args.iso)
+    if not LOCK:
+        raise RuntimeError(f"{args.iso} is not a version of the game this project knows: {versions.names()}")
     metadata = inventory(args.iso, LOCAL, hash_iso=args.hash_iso, extract_all_disc=args.all)
     checked_elf()
     write_json(LOCAL / "paths.json", {"iso": str(args.iso.resolve()), "disc": str(LOCAL / "disc")})
@@ -116,6 +121,11 @@ def generate(args) -> None:
     map_path = args.function_map.resolve() if args.function_map else None
     if map_path and not map_path.is_file():
         raise RuntimeError(f"Missing function map: {map_path}")
+    if map_path and LOCK.get("moved"):
+        text = versions.moved_map(LOCK, map_path.read_text(encoding="utf-8"))
+        map_path = LOCAL / "analysis" / "ghidra" / f"functions.{LOCK['boot_path']}.csv"
+        map_path.parent.mkdir(parents=True, exist_ok=True)
+        map_path.write_text(text, encoding="utf-8")
     augmentation = None
     routed: list[str] = []
     if map_path and args.augment:
@@ -277,10 +287,14 @@ def shipped_vu_programs() -> Path | None:
     listing = VU_SHIPPED / "entries.txt"
     if not (LOCAL / "disc" / LOCK["boot_path"]).is_file():
         return None
+    manifest = VU_SHIPPED / "programs.manifest"
+    text = versions.moved_manifest(LOCK, VU_MANIFEST.read_text(encoding="utf-8"))
     # Expanded again only when the manifest changes: a new entries.txt recompiles them.
-    if not listing.is_file() or listing.stat().st_mtime < VU_MANIFEST.stat().st_mtime:
+    if not listing.is_file() or not manifest.is_file() or manifest.read_text(encoding="utf-8") != text:
+        VU_SHIPPED.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(text, encoding="utf-8")
         processes.run([sys.executable, str(ROOT / "tools" / "vu_program_manifest.py"), "expand",
-                        "--manifest", str(VU_MANIFEST), "--game-root", str(LOCAL / "disc"),
+                        "--manifest", str(manifest), "--game-root", str(LOCAL / "disc"),
                         "--output", str(VU_SHIPPED)], check=True)
     return VU_SHIPPED if listing.read_text().strip() else None
 
@@ -451,6 +465,11 @@ def save_dir(profile: str | None) -> Path:
     return profile_dir(profile) / "saves"
 
 
+def quick_state(profile: str | None = None) -> Path:
+    """The save state of F5 and F7. A state only fits the version of the game that saved it: each has its own."""
+    return profile_dir(profile) / "states" / ("quick.bdrstate" if LOCK == versions.VERSIONS[0] else f"quick-{LOCK['serial']}.bdrstate")
+
+
 def adopt_saves(local: Path | None = None, root: Path | None = None) -> None:
     """Move the saves of a portable installation made before version 1.1.3, which kept them in the work
     directory, to <folder>/save. Nothing is replaced: a folder that is already there stays."""
@@ -488,8 +507,7 @@ def launch(args) -> None:
         command += ["--trace-calls", args.trace_calls]
     if args.trace_watch:
         command += ["--trace-watch", args.trace_watch]
-    if args.state:
-        command += ["--state", str(args.state.resolve())]
+    command += ["--state", str((args.state or quick_state(args.profile)).resolve())]
     if args.load_state:
         command += ["--load-state", str(args.load_state.resolve())]
     if args.save_state_at:
@@ -593,7 +611,7 @@ def main() -> int:
     p.add_argument("--echo", action="store_true", help="Print the game's output as it comes, not the log's tail")
     p.add_argument("--state", type=Path,
                    help="Save state slot: F5 saves it, F7 loads it (default <work>/local/states/quick.bdrstate)")
-    p.add_argument("--load-state", type=Path, nargs="?", const=LOCAL / "states" / "quick.bdrstate",
+    p.add_argument("--load-state", type=Path, nargs="?", const=quick_state(),
                    help="Restore this save state before the game runs (default: the quick slot)")
     p.add_argument("--save-state-at", type=int, default=0, metavar="VSYNC",
                    help="Save to the --state slot once this VSync is reached")

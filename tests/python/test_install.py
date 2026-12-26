@@ -30,7 +30,7 @@ class InstallTests(unittest.TestCase):
         self.local = self.work / "local"
         self.local.mkdir(parents=True)
         self.elf = b"\x7fELF" + bytes(60)
-        self.lock = {"boot_path": "SLES_546.27", "elf_size": len(self.elf),
+        self.lock = {"region": "Europe", "serial": "SLES-54627", "boot_path": "SLES_546.27", "elf_size": len(self.elf),
                      "elf_sha256": hashlib.sha256(self.elf).hexdigest()}
 
     def test_work_dir_priority(self):
