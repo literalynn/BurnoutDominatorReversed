@@ -2,6 +2,10 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The fast engine's fog copy waited for (December 26, 2026)
+
+- `ps2xRuntime/src/lib/gs/hardware/gs_renderer.cpp`: a barrier after `RecordShuffle`'s pass instead of before the next one. A write-back of the same picture right after it (a save state, a read by the CPU) changes no layout and did not wait. Found by reading, never seen to fail; same pictures and speed.
+
 ## The profile recorded again, with the fast engine's names (December 26, 2026)
 
 - `ps2xRuntime/src/lib/gs/hardware/gpu_bridge.cpp`, `gs_renderer.cpp`, `threaded_renderer.cpp`, `src/lib/gs/gs_hardware_backend.cpp`, `gs_async_backend.cpp`, `src/lib/Kernel/Stubs/SIF.cpp`: their inner functions are in named namespaces, as in the VIF1 interpreter. In an anonymous one, a player's build knew none of the fast engine's functions in the profile.

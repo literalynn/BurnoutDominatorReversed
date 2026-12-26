@@ -2251,16 +2251,6 @@ void VulkanGsRenderer::RecordShuffle() {
                                (s.aem ? 1u : 0u) | (s.fba ? 2u : 0u) | (in_place ? 4u : 0u), t.scale};
     g_.Record([&](VkCommandBuffer cmd) {
         drawn_ = DrawState{};
-        // One after another on the same image (two sprites can write the two
-        // halves of a pixel): what the one before wrote, first.
-        if (t.layout == VK_IMAGE_LAYOUT_GENERAL) {
-            ++g_barriers;
-            VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
-                                 1, &b, 0, nullptr, 0, nullptr);
-        }
         Transition(cmd, d, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         Transition(cmd, t, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
@@ -2272,6 +2262,9 @@ void VulkanGsRenderer::RecordShuffle() {
         vkCmdPushConstants(cmd, shuffle_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, &params);
         ++g_dispatches;
         vkCmdDispatch(cmd, (params.cols * t.scale + 7) / 8, (params.rows * t.scale + 7) / 8, 1);
+        // [Burnout] As after every pass that leaves an image GENERAL: the next one, another shuffle or a
+        // write-back, changes no layout and would not wait for this one.
+        MemoryBarrier(cmd);
         g_.Mark(cmd, kProfSwizzle);
     });
 }
