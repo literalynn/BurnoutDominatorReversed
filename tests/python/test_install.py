@@ -78,6 +78,8 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(install.disc_state(self.local, self.lock), "missing")
         (self.local / "disc").mkdir()
         (self.local / "disc" / "SLES_546.27").write_bytes(self.elf)
+        self.assertEqual(install.disc_state(self.local, self.lock), "missing")  # the file that says which version it is
+        (self.local / "disc" / "SYSTEM.CNF").write_bytes(b"BOOT2 = cdrom0:\\SLES_546.27;1\r\n")
         self.assertEqual(install.disc_state(self.local, self.lock), "partial")
         inventory = self.local / "disc_inventory.json"
         inventory.write_text(json.dumps({"disc_extraction": "selected executables and SYSTEM.CNF"}), encoding="utf-8")
@@ -86,6 +88,24 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(install.disc_state(self.local, self.lock), "ok")
         (self.local / "disc" / "SLES_546.27").write_bytes(self.elf[:-1] + b"\x01")
         self.assertEqual(install.disc_state(self.local, self.lock), "missing")
+
+    def test_another_version_replaces_the_game_and_its_files(self):
+        asia = install.versions.by_boot_path("SLAJ_250.94")
+        disc, inventory, build = self.local / "disc", self.local / "disc_inventory.json", self.work / "build"
+        game = build / "ps2xRuntime" / "burnout_dominator.exe"
+
+        def installed() -> None:
+            for file, data in ((disc / "SYSTEM.CNF", b"BOOT2 = cdrom0:\\SLES_546.27;1\r\n"), (disc / "SLES_546.27", self.elf),
+                               (inventory, b'{"disc_extraction": "all files"}'), (game, b"game")):
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(data)
+        installed()
+        with contextlib.redirect_stdout(io.StringIO()):
+            install.forget_disc(self.local, build, self.work, asia)
+        self.assertEqual((disc.exists(), inventory.exists(), game.exists()), (False, False, False))
+        installed()  # the same version, extracted again
+        install.forget_disc(self.local, build, self.work, install.versions.VERSIONS[0])
+        self.assertEqual((disc.exists(), inventory.exists(), game.exists()), (True, False, True))
 
     def test_iso_choice(self):
         iso = self.root / "game.iso"

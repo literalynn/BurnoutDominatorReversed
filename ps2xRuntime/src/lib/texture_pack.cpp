@@ -221,6 +221,24 @@ namespace ps2x
                 low[k] += inset;
                 high[k] -= inset;
             }
+            // A colour that falls where the widest one rises goes the other way along the box: red and blue, not two purples.
+            const auto value = [&](int i, int k) { return int(tile[i] >> (8 * k) & 255); };
+            int widest = 0, sum[3] = {};
+            for (int k = 0; k < 3; ++k)
+            {
+                if (high[k] - low[k] > high[widest] - low[widest])
+                    widest = k;
+                for (int i = 0; i < 16; ++i)
+                    sum[k] += value(i, k);
+            }
+            for (int k = 0; k < 3; ++k)
+            {
+                int together = 0;
+                for (int i = 0; i < 16; ++i)
+                    together += (value(i, k) * 16 - sum[k]) * (value(i, widest) * 16 - sum[widest]);
+                if (together < 0)
+                    std::swap(low[k], high[k]);
+            }
             const auto to565 = [](const int *c) {
                 return uint32_t((c[2] * 31 + 127) / 255) << 11 | uint32_t((c[1] * 63 + 127) / 255) << 5 | uint32_t((c[0] * 31 + 127) / 255);
             };
@@ -253,11 +271,23 @@ namespace ps2x
                    key.texture != 0x93d76fe148c689ba && key.texture != 0xb7ce04b81707a4d0;
         }
 
-        // path::string() throws for a name that the system's code page lacks.
+        // Neither path::string(), which throws for a name that the system's code page lacks, nor u8string(), for half a
+        // pair of UTF-16.
         std::string ascii(const std::filesystem::path &name)
         {
-            const std::u8string text = name.u8string();
-            return {text.begin(), text.end()};
+            std::string text;
+            for (const auto c : name.native())
+                text += c > 0 && c < 128 ? char(c) : '?';
+            return text;
+        }
+
+        std::filesystem::path lower(const std::filesystem::path &name)
+        {
+            auto text = name.native();
+            for (auto &c : text)
+                if (c >= 'A' && c <= 'Z')
+                    c += 'a' - 'A';
+            return text;
         }
 
         // <16 hex>-<16 hex>-<8 hex>[-mipN]: PCSX2 writes the hashes without leading zeros.
@@ -303,7 +333,7 @@ namespace ps2x
             return false;
         if (image.levels.empty())
             image.format = format;
-        else if (format != image.format || width != std::max(1u, image.levels.back().width / 2) || height != std::max(1u, image.levels.back().height / 2))
+        else if (format != image.format || (image.levels.back().width == 1 && image.levels.back().height == 1) || width != std::max(1u, image.levels.back().width / 2) || height != std::max(1u, image.levels.back().height / 2))
             return false;
         for (uint32_t level = 0; level < count && image.levels.size() < TexturePackImage::kMostLevels; ++level)
         {
@@ -396,7 +426,11 @@ namespace ps2x
         for (std::filesystem::directory_iterator it(mods, error), end; !error && it != end; it.increment(error))
             if (it->is_directory(error) && it->path().filename().native()[0] != '.' && !std::filesystem::exists(it->path() / "off", error))
                 folders.push_back(it->path());
-        std::sort(folders.rbegin(), folders.rend());
+        // The last one first; the launcher lists them in this order (launcher_mods.py).
+        std::sort(folders.begin(), folders.end(), [](const auto &a, const auto &b) {
+            const auto x = lower(a.filename()), y = lower(b.filename());
+            return x != y ? x > y : a > b;
+        });
         for (const auto &folder : folders)
         {
             decltype(entries) found;
@@ -404,7 +438,7 @@ namespace ps2x
             {
                 TexturePackKey key;
                 unsigned mip;
-                if (it->path().extension() == ".dds" && parseName(ascii(it->path().stem()), key, mip) && isPicture(key))
+                if (lower(it->path().extension()) == ".dds" && parseName(ascii(it->path().stem()), key, mip) && isPicture(key))
                     if (auto &place = found[key].levels[mip]; place.empty())
                         place = it->path();
             }

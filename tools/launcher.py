@@ -14,6 +14,7 @@ per folder, which ends with its window or hands over to a newer one after an upd
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -29,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # the embeddable Pytho
 from launcher_paths import PORTABLE, ROOT  # noqa: E402
 from launcher_app import Launcher, install_status, work_dir  # noqa: E402
 import launcher_desktop as desktop  # noqa: E402
+import launcher_mods  # noqa: E402
 from launcher_server import handler  # noqa: E402
 import launcher_updates as updates  # noqa: E402
 import launcher_window  # noqa: E402
@@ -103,13 +105,16 @@ def serve(arguments: argparse.Namespace) -> int:
     threading.Thread(target=app.check_updates, daemon=True).start()
     if updates.launcher_exe() and not os.environ.get("BDR_LAUNCHER_EXE") and updates.installed_version():
         threading.Thread(target=app.replace_old_exe, daemon=True).start()
-    if arguments.install and install_status(app.work, app.project)["ISO found"]:
+    if arguments.install and install_status(app.work)["ISO found"]:
         app.install()
     elif not app.finish_update():
         threading.Thread(target=app.build_window, daemon=True).start()
-    started = time.monotonic()
+    started, listed = time.monotonic(), None
     while True:
         time.sleep(0.5)
+        with contextlib.suppress(OSError):  # the player puts mods in the folder and deletes some; one may go while it is read
+            if app.clients and listed != (listed := launcher_mods.mods()):
+                app.touch()
         if app.restart is not None and not app.job:
             # The project changed under us: a new launcher takes over the same address and token,
             # so the open page just carries on (it reloads itself when it sees the new build).

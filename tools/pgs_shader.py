@@ -1,7 +1,7 @@
 """Compiles the paraLLEl-GS shaders the runtime replaces into SPIR-V headers in ps2xRuntime/src/lib/gs/shaders:
 pgs_sample_circuit.spv.h from pgs_sample_circuit.frag, pgs_triangle_setup.spv.h from the checkout's
 gs/shaders/triangle_setup.comp with the changes below, pgs_ubershader.spv.h from its ubershader.comp with primitive
-attributes readonly (glslangValidator without spirv-opt: AMD's and NVIDIA's drivers run it faster than upstream's
+attributes readonly and the change below for texture packs (glslangValidator without spirv-opt: AMD's and NVIDIA's drivers run it faster than upstream's
 optimized build), pgs_sampler_feedback.spv.h from its sampler_feedback.comp and pgs_binning.spv.h from its
 binning.comp, with the changes below.
 
@@ -30,6 +30,22 @@ TRIANGLE_SETUP_CHANGE = (
 # (the header inlined with that change), the drivers load them through the scalar cache in the per-primitive
 # loop instead of waiting on a vector load: 5% less shading time on AMD (an RTX 5090: within the noise).
 ATTRIBUTES_READONLY = ("\nbuffer PrimitiveAttributes\n", "\nreadonly buffer PrimitiveAttributes\n")
+
+# A texture pack's image has 1 << (flags >> 8) times the texels of the game's level on each axis (gs_interface.cpp).
+# At fewer samples a pixel than that, the GS's own level of detail read one pack texel in two or four, and the road
+# ahead was speckled: such an image is read that much further down its levels, and less where the surface is closer
+# than its first level. Without a pack the level is the GS's own, to the bit.
+# shortcut: textures without levels of the game's own (cars, the sky) are left as they were; they need the pixel's
+# derivatives, which a compute shader does not have.
+REPLACED_LEVEL = [
+    ("	LOD = clamp(LOD, 0.0, float(max_miplevel));\n",
+     "	int finer = max_miplevel > 0 ? tex_info.flags >> 8 : 0;\n"
+     "	float further = max(float(finer - NUM_SAMPLES_X_LOG2) + min(LOD, 0.0), 0.0);\n"
+     "	LOD = clamp(LOD, 0.0, float(max_miplevel));\n"),
+    *(("textureLod(sampler2D(bindless_textures[tex_index], %s_sampler), uv_%d, LOD_%d)" % (kind, n, n),
+       "textureLod(sampler2D(bindless_textures[tex_index], %s_sampler), uv_%d, LOD_%d + further)" % (kind, n, n))
+      for kind in ("linear", "nearest") for n in (1, 2)),
+]
 
 # The texture analysis marks the 8x8 blocks each primitive's texture reads with an atomicOr per block, though
 # neighbouring primitives mostly read the same blocks. A block whose bit already reads as set needs nothing: bits
@@ -154,8 +170,9 @@ def main():
     header = (args.pgs / "gs" / "shaders" / "data_buffers.h").read_text(encoding="utf-8").replace("\r\n", "\n")
     assert header.count(ATTRIBUTES_READONLY[0]) == 1, "data_buffers.h does not match the pinned paraLLEl-GS"
     compile_pinned(args.glslang, args.pgs, "ubershader.comp", "pgs_ubershader",
-                   "paraLLEl-GS gs/shaders/ubershader.comp (FEEDBACK_COLOR=0, FEEDBACK_DEPTH=0), primitive attributes readonly",
-                   [('#include "data_buffers.h"\n', header.replace(*ATTRIBUTES_READONLY) + "\n")],
+                   "paraLLEl-GS gs/shaders/ubershader.comp (FEEDBACK_COLOR=0, FEEDBACK_DEPTH=0), primitive attributes readonly, "
+                   "the level of a texture pack's image",
+                   [('#include "data_buffers.h"\n', header.replace(*ATTRIBUTES_READONLY) + "\n")] + REPLACED_LEVEL,
                    ["-DFEEDBACK_COLOR=0", "-DFEEDBACK_DEPTH=0"])
     compile_pinned(args.glslang, args.pgs, "sampler_feedback.comp", "pgs_sampler_feedback",
                    "paraLLEl-GS gs/shaders/sampler_feedback.comp, blocks already marked skip the atomic", [SAMPLER_FEEDBACK_CHANGE])

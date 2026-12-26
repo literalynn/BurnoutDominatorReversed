@@ -1051,9 +1051,9 @@ namespace
         in.clear = (down & PadSquare) != 0u;
         in.toggle = (down & PadGuide) != 0u;
         in.close = (down & (PadStart | PadSelect)) != 0u;
-        if (!(held & PadSelect))
+        if (!(ps2x::mapGamepad(pad.buttons) & PadSelect)) // the button that presses the game's Select
             g_pad.selectSince = {};
-        else if (down & PadSelect)
+        else if (!(ps2x::mapGamepad(g_pad.buttons) & PadSelect))
             g_pad.selectSince = g_menu.open ? Clock::time_point{} : now;
         selectHeld = g_pad.selectSince != Clock::time_point{} && now - g_pad.selectSince >= kSelectHold;
         if (selectHeld)
@@ -1628,7 +1628,7 @@ namespace
     {
         const ps2x::HostSettings &s = ps2x::hostSettings();
         const bool pad = g_menu.page == Page::Pad;
-        const int input = pad ? s.gamepad[size_t(row)] : s.keys[size_t(row)][size_t(column)];
+        const int input = pad ? ps2x::gamepadInUse()[size_t(row)] : s.keys[size_t(row)][size_t(column)];
         const Texture2D &symbol = (g_pad.playStation ? art().playStation : art().xbox)[pad ? input : 0];
         const float middle = cell.x + cell.width / 2.0f, y = cell.y + cell.height / 2.0f;
         if (pad && g_menu.capturing != row && symbol.id != 0)
@@ -1946,7 +1946,7 @@ namespace ps2x
             answerQuit(true);
         else
         {
-            g_menu.open = false;
+            closeMenu();
             askToQuit(false);
         }
     }

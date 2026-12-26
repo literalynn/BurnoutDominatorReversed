@@ -227,9 +227,21 @@ namespace ps2x
         gamepad[button] = input;
     }
 
+    std::array<int, 16> gamepadInUse()
+    {
+        std::array<int, 16> gamepad = hostSettings().gamepad;
+        if (hostSettings().analogTriggers)
+            for (const int trigger : {10, 11}) // LT and L2, RT and R2
+            {
+                std::replace(gamepad.begin(), gamepad.end(), trigger, gamepad[size_t(trigger)]);
+                gamepad[size_t(trigger)] = trigger;
+            }
+        return gamepad;
+    }
+
     uint32_t mapGamepad(uint32_t buttons)
     {
-        const std::array<int, 16> &gamepad = hostSettings().gamepad;
+        const std::array<int, 16> gamepad = gamepadInUse();
         if (hostSettings().analogTriggers)
             buttons &= ~(1u << 10 | 1u << 11); // LT and RT
         uint32_t pressed = 0u;

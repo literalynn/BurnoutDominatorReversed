@@ -877,6 +877,10 @@ void register_ps2_runtime_io_tests()
                      "the gamepad's buttons round-trip, and two change places");
             t.IsTrue(settings.analogTriggers, "analog_triggers round-trips");
             t.Equals(ps2x::mapGamepad(1u << 11 | 1u << 0), 1u << 0, "a trigger that is a pedal presses nothing");
+            t.Equals(ps2x::mapGamepad(1u << 4), 1u << 4, "and what it pressed takes the button left free");
+            settings.gamepad = {0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 8, 9, 12, 13, 14, 15}; // 1.7.0's swap_triggers
+            t.Equals(ps2x::mapGamepad(1u << 8 | 1u << 9), 1u << 8 | 1u << 9, "so L1 and R1 keep one each");
+            settings.gamepad = {0, 1, 2, 3, 11, 5, 6, 7, 8, 9, 10, 4, 12, 13, 14, 15};
             settings.analogTriggers = false;
             t.Equals(ps2x::mapGamepad(1u << 11 | 1u << 0), 1u << 4 | 1u << 0, "the right trigger presses cross");
             t.IsTrue(ps2x::triggerPedal(0.1f) == 0.0f && ps2x::triggerPedal(1.0f) == 1.0f &&

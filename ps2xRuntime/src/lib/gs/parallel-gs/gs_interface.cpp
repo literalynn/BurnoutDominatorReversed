@@ -1893,6 +1893,9 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 
 		info.info.arrayed = int(desc.samples > 1);
 		info.info.flags = long_term_cache_texture ? TEX_INFO_LONG_TERM_REFERENCE : 0;
+		// [Burnout] How much finer a replacement is, for its level of detail (tools/pgs_shader.py, REPLACED_LEVEL).
+		if (const uint32_t finer = image->get_width() / uint32_t(desc.rect.width); finer > 1)
+			info.info.flags |= int(31 - Util::leading_zeroes(finer)) << 8;
 		if (info.info.arrayed)
 			render_pass.tex_infos_has_super_samples = true;
 
@@ -2943,7 +2946,8 @@ void GSInterface::drawing_kick_append()
 		fb_rect.write_mask &= fb_instance.color_write_mask;
 		tracker.mark_fb_write(fb_rect);
 		if (replacement)
-			replacement->forget(fb_rect);
+			replacement->draw(fb_instance.frame.desc.FBP, fb_instance.frame.desc.FBW, fb_instance.frame.desc.PSM, current_bb,
+			                  fb_rect.write_mask >> 24 != 0 || get_bits_per_pixel(uint32_t(fb_instance.frame.desc.PSM)) == 16);
 
 		if (fb_instance.z_sensitive)
 		{
@@ -2952,7 +2956,8 @@ void GSInterface::drawing_kick_append()
 			{
 				tracker.mark_fb_write(z_rect);
 				if (replacement)
-					replacement->forget(z_rect);
+					replacement->draw(fb_instance.zbuf.desc.ZBP, fb_instance.frame.desc.FBW, fb_instance.zbuf.desc.PSM | ZBUFBits::PSM_MSB,
+					                  current_bb, z_rect.write_mask >> 24 != 0);
 			}
 			else
 				tracker.mark_fb_read(z_rect);

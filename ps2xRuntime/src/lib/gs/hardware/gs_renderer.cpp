@@ -2996,8 +2996,9 @@ void VulkanGsRenderer::UploadTexture(std::uint64_t key, std::shared_ptr<GsImage>
     Texture& texture = textures_[key];
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;
-    void* const staging = Staging(from->data.size(), &buffer, &offset);
-    if ((from->format <= ps2x::TexturePackImage::Format::BC7 && !g_.bc) || !staging ||
+    const bool known = g_.bc || from->format > ps2x::TexturePackImage::Format::BC7;
+    void* const staging = known ? Staging(from->data.size(), &buffer, &offset) : nullptr;
+    if (!staging ||
         !MakeImage(texture.image, from->levels[0].width, from->levels[0].height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                    kFormats[std::size_t(from->format)], 1, levels)) {
         textures_.erase(key);

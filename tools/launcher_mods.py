@@ -3,7 +3,7 @@
     python tools/launcher_mods.py --install ID    # what the page's Download button runs
 
 What a mod can hold is in mods/README.md. One is off while its folder has a file named "off", which the game reads too
-(src/burnout_mods.cpp).
+(ps2xRuntime/src/lib/texture_pack.cpp).
 """
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ import argparse
 import hashlib
 import http.client
 import json
-import lzma
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -20,7 +19,6 @@ import urllib.request
 
 from launcher_paths import PORTABLE, ROOT
 import portable_toolchain
-import sevenzip
 
 FOLDER = (PORTABLE or ROOT) / "mods"  # not in a portable installation's source/, which an update makes anew
 OFF = "off"
@@ -33,7 +31,8 @@ TEXTURE = re.compile(r"[\w-]+\.dds", re.I | re.A)
 def mods(folder: Path = FOLDER) -> list[dict]:
     """The mods in the folder, then those of the catalog it lacks: {"id", "name", "author", "text", "installed", "on"}."""
     found = {}
-    for path in sorted(folder.iterdir()) if folder.is_dir() else ():
+    # In the order the game gives them, which on Linux too leaves capitals out of it.
+    for path in sorted(folder.iterdir(), key=lambda path: (path.name.lower(), path.name)) if folder.is_dir() else ():
         if path.is_dir() and not path.name.startswith("."):
             try:
                 about = json.loads((path / "mod.json").read_text(encoding="utf-8"))
@@ -70,6 +69,7 @@ def asked(url: str) -> urllib.request.Request:
 
 def install(mod: dict, folder: Path = FOLDER) -> None:
     """Download a mod of the catalog, check that it is the file the catalog knows, and unpack its textures."""
+    import sevenzip  # here: some Pythons on Linux are built without lzma, and only this needs it
     target, parts = folder / mod["id"], folder / PARTS
     if target.exists():
         raise ValueError(f"{target} is already there.")
@@ -118,7 +118,7 @@ def main(arguments: list[str] | None = None) -> int:
     wanted = parser.parse_args(arguments).install
     try:
         install(next(mod for mod in CATALOG if mod["id"] == wanted))
-    except (OSError, ValueError, http.client.HTTPException, lzma.LZMAError) as error:
+    except (OSError, ValueError, ImportError, http.client.HTTPException) as error:
         print(f"ERROR: {error}", flush=True)
         return 1
     return 0

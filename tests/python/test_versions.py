@@ -24,6 +24,8 @@ class VersionTests(unittest.TestCase):
             self.assertEqual(versions.of_disc(disc)["region"], "Japan")
             (disc / "SYSTEM.CNF").write_bytes(b"BOOT2 = cdrom0:\\SLES_123.45;1\r\n")
             self.assertIsNone(versions.of_disc(disc))  # another game
+            (disc / "SYSTEM.CNF").write_bytes(b"")
+            self.assertIsNone(versions.of_disc(disc))  # a power cut
 
     def test_each_part_of_the_program_stays_whole_when_it_moves(self):
         for version in versions.VERSIONS:

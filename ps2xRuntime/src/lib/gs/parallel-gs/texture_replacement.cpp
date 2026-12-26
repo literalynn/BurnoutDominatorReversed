@@ -75,7 +75,7 @@ bool upload_to_host(void *vram, const CopyDescriptor &copy, uint32_t vram_mask)
 }
 
 TextureReplacement::TextureReplacement(ps2x::TexturePack &pack_, uint32_t vram_size)
-	: pack(pack_), vram_mask(vram_size - 1), vram(vram_size), known(vram_size / PageSize), palettes(CLUTInstances)
+	: pack(pack_), vram_mask(vram_size - 1), vram(vram_size), known(vram_size / PageSize), known_top(vram_size / PageSize), palettes(CLUTInstances)
 {
 }
 
@@ -89,7 +89,35 @@ static void for_each_page(const PageRect &rect, uint32_t num_pages, const Func &
 
 void TextureReplacement::forget(const PageRect &rect)
 {
-	for_each_page(rect, uint32_t(known.size()), [&](uint32_t page) { known[page] &= ~rect.block_mask; });
+	for_each_page(rect, uint32_t(known.size()), [&](uint32_t page) {
+		known[page] &= ~rect.block_mask;
+		known_top[page] &= ~rect.block_mask;
+	});
+}
+
+void TextureReplacement::draw(uint32_t base_page, uint32_t page_stride, uint32_t psm, const ivec4 &box, bool top_byte)
+{
+	const auto layout = get_data_structure(psm);
+	const int page_width = int(layout.page_width), page_height = int(layout.page_height);
+	const int block_width = int(layout.block_width), block_height = int(layout.block_height);
+	for (int top = box.y & -page_height; top <= box.w; top += page_height)
+	{
+		for (int left = box.x & -page_width; left <= box.z; left += page_width)
+		{
+			uint32_t blocks = 0;
+			if (left >= box.x && top >= box.y && left + page_width - 1 <= box.z && top + page_height - 1 <= box.w)
+				blocks = UINT32_MAX;
+			else
+				for (int y = 0; y < page_height; y += block_height)
+					for (int x = 0; x < page_width; x += block_width)
+						if (left + x <= box.z && left + x + block_width > box.x && top + y <= box.w && top + y + block_height > box.y)
+							blocks |= 1u << swizzle_PS2(x, y, 0, 1, psm, vram_mask) * get_stride_per_pixel(psm) / 8 / PGS_BLOCK_ALIGNMENT_BYTES;
+			const uint32_t page = uint32_t(int(base_page) + left / page_width + top / page_height * int(page_stride)) & uint32_t(known.size() - 1);
+			known[page] &= ~blocks;
+			if (top_byte)
+				known_top[page] &= ~blocks;
+		}
+	}
 }
 
 void TextureReplacement::upload(const CopyDescriptor &copy, const PageRect &rect)
@@ -117,6 +145,7 @@ void TextureReplacement::upload(const CopyDescriptor &copy, const PageRect &rect
 				const uint32_t block = uint32_t(uint64_t(swizzle_PS2((left + x) & 2047, (top + y) & 2047, copy.bitbltbuf.desc.DBP, copy.bitbltbuf.desc.DBW,
 				                                                     psm, vram_mask)) * unit / 8 / PGS_BLOCK_ALIGNMENT_BYTES);
 				known[block / PGS_BLOCKS_PER_PAGE] |= 1u << block % PGS_BLOCKS_PER_PAGE;
+				known_top[block / PGS_BLOCKS_PER_PAGE] |= 1u << block % PGS_BLOCKS_PER_PAGE;
 			}
 }
 
@@ -124,7 +153,7 @@ void TextureReplacement::write(const void *data, size_t offset, size_t size)
 {
 	memcpy(vram.data() + offset, data, size);
 	for (size_t page = offset / PageSize; page <= (offset + size - 1) / PageSize; page++)
-		known[page] = UINT32_MAX;
+		known[page] = known_top[page] = UINT32_MAX;
 }
 
 // clut_write.comp on the host copy.
@@ -194,8 +223,9 @@ bool TextureReplacement::make_key(const TextureDescriptor &desc, ps2x::TexturePa
 
 	const auto layout = get_data_structure(psm);
 	const uint32_t unit = get_stride_per_pixel(psm); // bits an address counts
+	const auto &held = unit == 32 ? known_top : known;
 	const auto block_known = [&](uint32_t block) {
-		return (known[block / PGS_BLOCKS_PER_PAGE] >> (block % PGS_BLOCKS_PER_PAGE) & 1) != 0;
+		return (held[block / PGS_BLOCKS_PER_PAGE] >> (block % PGS_BLOCKS_PER_PAGE) & 1) != 0;
 	};
 	texels.clear();
 	if (width >= layout.block_width && height >= layout.block_height && get_bits_per_pixel(psm) == unit)
@@ -270,6 +300,13 @@ void TextureReplacement::keep(ps2x::TexturePack::Entry &entry, Vulkan::ImageHand
 		for (auto it = images.begin(); it != images.end(); ++it)
 			if (it->second.used < oldest->second.used)
 				oldest = it;
+		if (oldest->second.used + 2 > frame) // all drawn now: this one waits, or they would take each other's place for ever
+		{
+			image_bytes -= bytes;
+			entry.unusable = true;
+			refused.push_back(&entry);
+			return;
+		}
 		image_bytes -= oldest->second.bytes;
 		oldest->first->requested = false; // read again when the game shows it again
 		images.erase(oldest);

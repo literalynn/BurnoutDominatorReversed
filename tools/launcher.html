@@ -736,8 +736,14 @@ function render(s) {
   $("purge-text").textContent = s.purge;
   if (!s.purge) $("purge-fold").hidden = true;
   renderSteps(s);
-  $("mods-list").replaceChildren(...s.mods.map(modRow));
-  $("mods-folder").textContent = t("Any texture pack made for PCSX2 works: put its folder in {}.", s.mods_folder);
+  const mods = JSON.stringify([s.mods, s.running, s.language]);
+  if (mods !== modsShown) { // not at each percentage of a download: a click on a switch would be lost
+    modsShown = mods;
+    const focused = document.activeElement.id;
+    $("mods-list").replaceChildren(...s.mods.map(modRow));
+    if (focused) $(focused)?.focus();
+  }
+  $("mods-folder").textContent = t("A texture pack made for PCSX2 works if its images are .dds files: put its folder in {}.", s.mods_folder);
   renderMain(s); // the meters too
   $("stop").hidden = !busy;
   // Drawn again only when the file is newer than what the page shows: an answer that was already on its way
@@ -755,14 +761,18 @@ function render(s) {
   $("entries").innerHTML = (updates.behind ? updates.new : s.changelog).map(([heading, body]) => entryHtml(heading, body)).join("");
 }
 
+let modsShown = "";
+
 function modRow(mod) {
   const line = element("div", "set"), what = element("div", "what");
   what.append(element("b", "", mod.name), element("small", "", [mod.text, mod.size, mod.author && t("By {}.", mod.author)].filter(Boolean).join(" ")));
   line.append(what);
   if (mod.installed) {
     const control = element("label", "switch"), input = element("input");
-    Object.assign(input, {type: "checkbox", checked: mod.on, ariaLabel: mod.name});
-    input.addEventListener("change", () => act("turn-mod", {mod: mod.id, on: String(input.checked)}));
+    Object.assign(input, {id: "mod-" + mod.id, type: "checkbox", checked: mod.on, ariaLabel: mod.name});
+    input.addEventListener("change", async () => {
+      if (!await act("turn-mod", {mod: mod.id, on: String(input.checked)})) input.checked = mod.on;
+    });
     control.append(input, element("i"));
     line.append(control);
   } else if (mod.coming) {

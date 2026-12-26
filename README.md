@@ -129,7 +129,9 @@ Closing the launcher does not stop the game.
 | Start · Select | Enter · Tab | Start · Back | Options · Share |
 | Skip a video | hold Enter | hold Start | hold Options |
 
-To drive with the triggers, turn on *Pressure-sensitive triggers*: the right one accelerates and the left one brakes, as far as you press them. The other buttons keep their use. Any button of the gamepad can take the place of another, in F1 > *Controls > Gamepad buttons* or in the launcher's *Settings > Gamepad*.
+On the Japanese, Asian and Korean discs, the game's menus use ○ (C, keypad 1, B) to select and ✕ (W, left click, A) to go back. In the F1 menu, this changes the gamepad's buttons only.
+
+To drive with the triggers, turn on *Pressure-sensitive triggers*: the right one accelerates and the left one brakes, as far as you press them. The other buttons keep their use. Any button of the gamepad can take the place of another, in F1 > *Controls > Gamepad buttons* or in the launcher's *Settings > Gamepad buttons*.
 
 | Key | |
 |---|---|

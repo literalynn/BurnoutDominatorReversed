@@ -335,12 +335,23 @@ def accept_licence(folder: Path) -> bool:
 def disc_state(local: Path, lock: dict) -> str:
     """'ok', 'partial' (only executables extracted) or 'missing'."""
     elf = local / "disc" / lock["boot_path"]
-    if not elf.is_file() or elf.stat().st_size != lock["elf_size"] or sha256(elf) != lock["elf_sha256"]:
+    if (versions.of_disc(local / "disc") or {}).get("boot_path") != lock["boot_path"] or not elf.is_file() or elf.stat().st_size != lock["elf_size"] or sha256(elf) != lock["elf_sha256"]:
         return "missing"
     inventory = local / "disc_inventory.json"
     if not inventory.is_file() or read_json(inventory).get("disc_extraction") != "all files":
         return "partial"
     return "ok"
+
+
+def forget_disc(local: Path, build_dir: Path, work: Path, lock: dict) -> None:
+    """Before an extraction: one that stops half-way must not pass for whole, and another version's game and files go."""
+    if versions.of_disc(local / "disc") not in (None, lock):
+        say("Deleting the other version's game and files")
+        for game in game_files(build_dir):
+            game.unlink()  # first: a game that is running stops the installation here, with everything still in place
+        (local / "disc_inventory.json").unlink(missing_ok=True)
+        remove_inside(local / "disc", work)
+    (local / "disc_inventory.json").unlink(missing_ok=True)
 
 
 def recorded_iso(local: Path) -> Path | None:
@@ -633,9 +644,7 @@ def setup(args: argparse.Namespace) -> int:
     if not verify_iso(source, local, lock):
         say(f"ISO already checked: {source}")
     if disc != "ok":
-        if versions.of_disc(local / "disc") not in (None, lock):
-            say("Deleting the extracted files of the other version")
-            remove_inside(local / "disc", work)
+        forget_disc(local, build_dir, work, lock)
         say("Extracting the disc (about 4.7 GB, a few minutes)")
         project(env, "extract", "--iso", str(source), "--all")
     elif source != known_iso:

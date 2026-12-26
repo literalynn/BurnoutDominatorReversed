@@ -21,6 +21,9 @@ public:
 	void upload(const CopyDescriptor &copy, const PageRect &rect);
 	void write(const void *vram, size_t offset, size_t size);
 	void forget(const PageRect &rect);
+	// Drawn on, box's corners included. By the block: the game keeps palettes in the part of a page that its targets
+	// leave free. top_byte: the high 8 bits of the words too.
+	void draw(uint32_t base_page, uint32_t page_stride, uint32_t psm, const ivec4 &box, bool top_byte);
 	void load_palette(uint32_t instance, const PaletteUploadDescriptor &desc);
 
 	// The image that replaces this texture, if the pack has one and it is read. Otherwise it is asked for,
@@ -48,7 +51,12 @@ public:
 			if (wait != waiting.end())
 				waiting.erase(wait);
 		}
-		frame++;
+		if (++frame % 600 == 0) // there may be room by now for the images that found none
+		{
+			for (auto *entry : refused)
+				entry->unusable = entry->requested = false;
+			refused.clear();
+		}
 	}
 
 private:
@@ -70,11 +78,13 @@ private:
 	ps2x::TexturePack &pack;
 	uint32_t vram_mask;
 	std::vector<uint8_t> vram;
-	std::vector<uint32_t> known; // a bit for each block of a page: vram holds it
+	std::vector<uint32_t> known;     // a bit for each block of a page: vram holds it
+	std::vector<uint32_t> known_top; // the same for the top byte of its words, where a depth buffer has room for the sky
 	std::vector<Palette> palettes; // one for each CLUT instance
 	std::vector<uint8_t> texels;
 	std::unordered_map<ps2x::TexturePack::Entry *, Image> images;
 	std::unordered_map<ps2x::TexturePack::Entry *, std::vector<Util::Hash>> waiting;
+	std::vector<ps2x::TexturePack::Entry *> refused; // unusable until there may be room for them
 	size_t image_bytes = 0;
 	uint64_t frame = 0;
 };

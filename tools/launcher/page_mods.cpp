@@ -41,7 +41,7 @@ namespace launcher
         }) + u(kGap);
         const std::string_view open = tr("Open the folder");
         y += card(x, y, w, "", [&](float cx, float cy, float cw) {
-            return row(cx, cy, cw, tr("Mods folder"), tr("Any texture pack made for PCSX2 works: put its folder in {}.", g.state["mods_folder"].text), buttonWidth(open, iFolder), u(kControl),
+            return row(cx, cy, cw, tr("Mods folder"), tr("A texture pack made for PCSX2 works if its images are .dds files: put its folder in {}.", g.state["mods_folder"].text), buttonWidth(open, iFolder), u(kControl),
                        [&](float bx, float by) {
                            if (button(bx, by, open, kPlain, true, iFolder))
                                api("open-mods");

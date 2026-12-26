@@ -127,11 +127,14 @@ def unpacked(file: BinaryIO, block: dict) -> Iterator[bytes]:
         if not data:
             raise ArchiveError("The archive is cut.")
         left -= len(data)
-        yield decoder.decompress(data) if decoder and not decoder.eof else b"" if decoder else data
+        try:
+            yield decoder.decompress(data) if decoder and not decoder.eof else b"" if decoder else data
+        except lzma.LZMAError as error:
+            raise ArchiveError(f"The archive is damaged: {error}") from None
 
 
 def files(path: Path) -> Iterator[tuple[str, bytes]]:
-    """Each file of the archive, its name (with "/") and its contents, checked. ArchiveError, or lzma.LZMAError."""
+    """Each file of the archive, its name (with "/") and its contents, checked."""
     with path.open("rb") as file:
         start = file.read(32)
         if start[:6] != b"7z\xbc\xaf\x27\x1c" or zlib.crc32(start[12:32]) != int.from_bytes(start[8:12], "little"):

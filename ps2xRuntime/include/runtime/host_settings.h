@@ -79,8 +79,11 @@ namespace ps2x
     // The buttons in the same places on a host gamepad, by their Xbox names: Up, Down, Left, Right,
     // A, B, X, Y, LB, RB, LT, RT, Start, Back, LS, RS.
     const std::array<const char *, 16> &gamepadButtonNames();
+    // HostSettings::gamepad as it is played: with analogTriggers LT and RT are pedals, so what they would press takes
+    // the buttons of L2 and R2, which the pedals leave without one.
+    std::array<int, 16> gamepadInUse();
     // What a gamepad's buttons (bit i: gamepadButtonNames()[i]) press on the DualShock 2 (bit i:
-    // padButtonNames()[i]) with the settings' gamepad and analogTriggers.
+    // padButtonNames()[i]), by gamepadInUse.
     uint32_t mapGamepad(uint32_t buttons);
     // "X", "LEFT_SHIFT", "MOUSE_LEFT"... and back; an unknown name is -1, "NONE" is 0.
     std::string inputName(int input);

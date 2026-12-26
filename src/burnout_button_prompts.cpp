@@ -813,8 +813,9 @@ void installButtonPrompts()
         PromptStyle style;
         style.device = ps2x::buttonPromptDevice();
         const bool keyboard = style.device == ps2x::InputDevice::Keyboard;
+        const std::array<int, 16> gamepad = ps2x::gamepadInUse();
         for (size_t i = 0; i < style.inputs.size(); ++i)
-            style.inputs[i] = keyboard ? ps2x::hostSettings().keys[4 + i][0] : ps2x::hostSettings().gamepad[4 + i];
+            style.inputs[i] = keyboard ? ps2x::hostSettings().keys[4 + i][0] : gamepad[4 + i];
         return prompts.filter(path, data, size, style);
     });
 }

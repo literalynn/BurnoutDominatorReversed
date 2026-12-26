@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import re
 
-from iso9660 import ISO9660, parse_boot2
+from iso9660 import DiscError, ISO9660, parse_boot2
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,7 +43,10 @@ def of_iso(iso: Path) -> dict | None:
 def of_disc(folder: Path) -> dict | None:
     """The version whose files were extracted into this folder."""
     system = folder / "SYSTEM.CNF"
-    version = by_boot_path(parse_boot2(system.read_bytes())) if system.is_file() else None
+    try:
+        version = by_boot_path(parse_boot2(system.read_bytes())) if system.is_file() else None
+    except DiscError:  # an extraction that a power cut or a full disk stopped: to do again
+        return None
     return version if version and (folder / version["boot_path"]).is_file() else None
 
 

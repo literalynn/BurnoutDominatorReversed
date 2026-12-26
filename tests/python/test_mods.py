@@ -64,7 +64,7 @@ class ModsTests(unittest.TestCase):
             self.assertEqual(dict(sevenzip.files(path)), FILES)
             for broken in (b"PK" + data[2:], data[:40] + bytes([data[40] ^ 1]) + data[41:], data[:-1]):
                 path.write_bytes(broken)
-                with self.assertRaises((sevenzip.ArchiveError, lzma.LZMAError)):
+                with self.assertRaises(sevenzip.ArchiveError):
                     list(sevenzip.files(path))
 
     def install(self, data: bytes, **changes) -> None:
@@ -112,6 +112,8 @@ class ModsTests(unittest.TestCase):
                 launcher_mods.turn(name, False, self.folder)
         (self.folder / "By hand" / "mod.json").write_text(json.dumps(["not", "an", "object"]), encoding="utf-8")
         self.assertEqual(launcher_mods.mods(self.folder)[0]["name"], "By hand")
+        (self.folder / "a pack").mkdir()
+        self.assertEqual(launcher_mods.mods(self.folder)[0]["id"], "a pack")  # capitals do not count in the order
 
 
 if __name__ == "__main__":

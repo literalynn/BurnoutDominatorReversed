@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import os
@@ -317,6 +318,18 @@ class LauncherTests(unittest.TestCase):
                 exits = [0]
                 self.assertTrue(app.finish_update())
                 self.assertFalse(app.finish_update())
+
+    def test_the_launcher_that_an_update_starts_builds_the_game(self):
+        class Installs(Exception):
+            pass
+        with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(launcher, "install_status", autospec=True, return_value={"ISO found": True}), \
+                mock.patch.object(launcher.Launcher, "check_updates"), mock.patch.object(launcher.Launcher, "replace_old_exe"), \
+                mock.patch.object(launcher.Launcher, "install", side_effect=Installs), \
+                mock.patch.object(launcher, "listen", return_value=mock.Mock(server_address=("127.0.0.1", 1))):
+            arguments = ["--port", "0", "--token", "token", "--session", str(Path(temp) / "session.json"), "--install"]
+            with self.assertRaises(Installs):
+                launcher.serve(launcher.parse_arguments(arguments))
 
     def test_the_one_file_downloads_the_project_next_to_itself_and_starts_its_launcher(self):
         with tempfile.TemporaryDirectory() as temp:

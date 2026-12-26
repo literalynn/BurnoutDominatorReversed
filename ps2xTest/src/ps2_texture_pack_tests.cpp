@@ -71,13 +71,18 @@ void register_ps2_texture_pack_tests()
             writeDds(mods / "a pack/94e30d971b37f631-94e30d971b37f631-00005994.dds", 16, 16, 1, 256); // not a picture
             writeDds(mods / "a pack/77-88-00005994.dds", 16, 16, 1, 256);
             writeDds(mods / "a pack/77-88-00005994-mip1.dds", 8, 8, 2, 64);
-            writeDds(mods / "b pack/77-88-00005994.dds", 16, 16, 9, 256); // the last mod wins
+            writeDds(mods / "a pack/55-66-00005994.dds", 1, 1, 1, 16);
+            writeDds(mods / "a pack/55-66-00005994-mip1.dds", 1, 1, 1, 16); // one too many
+            writeDds(mods / "B pack/77-88-00005994.DDS", 16, 16, 9, 256); // the last mod wins
+#ifdef _WIN32
+            writeDds(mods / "a pack" / (std::wstring(1, wchar_t(0xD83D)) + L".dds"), 16, 16, 1, 256); // not Unicode
+#endif
             writeDds(mods / "off pack/99-99-00005994.dds", 16, 16, 1, 256);
             std::ofstream(mods / "off pack/off");
             writeDds(mods / ".download/98-98-00005994.dds", 16, 16, 1, 256);
             {
                 ps2x::TexturePack pack(mods);
-                t.Equals(pack.size(), size_t(3), "the textures of the mods that are on");
+                t.Equals(pack.size(), size_t(4), "the textures of the mods that are on");
                 t.IsTrue(!pack.find({0x12, 0x35, 0x1994}) && !pack.find({0x99, 0x99, 0x1994}), "no other name is found");
                 t.IsTrue(pack.has(0x1994) && !pack.has(0x1995), "the formats and sizes it has");
                 if (auto *entry = pack.find({0x12, 0x34, 0x1994}))
@@ -92,6 +97,12 @@ void register_ps2_texture_pack_tests()
                     pack.load(*entry);
                     const auto loaded = wait(pack);
                     t.IsTrue(loaded.entry == entry && !loaded.image, "a file that is cut gives nothing");
+                }
+                if (auto *entry = pack.find({0x55, 0x66, 0x1994}))
+                {
+                    pack.load(*entry);
+                    const auto loaded = wait(pack);
+                    t.IsTrue(loaded.image && loaded.image->levels.size() == 1, "one pixel is the last level");
                 }
                 if (auto *entry = pack.find({0x77, 0x88, 0x1994}))
                 {
@@ -113,6 +124,15 @@ void register_ps2_texture_pack_tests()
             ps2x::makeLevels(image);
             t.IsTrue(image.levels.size() == 2 && image.levels[1].width == 4 && image.data.size() == 80 && std::memcmp(&image.data[64], red, sizeof(red)) == 0,
                      "one colour stays that colour");
+
+            const uint8_t blue[16] = {0x80, 0x80, 0, 0, 0, 0, 0, 0, 0x1f, 0x00, 0x1f, 0x00, 0, 0, 0, 0};
+            const uint8_t both[8] = {0x1d, 0x10, 0x02, 0xe8, 5, 5, 5, 5}; // from blue to red, the left half red
+            image.levels = {{8, 8, 0, 64}};
+            image.data.resize(64);
+            for (const size_t right : {16, 48})
+                std::memcpy(&image.data[right], blue, sizeof(blue));
+            ps2x::makeLevels(image);
+            t.IsTrue(image.data.size() == 80 && std::memcmp(&image.data[72], both, sizeof(both)) == 0, "red beside blue stays red and blue");
 
             image = {ps2x::TexturePackImage::Format::BGRA8, {{8, 8, 0, 256}}, std::vector<uint8_t>(256)};
             for (size_t i = 0; i < 256; ++i)
@@ -149,6 +169,71 @@ void register_ps2_texture_pack_tests()
                 differ += quick != slow;
             }
             t.Equals(differ, 0, "uploads that differ");
+        });
+
+        tc.Run("what is drawn beside a texture leaves it its name", [](TestCase &t)
+        {
+            using namespace ParallelGS;
+            // As Burnout keeps its sky: indices in the top bytes of a depth buffer's words (page 2), and their palette in
+            // the right half of a page (0) whose left half is a target.
+            std::vector<uint32_t> words(64 * 32), palette(256);
+            std::vector<uint8_t> indices;
+            for (uint32_t i = 0; i < words.size(); ++i)
+                indices.push_back(uint8_t((words[i] = i * 0x01234567u) >> 24));
+            std::vector<uint32_t> colours(256);
+            for (uint32_t i = 0; i < 256; ++i)
+                palette[((i >> 3 & 1) | (i >> 4 & 14)) * 16 + ((i & 7) | (i >> 1 & 8))] = colours[i] = i * 0x89abcdu;
+            char name[64];
+            constexpr uint32_t kBits = PSMT8H | 6 << 6 | 5 << 10;
+            std::snprintf(name, sizeof(name), "%llx-%llx-%08x.dds", static_cast<unsigned long long>(ps2x::xxh3(indices.data(), indices.size())),
+                          static_cast<unsigned long long>(ps2x::xxh3(colours.data(), 1024)), kBits);
+            const auto mods = std::filesystem::temp_directory_path() / ("bdr_mods_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            writeDds(mods / "sky" / name, 16, 16, 1, 256);
+            {
+                ps2x::TexturePack pack(mods);
+                TextureReplacement textures(pack, 4 << 20);
+                const auto send = [&](uint32_t block, uint32_t width, uint32_t height, const std::vector<uint32_t> &data) {
+                    CopyDescriptor copy = {};
+                    copy.bitbltbuf.desc.DPSM = PSMCT32;
+                    copy.bitbltbuf.desc.DBP = block;
+                    copy.bitbltbuf.desc.DBW = 1;
+                    copy.trxreg.desc.RRW = width;
+                    copy.trxreg.desc.RRH = height;
+                    copy.host_data = data.data();
+                    copy.host_data_size = copy.host_data_size_required = data.size() * 4;
+                    textures.upload(copy, {});
+                };
+                TextureDescriptor desc = {};
+                desc.tex0.desc.TBP0 = 64;
+                desc.tex0.desc.TBW = 1;
+                desc.tex0.desc.PSM = PSMT8H;
+                desc.tex0.desc.TW = 6;
+                desc.tex0.desc.TH = 5;
+                desc.samples = 1;
+                PaletteUploadDescriptor load = {};
+                load.tex0 = desc.tex0;
+                load.tex0.desc.CBP = 16;
+                const auto named = [&] {
+                    textures.load_palette(0, load);
+                    auto *entry = pack.find({ps2x::xxh3(indices.data(), indices.size()), ps2x::xxh3(colours.data(), 1024), kBits});
+                    entry->requested = false;
+                    textures.find(desc, 0);
+                    return entry->requested;
+                };
+                t.IsFalse(named(), "not before it is sent");
+                send(64, 64, 32, words);
+                send(16, 16, 16, palette);
+                t.IsTrue(named(), "as it was sent");
+                textures.draw(2, 1, PSMZ24, {0, 0, 63, 31}, false);
+                textures.draw(0, 1, PSMCT32, {0, 0, 31, 31}, true);
+                t.IsTrue(named(), "the depth below it and the target beside its palette are drawn");
+                textures.draw(0, 1, PSMCT32, {0, 0, 32, 31}, true);
+                t.IsFalse(named(), "one pixel into the palette");
+                send(16, 16, 16, palette);
+                textures.draw(1, 1, PSMCT32, {0, 40, 5, 41}, true);
+                t.IsFalse(named(), "over the sky itself");
+            }
+            std::filesystem::remove_all(mods);
         });
 #endif
     });
