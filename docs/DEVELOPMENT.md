@@ -91,4 +91,5 @@ Native test programs are built by `project.py build`: `ps2x_tests` (run it from 
 | `data/` | Ghidra function map of the game (names, addresses, sizes; no game bytes) |
 | `tests/` | Python tests of the tools, native tests of the bindings |
 | `docs/` | status, boot analysis, findings, identified SDK functions, upstream changes |
-| `Installer.bat`, `Play.bat` | Windows one-click install and launch |
+| `Launcher.pyw`, `Launcher.bat` | the launcher on Windows, without and with a console window for a moment |
+| `Installer.bat`, `Play.bat` | Windows one-click install and launch, in a console |

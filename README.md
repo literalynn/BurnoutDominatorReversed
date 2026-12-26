@@ -87,7 +87,7 @@ The first installation translates and compiles the game on your PC: 30 to 90 min
 ### Windows
 
 1. Download **[`BurnoutDominator.exe`](https://github.com/literalynn/BurnoutDominatorReversed/releases/latest/download/BurnoutDominator.exe)** into an empty folder and start it. It downloads the project into that folder, with a Python and a Git of its own (official builds, checked by SHA-256), then opens the launcher. The file is not signed: if Windows SmartScreen stops it, choose *More info*, then *Run anyway*.
-2. In the launcher, choose your ISO. Without Visual Studio, the launcher offers to download Microsoft's C++ Build Tools (the compiler and the parts of the Windows SDK the build needs, from Microsoft's servers, checked by SHA-256), CMake and Ninja into `work\toolchain`: read Microsoft's licence terms, then press **Accept the licence and download**, which goes on with the installation. Nothing is installed on the system. With Visual Studio 2022 or 2026 and *Desktop development with C++*, the launcher uses it instead: press **Generate the code and build the game**.
+2. In the launcher, choose your ISO. Without Visual Studio, the launcher offers to download Microsoft's C++ Build Tools (the compiler and the parts of the Windows SDK the build needs, from Microsoft's servers, checked by SHA-256), CMake and Ninja into `work\toolchain`: read Microsoft's licence terms, then press **Accept the licence and download**, which goes on with the installation. Nothing is installed on the system. With Visual Studio 2022 or 2026 and *Desktop development with C++*, the launcher uses it instead: press **Install**. The Play page shows the four steps and how far they are.
 3. Press **Play**.
 
 Everything stays in that one folder: the project (`source`), the game's files (`work`, with the downloaded compiler), your saves (`save`) and `settings.ini`. The folder can be moved or copied to another drive; the first update after a move builds everything again. To uninstall, delete the folder. Keep the ISO where it is: the game reads it at every launch.
@@ -106,25 +106,25 @@ Then download [`BurnoutDominator.py`](https://github.com/literalynn/BurnoutDomin
 ```bash
 git clone https://github.com/literalynn/BurnoutDominatorReversed.git
 cd BurnoutDominatorReversed
-python tools/launcher.py        # Windows: Launcher.bat
+python tools/launcher.py        # Windows: double-click Launcher.pyw
 ```
 
-The launcher then opens as a page in a browser window, and the game's files go to a work directory outside the checkout (`C:\bdr-work` on Windows, `~/bdr-work` elsewhere). Without the launcher: `python tools/install.py --iso <ISO>` (on Windows without Visual Studio it offers the C++ Build Tools download; `--download-compiler` accepts it), then `python tools/project.py run`. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) has the details.
+The launcher first opens as a page in a browser window. On Windows it builds its own window in the background as soon as there is a compiler (about a minute; Visual Studio, or the one it downloads) and opens in it from the next start. The game's files go to a work directory outside the checkout (`C:\bdr-work` on Windows, `~/bdr-work` elsewhere). Without the launcher: `python tools/install.py --iso <ISO>` (on Windows without Visual Studio it offers the C++ Build Tools download; `--download-compiler` accepts it), then `python tools/project.py run`. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) has the details.
 
 ## The launcher
 
-<img src="docs/screenshots/launcher.jpg" width="80%" alt="The launcher's Settings tab">
+<img src="docs/screenshots/launcher.jpg" width="80%" alt="The launcher's Play page">
 
 A window of its own, the same on every system ([tools/launcher/](tools/launcher/), drawn with raylib like the game), over [tools/launcher.py](tools/launcher.py), which does the work. Closing it does not stop a running game; starting it again while its window is open brings that window to the front.
 
-| Tab | |
+| Page | |
 |---|---|
-| **Play** | the ISO, the installation steps, the save profile to play with, and Play. |
-| **Console** | what the installation and the game print; no console window stays open. |
+| **Play** | one button: install, play or stop. Below it, the installation's steps, then the save profile to play with, the ISO and the build files. |
 | **Settings** | picture, sound, gamepad, keys, the game's language, the launcher's language (the game's five, English at first) and a Discord status (off by default). Changes are saved at once. |
 | **Updates** | checks GitHub, shows what a new version brings ([CHANGELOG.md](CHANGELOG.md)) and installs it, `BurnoutDominator.exe` included. |
+| **Console** | what the installation and the game print; no console window opens. |
 
-**Save profiles** each have their own memory card and save states; the first one is *Default*. They are the folders of `save` in the installation folder (in a Git checkout, they are in the work directory). *New* creates one, empty or with a copy of the saves in another folder (another installation's, for example).
+**Save profiles** each have their own memory card and save states; the first one is *Default*. They are the folders of `save` in the installation folder (in a Git checkout, they are in the work directory). **+** creates one, empty or with a copy of the saves in another folder (another installation's, for example).
 
 ## Controls
 
