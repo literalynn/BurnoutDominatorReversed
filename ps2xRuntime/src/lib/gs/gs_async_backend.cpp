@@ -9,7 +9,8 @@
 #include <utility>
 #include <vector>
 
-namespace
+// Named, not anonymous: a profile recorded in another folder knows its functions (gs_parallel_backend.cpp).
+namespace async_backend
 {
     // Runs a backend's GIF processing on a thread of its own. Calls without a result (GIF
     // packets, register writes, image data, flushes, FINISH and presentation syncs) are copied
@@ -333,6 +334,7 @@ namespace
         std::thread m_thread;
     };
 }
+using namespace async_backend;
 
 std::unique_ptr<GSRasterBackend> CreateAsyncGSBackend(std::unique_ptr<GSRasterBackend> inner)
 {

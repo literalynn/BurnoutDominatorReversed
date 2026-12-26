@@ -300,7 +300,10 @@ void main() {
         if (Has(kSnap) && snap > 1u) {
             const vec2 size = vec2(TextureSize());
             const vec2 lo = min(range.xy, range.zw), hi = max(range.xy, range.zw);
-            uv = clamp(uv, lo * size, hi * size);
+            // [Burnout] The nearest texel: anywhere in the first and last ones the GS reads (a target drawn larger has
+            // several pixels there: the first column of each strip took its neighbour's).
+            uv = p.bilinear != 0u ? clamp(uv, lo * size, hi * size)
+                                  : clamp(uv, floor(lo * size + kEdge), floor(hi * size + kEdge) + 0.99);
             const float inset = p.bilinear != 0u ? 0.5 : 0.001;
             if (p.wms == 0u && lo.x >= 0.0 && hi.x <= 1.0) uv.x = clamp(uv.x, inset, size.x - inset);
             if (p.wmt == 0u && lo.y >= 0.0 && hi.y <= 1.0) uv.y = clamp(uv.y, inset, size.y - inset);

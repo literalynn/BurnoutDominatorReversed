@@ -58,7 +58,8 @@
 
 namespace ps2host {
 
-namespace {
+// [Burnout] Named, not anonymous: a profile recorded in another folder knows its functions (gs_parallel_backend.cpp).
+namespace bridge {
 
 using gs::u8;
 using gs::u32;
@@ -1052,6 +1053,13 @@ ps2gpu::GsVertex Convert(const gs::Vertex& v, bool fst, u32 tw, u32 th) {
     return out;
 }
 
+/* [Burnout] An antialiased line (AA1). The GS draws the two pixels its position lies
+   between at each step, each by the part of it that is covered. */
+bool SmoothLine(u64 prim) { return ((prim & 7) == 1 || (prim & 7) == 2) && ((prim >> 7) & 1); }
+
+/* The most vertices Triangles gives. */
+constexpr std::size_t kMostVertices = 12;
+
 /* A primitive as triangles: sprites as two (the second vertex's colour), lines
    and points as one pixel wide quads. */
 std::size_t Triangles(const gs::Gs::DrawCall& call, bool fst, u32 tw, u32 th, ps2gpu::GsVertex* v, bool* gouraud) {
@@ -1082,6 +1090,27 @@ std::size_t Triangles(const gs::Gs::DrawCall& call, bool fst, u32 tw, u32 th, ps
     if ((type == 1 || type == 2) && call.count >= 2) {   // a line: a band one pixel across
         ps2gpu::GsVertex a = Convert(*call.vertices[0], fst, tw, th), b = Convert(*call.vertices[1], fst, tw, th);
         const bool flat = std::fabs(b.x - a.x) >= std::fabs(b.y - a.y);
+        // [Burnout] A band of two pixels whose alpha falls from the line to both edges: the
+        // coverage takes the place of an alpha of 0x80, or of any without blending (the
+        // telephone wires along the roads, which were black and hard).
+        // shortcut: a texture's alpha other than 0x80 would scale it, when a game draws such lines.
+        if (SmoothLine(call.prim)) {
+            const bool blends = (call.prim >> 6) & 1;
+            if (!*gouraud) a.r = b.r, a.g = b.g, a.b = b.b, a.a = b.a;
+            *gouraud = true;
+            const auto edge = [&](ps2gpu::GsVertex p, float by) {
+                (flat ? p.y : p.x) += by;
+                if (by != 0.0f && (p.a == 0x80 || !blends)) p.a = 0;
+                else if (!blends) p.a = 0x80;
+                return p;
+            };
+            for (int side = 0; side < 2; ++side) {
+                const float by = side ? 1.0f : -1.0f;
+                ps2gpu::GsVertex* q = v + side * 6;
+                q[0] = edge(a, 0), q[1] = edge(b, 0), q[2] = edge(a, by), q[3] = q[1], q[4] = edge(b, by), q[5] = q[2];
+            }
+            return 12;
+        }
         float& a_major = flat ? a.x : a.y;
         float& b_major = flat ? b.x : b.y;
         const float reach = b_major >= a_major ? 0.5f : -0.5f;
@@ -1472,7 +1501,7 @@ void DrawWhole(Bridge& s, const gs::Gs::DrawCall& call) {
     const bool fst = (call.prim >> 8) & 1;
     const u32 tw = 1u << std::min(Bits(c.tex0, 26, 4), 10u), th = 1u << std::min(Bits(c.tex0, 30, 4), 10u);
     // The primitive as triangles, and the pixels it can reach.
-    ps2gpu::GsVertex v[6];
+    ps2gpu::GsVertex v[kMostVertices];
     bool gouraud = (call.prim >> 3) & 1;
     const std::size_t n = Triangles(call, fst, tw, th, v, &gouraud);
     if (!n) return;
@@ -1699,7 +1728,8 @@ void DrawWhole(Bridge& s, const gs::Gs::DrawCall& call) {
     state.afail = Bits(c.test, 12, 2);
     state.date = Bits(c.test, 14, 1) != 0 && state.psm != gs::PSMCT24;
     state.datm = Bits(c.test, 15, 1);
-    state.blend = (call.prim >> 6) & 1;
+    const bool smooth_line = SmoothLine(call.prim);
+    state.blend = ((call.prim >> 6) & 1) || smooth_line;
     state.a = ps2gpu::BlendColour(std::min(2u, Bits(c.alpha, 0, 2)));
     state.b = ps2gpu::BlendColour(std::min(2u, Bits(c.alpha, 2, 2)));
     state.c = ps2gpu::BlendAlpha(std::min(2u, Bits(c.alpha, 4, 2)));
@@ -1743,6 +1773,7 @@ void DrawWhole(Bridge& s, const gs::Gs::DrawCall& call) {
     // stale, and reloaded the depth buffer (at 4x, a third of the GPU's time
     // went to moving pictures to and from its memory).
     if (state.alpha_test && state.atst == 0 && state.afail != 2) state.depth_write = false;
+    if (smooth_line) state.depth_write = false;     // [Burnout] (pixels covered in part leave no Z)
     // ZTST ALWAYS with ZMSK: the depth buffer plays no part. Burnout 3's race
     // blurs into scratch targets at its depth buffer's address with ZBUF left
     // there; treating that as a depth buffer would bring it up to date - a
@@ -1861,7 +1892,7 @@ void DrawWhole(Bridge& s, const gs::Gs::DrawCall& call) {
         zs.scissor_y1 = state.scissor_y1;
         zs.gouraud = state.gouraud;
         if (zpsm == gs::PSMZ24) zs.fbmsk = 0xFF000000u;
-        ps2gpu::GsVertex zv[6];
+        ps2gpu::GsVertex zv[kMostVertices];
         for (std::size_t i = 0; i < n; ++i) {
             zv[i] = v[i];
             zv[i].x -= float(x_offset);         // (the Z's own view: not moved with the target)
@@ -1932,7 +1963,8 @@ void RecoverLostGpu(Bridge& b) {
     b.texture_budget = 0;
 }
 
-}  // namespace
+}  // namespace bridge
+using namespace bridge;
 
 struct GpuGs::State : Bridge {};
 

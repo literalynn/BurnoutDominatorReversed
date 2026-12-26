@@ -32,7 +32,8 @@ namespace ps2_stubs
         ps2_syscalls::SifSearchModuleByName(rdram, ctx, runtime);
     }
 
-    namespace
+    // Named, not anonymous: a profile recorded in another folder knows its functions (gs_parallel_backend.cpp).
+    namespace sif_detail
     {
         struct Ps2SifDmaTransfer
         {
@@ -234,6 +235,7 @@ namespace ps2_stubs
             return true;
         }
     }
+    using namespace sif_detail;
 
     void resetSifState()
     {

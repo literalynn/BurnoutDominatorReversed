@@ -19,7 +19,8 @@
 #include <stdexcept>
 #include <utility>
 
-namespace
+// Named, not anonymous: a profile recorded in another folder knows its functions (gs_parallel_backend.cpp).
+namespace hardware_backend
 {
     constexpr size_t VramSize = 4 * 1024 * 1024;
     constexpr uint32_t kVramBlocks = VramSize / 256;
@@ -523,6 +524,7 @@ namespace
         }
     };
 }
+using namespace hardware_backend;
 
 std::unique_ptr<GSRasterBackend> CreateHardwareGSBackend(GSRegisters &registers)
 {

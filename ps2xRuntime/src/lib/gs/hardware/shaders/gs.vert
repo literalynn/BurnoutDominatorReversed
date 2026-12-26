@@ -21,7 +21,7 @@ layout(push_constant) uniform Target {
     // pixels: the first row and column of the larger picture before 0 -
     // reached by nothing that starts at 0 (a picture's whole-screen
     // overlay), they kept what was there before: a line of other pixels
-    // along the top and the left.
+    // along the top and the left. (A sprite's S and T with it: DrawTriangles.)
     float edge;
 } target;
 

@@ -4,6 +4,7 @@
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/host_settings.h"
 #ifdef PS2X_GS_PARALLEL
 #include "runtime/gs/gs_parallel_backend.h"
 #endif
@@ -2046,6 +2047,98 @@ void register_ps2_gs_tests()
                         wrong += backend->ReadVram(GS_PSM_CT32, 0, 1, x, y) != (colourAt(x, y) | (depthAt(x, y) >> 8 & 0xFFu) << 24);
                 t.Equals(wrong, 0u, "each pixel keeps its colour and has its own depth's byte");
                 t.Equals(backend->ReadVram(GS_PSM_Z24, 100u * 32u, 1, 20, 20) & 0xFFFFFFu, depthAt(20, 20), "the depth stays");
+            });
+        }
+
+        // With a larger picture, one of its pixels must not move in a copy (the fog, the glow, the display's picture): dots
+        // half a GS pixel wide, copied by a sprite from the corner on.
+        tc.Run("hardware renderer copies a larger picture pixel for pixel", [](TestCase &t)
+        {
+            ps2x::HostSettings &settings = ps2x::hostSettings();
+            const ps2x::HostSettings before = settings;
+            settings.highResolution = true;
+            settings.superSampling = 4;
+            GSRegisters regs{};
+            if (const std::unique_ptr<GSRasterBackend> backend = orNoGpu(CreateHardwareGSBackend, regs))
+            {
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+                backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                backend->Present(GSPresentationRequest{}); // (the resolution is taken after a frame)
+                std::vector<uint64_t> packet = {
+                    0ull, 0xEull, // the tag, below
+                    (10ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_FRAME_1, // (narrow ones are not made larger)
+                    300ull | (1ull << 32), GS_REG_ZBUF_1, // no depth written
+                    (63ull << 16) | (63ull << 48), GS_REG_SCISSOR_1,
+                    (1ull << 16) | (1ull << 17), GS_REG_TEST_1, // Z always passes
+                    1ull, GS_REG_PRMODECONT, // the attributes are PRIM's
+                    static_cast<uint64_t>(GS_PRIM_SPRITE), GS_REG_PRIM, 0x80C8C8C8u, GS_REG_RGBAQ,
+                };
+                for (uint64_t y = 4u << 4; y < 64u << 4; y += 8u << 4)
+                    for (uint64_t x = 4u << 4; x < 64u << 4; x += 8u << 4)
+                        packet.insert(packet.end(), {x | (y << 16), GS_REG_XYZ2, (x + 8u) | ((y + 8u) << 16), GS_REG_XYZ2});
+                packet.insert(packet.end(), {
+                    150ull | (10ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_FRAME_1,
+                    (10ull << 14) | (static_cast<uint64_t>(GS_PSM_CT32) << 20) | (6ull << 26) | (6ull << 30) | (1ull << 34) | (1ull << 35), GS_REG_TEX0_1,
+                    1ull, GS_REG_TEX1_1, // the nearest texel
+                    5ull, GS_REG_CLAMP_1,
+                    static_cast<uint64_t>(GS_PRIM_SPRITE) | (1ull << 4) | (1ull << 8), GS_REG_PRIM,
+                    8ull | (8ull << 16), GS_REG_UV, 0ull, GS_REG_XYZ2,
+                    ((64ull << 4) + 8u) | (((64ull << 4) + 8u) << 16), GS_REG_UV, (64ull << 4) | (64ull << 20), GS_REG_XYZ2});
+                packet[0] = (packet.size() / 2u - 1u) | (1ull << 15) | (1ull << 60);
+                backend->ProcessGIF(3, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                uint32_t wrong = 0u;
+                for (uint32_t y = 0; y < 64u; ++y)
+                    for (uint32_t x = 0; x < 64u; ++x)
+                        wrong += backend->ReadVram(GS_PSM_CT32, 150u * 32u, 10, x, y) != (x % 8u == 4u && y % 8u == 4u ? 0x80C8C8C8u : 0u);
+                t.Equals(wrong, 0u, "each dot is where it was");
+            }
+            settings = before;
+        });
+
+        // The telephone wires along the roads: each pixel beside the line takes the part of it that covers it.
+        for (const auto &[name, create] : kGpuBackends)
+        {
+            tc.Run(std::string(name) + " shares an antialiased line between the pixels it lies on", [create](TestCase &t)
+            {
+                GSRegisters regs{};
+                const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                if (!backend)
+                    return;
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+                backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                const auto line = [](uint64_t prim, uint64_t x0, uint64_t y0, uint64_t x1, uint64_t y1) {
+                    return std::vector<uint64_t>{prim, GS_REG_PRIM, 0x80C8C8C8u, GS_REG_RGBAQ,
+                                                 x0 | (y0 << 16) | (5ull << 32), GS_REG_XYZ2, x1 | (y1 << 16) | (5ull << 32), GS_REG_XYZ2};
+                };
+                std::vector<uint64_t> packet = {
+                    0ull, 0xEull, // the tag, below
+                    (1ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_FRAME_1,
+                    100ull | (1ull << 24), GS_REG_ZBUF_1,
+                    (63ull << 16) | (63ull << 48), GS_REG_SCISSOR_1,
+                    (1ull << 16) | (1ull << 17), GS_REG_TEST_1, // Z always passes
+                    1ull, GS_REG_PRMODECONT, // the attributes are PRIM's
+                    (1ull << 2) | (1ull << 6), GS_REG_ALPHA_1, // (Cs - Cd) * As + Cd
+                };
+                const uint64_t antialiased = static_cast<uint64_t>(GS_PRIM_LINE) | (1ull << 7), blended = 1ull << 6;
+                for (const std::vector<uint64_t> &one : {line(antialiased | blended, 4u << 4, (10u << 4) + 8u, 40u << 4, (10u << 4) + 8u), // between two rows
+                                                         line(antialiased, (50u << 4) + 4u, 4u << 4, (50u << 4) + 4u, 40u << 4)})          // a quarter past a column
+                    packet.insert(packet.end(), one.begin(), one.end());
+                packet[0] = (packet.size() / 2u - 1u) | (1ull << 15) | (1ull << 60);
+                backend->ProcessGIF(3, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                // (paraLLEl-GS sets the line up to a quarter of a pixel beside its place: the sum, not each pixel's share)
+                const auto shared = [&](uint32_t x, uint32_t y, uint32_t dx, uint32_t dy) {
+                    int sum = 0, most = 0;
+                    for (uint32_t i = 0; i < 4u; ++i)
+                    {
+                        const int red = static_cast<int>(backend->ReadVram(GS_PSM_CT32, 0, 1, x + i * dx, y + i * dy) & 0xFFu);
+                        sum += red;
+                        most = std::max(most, red);
+                    }
+                    return std::abs(sum - 200) <= 4 && most <= 160;
+                };
+                t.IsTrue(shared(20, 9, 0, 1), "a line between two rows is in both, once in all");
+                t.IsTrue(shared(49, 20, 1, 0), "so is one beside a column, blended without ABE");
+                t.Equals(backend->ReadVram(GS_PSM_Z24, 100u * 32u, 1, 20, 10) & 0xFFFFFFu, 0u, "no depth from pixels covered in part");
             });
         }
 

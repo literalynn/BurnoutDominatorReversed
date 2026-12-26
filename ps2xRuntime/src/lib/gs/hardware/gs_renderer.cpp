@@ -54,7 +54,8 @@
 
 namespace ps2gpu {
 
-namespace {
+// [Burnout] Named, not anonymous: a profile recorded in another folder knows its functions (gs_parallel_backend.cpp).
+namespace vulkan_renderer {
 
 struct PackedVertex {
     float x, y;
@@ -1688,7 +1689,6 @@ bool VulkanGsRenderer::MakeDepthPipelines() {
            VK_SUCCESS;
 }
 
-namespace {
 /* Load and store ops in two bits each (RenderPass's key; 0 is LOAD, STORE). */
 std::uint32_t LoadBits(VkAttachmentLoadOp op) {
     return op == VK_ATTACHMENT_LOAD_OP_LOAD ? 0u : op == VK_ATTACHMENT_LOAD_OP_CLEAR ? 1u
@@ -1707,7 +1707,6 @@ VkAttachmentStoreOp StoreOp(std::uint32_t bits) {
                                                 VK_ATTACHMENT_STORE_OP_NONE};
     return kOps[std::min(bits & 3, 2u)];
 }
-}  // namespace
 
 /* A render pass of one subpass drawing into colour (RGBA8, if `colour`) and
    the GS's depth-stencil. `ops`: colour's load and store in bits 0-3,
@@ -3227,6 +3226,7 @@ void VulkanGsRenderer::DrawTriangles(const GsDrawState& state, const GsVertex* v
     // pixels there, half a pixel on, and meet as one: no seam either.
     // (Not kept: a range no coordinate reaches.)
     float range[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
+    GsVertex reached[6];
     if (state.sprite && count >= 3) {
         SpriteSpan sp{};
         sp.x0 = sp.x1 = v[0].x;
@@ -3282,6 +3282,21 @@ void VulkanGsRenderer::DrawTriangles(const GsDrawState& state, const GsVertex* v
             }
             sp.vertex = first_vertex;
             sprites_.push_back(sp);
+        }
+        // [Burnout] The texture coordinates half a pixel out where gs.vert moves the place there (its `edge`): the
+        // place moved alone stretched the texture, and the upper half of each picture copied from another (the fog,
+        // the glow, the display's) lay a row of the larger picture off.
+        if (!state.reduces && (sp.x0 <= 0.0f || sp.y0 <= 0.0f) && count <= std::size(reached) &&
+            ScaleOf(state.width) > 1) {
+            const float ds = sp.x1 > sp.x0 ? 0.5f * (sp.s1 - sp.s0) / (sp.x1 - sp.x0) : 0.0f;
+            const float dt = sp.y1 > sp.y0 ? 0.5f * (sp.t1 - sp.t0) / (sp.y1 - sp.y0) : 0.0f;
+            for (std::size_t i = 0; i < count; ++i) {
+                GsVertex& m = reached[i] = v[i];
+                const float q = m.q != 0.0f ? m.q : 1.0f;
+                if (m.x <= 0.0f) m.s -= ds * q;
+                if (m.y <= 0.0f) m.t -= dt * q;
+            }
+            v = reached;
         }
     }
     const bool flat = scale_ > 1 && state.textured && !state.sprite && !state.texture_target && count == 3 &&
@@ -3949,7 +3964,8 @@ VulkanGsRenderer::~VulkanGsRenderer() {
     }
 }
 
-}  // namespace
+}  // namespace vulkan_renderer
+using namespace vulkan_renderer;
 
 std::uint64_t GpuBusyNanoseconds() { return g_gpu_ns.load(); }
 

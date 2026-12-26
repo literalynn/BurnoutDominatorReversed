@@ -2,6 +2,23 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The profile recorded again, with the fast engine's names (December 26, 2026)
+
+- `ps2xRuntime/src/lib/gs/hardware/gpu_bridge.cpp`, `gs_renderer.cpp`, `threaded_renderer.cpp`, `src/lib/gs/gs_hardware_backend.cpp`, `gs_async_backend.cpp`, `src/lib/Kernel/Stubs/SIF.cpp`: their inner functions are in named namespaces, as in the VIF1 interpreter. In an anonymous one, a player's build knew none of the fast engine's functions in the profile.
+- Outside the upstream tree, `data/clang.profdata`: recorded from this code, with a race at 4 samples on the fast engine added to the scenes. On the fast engine a race takes 3.5 % less time at 1 sample and 5 % less at 4. `cmake/ClangRelease.cmake`: another profile compiles everything again. The compile command held only its path, so the files that had not changed kept the old one, and the linker refused the mix.
+
+## The fast engine's copies in their place (December 26, 2026)
+
+- `ps2xRuntime/src/lib/gs/hardware/gs_renderer.cpp`: with a larger picture, the vertex shader moves what starts at the picture's top or left edge half a pixel out, so that the first row and column are drawn. The texture coordinates stayed: a sprite copying the whole picture was stretched, and read a row too far down in its upper half (two at 16 samples). The race's fog, whose alpha is copied so, lay off its picture: dark and light dots along the trees. A sprite's coordinates now go out with it.
+- `shaders/gs.frag`: a sprite that reads the nearest texel may read all of the larger picture's pixels in the first and last texels the GS reads. It was held to one of them, and the first column of each 32 pixel strip took its neighbour's.
+- `ps2xTest/src/ps2_gs_tests.cpp`: a larger picture copied pixel for pixel. At 1 sample the pictures of six scenes are the same bit for bit.
+
+## The fast engine's antialiased lines (December 26, 2026)
+
+- `ps2xRuntime/src/lib/gs/hardware/gpu_bridge.cpp`: a line with AA1 is a band two pixels wide whose alpha falls from the line to both edges, blended, without depth, as in paraLLEl-GS. The telephone wires of the tracks were drawn as plain lines, black and hard. The antialiased edges of triangles are still not drawn: the recorded races have none.
+- `ps2xTest/src/ps2_gs_tests.cpp`: the coverage on both engines.
+- Looked at and left as it is: the fast engine's races are about 3 levels of 255 darker. It cuts each step of a bilinear sample to a whole number (as the GS, says its author; not checked against a console), paraLLEl-GS does not, and the race's blur adds the difference up.
+
 ## The fast engine's fog in one copy (December 26, 2026)
 
 - `ps2xRuntime/src/lib/gs/hardware/gpu_bridge.cpp`: for its fog, a race copies the second byte of the depth into the picture's alpha, with 40 sprites through a 16-bit view. The engine has a direct way for that (`Shuffle`, written for Burnout 3), but it asked for ZMSK, and Burnout Dominator keeps the depth unwritten with an alpha test that never passes. Each frame wrote the depth buffer and the picture to local memory, decoded a 1024x1024 texture and loaded the picture back twice.

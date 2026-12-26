@@ -29,7 +29,8 @@
 
 namespace ps2gpu {
 
-namespace {
+// [Burnout] Named, not anonymous: a profile recorded in another folder knows its functions (gs_parallel_backend.cpp).
+namespace threaded_renderer {
 
 /* A chunk of the queue: bytes appended, never zeroed first (a vector's
    resize filled each primitive's bytes before they were copied in - its
@@ -558,7 +559,8 @@ private:
     std::thread thread_;
 };
 
-}  // namespace
+}  // namespace threaded_renderer
+using namespace threaded_renderer;
 
 std::unique_ptr<GsRenderer> MakeThreadedGsRenderer(std::unique_ptr<GsRenderer> inner) {
     if (!inner) return inner;
