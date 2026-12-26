@@ -11,11 +11,11 @@
 
 <img src="docs/screenshots/banner.jpg" width="100%" alt="A yellow supercar speeding down a mountain road">
 
-[Install](#install) · [Controls](#controls) · [Settings](#settings) · [Questions and problems](#questions-and-problems) · [How it works](#how-it-works) · [What's new](CHANGELOG.md)
+[Install](#install) · [Controls](#controls) · [Settings](#settings) · [Mods](#mods) · [Questions and problems](#questions-and-problems) · [How it works](#how-it-works) · [What's new](CHANGELOG.md)
 
 </div>
 
-The game's PS2 code is translated into C++ and compiled on your PC. You get a normal program that plays the whole game, from the opening videos to the last World Tour event, with more frames, a sharper picture and a wider view than the console.
+The game's PS2 code is translated into C++ and compiled on your PC. You get a normal program that plays the whole game, from the opening videos to the last World Tour event, with more frames, a sharper picture, a wider view and, if you like, HD textures.
 
 > [!IMPORTANT]
 > **You need your own disc image (ISO) of the game**: the European (`SLES-54627`), American (`SLUS-21596`), Japanese (`SLPM-66739`), Asian (`SLAJ-25094`) or Korean (`SLKA-25260`) release. No game data is distributed here: the game is built on your PC, from your disc.
@@ -26,9 +26,9 @@ The game's PS2 code is translated into C++ and compiled on your PC. You get a no
 - **60 frames a second or more**: 120, 144, 240, up to 1000, or as many as your PC can draw. The game really computes each frame, at its original speed; nothing is interpolated.
 - **A sharper picture**: two or four times the PS2's resolution, smooth edges, a smooth HUD.
 - **Real 16:9**: the game draws a wider view, and the display of a race keeps its proportions. The field of view can be widened further.
+- **HD textures in one click**, and other [mods](#mods): texture packs made for the PCSX2 emulator work here.
 - **Your controller**: Xbox, PlayStation and most other gamepads, with vibration and buttons you can rearrange, or keyboard and mouse. The game shows the buttons of the device you use. The triggers can accelerate and brake as far as you press them, which the PS2 game never did.
 - **Comforts**: save states (keep any moment of the game and go back to it), separate save profiles, faster loading screens, videos you can skip.
-- **Mods**: texture packs made for the PCSX2 emulator work here. The launcher downloads one for you.
 - **One file to install**, with a launcher that builds the game, starts it and keeps it up to date.
 
 <table>
@@ -53,14 +53,14 @@ The game's PS2 code is translated into C++ and compiled on your PC. You get a no
 | **System** | Windows 10 or 11 (64-bit), or Linux (x86-64). There is no macOS or Android version. |
 | **Processor** | On Windows, one with AVX2: Intel since 2013, AMD since 2015. The speed of a single core matters most. |
 | **Graphics** | A card or an integrated chip with up-to-date Vulkan drivers. |
-| **Memory** | 16 GB to build the game: a few files take up to 8 GB each to compile. |
-| **Disk** | 15 GB free for the installation, which takes about 8 GB once done. The ISO (4.7 GB) comes on top: the game reads it each time it runs. |
+| **Memory** | 16 GB. With less, the game is built with fewer files at once. On Linux, some of them can take several GB each. |
+| **Disk** | 12 GB free for the installation, which takes 4 to 5 GB once done, plus 1.2 GB for the HD textures. The ISO (up to 4.7 GB) comes on top: the game reads it each time it runs. |
 
 What the development PC (Ryzen 7 9800X3D) can compute in a race when nothing limits it. The game itself stops at 60 until you raise *Frame rate*:
 
 | Graphics | Settings | Frames a second |
 |---|---|---|
-| GeForce RTX 5090 | the default ones | about 380 |
+| GeForce RTX 5090 | the default ones | about 450 |
 | The processor's integrated Radeon (2 compute units) | the PS2's resolution | about 70 |
 | The same integrated Radeon | the PS2's resolution, *Graphics engine* on *Fast* | about 140 |
 
@@ -105,13 +105,13 @@ Linux is built automatically for every change and played by contributors, but te
 
 | Page | |
 |---|---|
-| **Play** | One button to install, play or stop. Below it, your save profile, the ISO and the build files. |
-| **Settings** | All the game's settings, once the game has been started a first time, plus the launcher's language and a Discord status. |
+| **Play** | One button to install, play or stop. Below it, your save profile, the ISO and the build files. On Windows, when something that builds the game is missing, *System components* lists it and installs it with one button. |
+| **Settings** | All the game's settings, once the game has been started a first time, plus a Discord status and the launcher's language: English, French, German, Spanish, Italian or Japanese. |
 | **Mods** | HD textures to download with one button, and each mod on or off ([more](#mods)). |
 | **Updates** | New versions and what they change. |
 | **Console** | What the installation and the game print, for when something goes wrong. |
 
-A **save profile** has its own memory card and save states. **+** creates one, empty or with a copy of saves you already have. **Free up disk space** deletes the build files (4 to 5 GB): the game still plays, but the next update builds it all again.
+A **save profile** has its own memory card and save states. **+** creates one, empty or with a copy of saves you already have. **Free up disk space** deletes the build files (1 to 5 GB): the game still plays, but the next update builds it all again.
 
 Closing the launcher does not stop the game.
 
@@ -124,14 +124,19 @@ Closing the launcher does not stop the game.
 | Boost, Impact Time | Left Ctrl | RB | R1 |
 | Steer, move in menus | A · D · S · arrows · mouse wheel | D-pad, left stick | D-pad, left stick |
 | Back | V · Escape (while driving, it asks to quit) · right click | Y | △ |
-| ○ | C · keypad 1 | B | ○ |
-| L1 · L2 · R2 | Left Shift · E · Q | LB · LT · RT | L1 · L2 · R2 |
+| Horn (○) | C · keypad 1 | B | ○ |
+| Look back (L1) · next song (L2) · R2 | Left Shift · E · Q | LB · LT · RT | L1 · L2 · R2 |
 | Start · Select | Enter · Tab | Start · Back | Options · Share |
 | Skip a video | hold Enter | hold Start | hold Options |
 
 On the Japanese, Asian and Korean discs, the game's menus use ○ (C, keypad 1, B) to select and ✕ (W, left click, A) to go back. In the F1 menu, this changes the gamepad's buttons only.
 
-To drive with the triggers, turn on *Pressure-sensitive triggers*: the right one accelerates and the left one brakes, as far as you press them. The other buttons keep their use. Any button of the gamepad can take the place of another, in F1 > *Controls > Gamepad buttons* or in the launcher's *Settings > Gamepad buttons*.
+Any button of the gamepad can take the place of another, in F1 > *Controls > Gamepad buttons* or in the launcher's *Settings > Gamepad buttons*.
+
+**To drive with the triggers**, first choose *Type B* in the game's own *Driver Details > Settings > Controls*: A (✕) then boosts and X (□) looks back. Then pick one:
+
+- **As far as you press them**: turn on *Pressure-sensitive triggers* in F1 > *Controls*. The right one accelerates and the left one brakes. While it is on, L2 and R2 cannot be moved to another button.
+- **The layout of the Xbox versions**: in *Gamepad buttons*, set R1 to RT, L1 to LT, then L2 to RB, in this order. The right trigger accelerates, the left one brakes and RB plays the next song.
 
 | Key | |
 |---|---|
@@ -148,12 +153,13 @@ The names below are the launcher's. In the F1 menu, *Samples per pixel* and *Hig
 
 | You want | Set |
 |---|---|
-| More frames a second | *Frame rate* on the hertz (Hz) of your screen, 144 for example |
+| More frames a second | *Frame rate* on the hertz (Hz) of your screen, 144 for example, or on *Unlimited* |
 | A faster game on a small graphics chip | *Graphics engine* on *Fast*, *Samples per pixel* on 1, then start the game again |
 | The sharpest picture | *Samples per pixel* on 16, *High resolution* on |
 | The picture of the PS2 | *Picture shape* on 4:3, *Samples per pixel* on 1, *High resolution* off, *Graphics engine* on *Accurate*, *Smooth crashes* off |
 | To see more of the road | *Field of view* on 100 to 120, *Detail distance* on 200% or 400% |
 | A clearer picture at speed | *Motion blur* off |
+| Sharper cars, roads and menus | the [HD textures](#mods) |
 
 <details>
 <summary><b>Every setting of <code>settings.ini</code></b></summary>
@@ -226,11 +232,19 @@ The file is in the installation folder (in a Git copy, at the root of the reposi
 
 ## Mods
 
-The launcher's *Mods* page lists what is in the `mods` folder, next to `settings.ini`, and turns each mod on or off. A change applies the next time the game starts.
+Mods change the game's looks. The launcher's *Mods* page downloads some, and turns each one on or off. A change applies the next time the game starts.
 
-- **HD textures** by Panda_Venom, a pack made for PCSX2: one button downloads it from its author's page (434 MB), checks it and puts it in place. Cars, tracks and menus are redrawn at four times the detail.
-- **Another texture pack for PCSX2**: put its folder in `mods`. Its images must be `.dds` files; those of another release of the game work where the textures are the same.
+<img src="docs/screenshots/mods.jpg" width="80%" alt="The launcher's Mods page">
+
+- **HD textures**, by Panda_Venom, a pack made for PCSX2: press **Download**. The launcher gets it (434 MB), checks it and puts it in place. Cars, tracks, the sky and the menus get up to four times finer textures, with both graphics engines.
+- **Another texture pack made for PCSX2**: press **Open the folder** and put the pack's folder there. Its images must be `.dds` files. A pack made for another version of the game works where the textures are the same.
 - **Your own**: [mods/README.md](mods/README.md) says what a mod holds.
+
+The folder is `mods`, next to `settings.ini`. To remove a mod, delete its folder there.
+
+| The PS2's textures | HD textures |
+|---|---|
+| <img src="docs/screenshots/textures-ps2.jpg" alt="The back of a car, the road, trees and a street sign, with the PS2's textures"> | <img src="docs/screenshots/textures-hd.jpg" alt="The same with the HD textures: the licence plate, the road and the leaves are sharper"> |
 
 ## Questions and problems
 
@@ -260,7 +274,8 @@ The launcher's *Mods* page lists what is in the `mods` folder, next to `settings
 - The game's speed can vary briefly on some PCs.
 - In 16:9, the menus and the results are still stretched.
 - At two and four times the resolution, a faint line can show where a menu picture is made of several pieces.
-- A save state keeps the picture shape (4:3 or 16:9) it was made with.
+- A save state keeps the picture shape (4:3 or 16:9) it was made with. Just after loading one, a texture can have wrong colours for an instant.
+- With the HD textures, a few textures of a race stay the PS2's.
 - The *Fast* graphics engine has not been tried on Intel chips or on Linux.
 
 To report another one, open an [issue](https://github.com/literalynn/BurnoutDominatorReversed/issues) with what you saw, your processor and graphics card, and the files of `work/marks` in a `.zip` (press **F9** when it happens; GitHub refuses a save state without the `.zip`). Never attach the ISO or game files.
