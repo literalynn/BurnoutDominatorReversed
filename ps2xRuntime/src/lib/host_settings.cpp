@@ -67,6 +67,21 @@ namespace ps2x
             out = inputs;
             return true;
         }
+
+        std::string lowerCase(std::string text)
+        {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            return text;
+        }
+
+        bool parseGamepad(const std::string &value, int &out)
+        {
+            for (size_t i = 0; i < gamepadButtonNames().size(); ++i)
+                if (lowerCase(value) == lowerCase(gamepadButtonNames()[i]))
+                    return out = int(i), true;
+            return false;
+        }
+
         std::string trim(const std::string &text)
         {
             const size_t begin = text.find_first_not_of(" \t\r");
@@ -77,8 +92,7 @@ namespace ps2x
 
         bool parseBool(const std::string &value, bool &out)
         {
-            std::string lower = value;
-            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            const std::string lower = lowerCase(value);
             if (lower == "1" || lower == "true" || lower == "yes" || lower == "on")
                 return out = true, true;
             if (lower == "0" || lower == "false" || lower == "no" || lower == "off")
@@ -160,8 +174,17 @@ namespace ps2x
                 return parseBool(value, s.keepSpeed);
             if (key == "vibration")
                 return parseBool(value, s.vibration);
-            if (key == "swap_triggers")
-                return parseBool(value, s.swapTriggers);
+            if (key == "analog_triggers")
+                return parseBool(value, s.analogTriggers);
+            if (key == "swap_triggers") // 1.7.0's: now two of the gamepad's buttons
+            {
+                bool swap = false;
+                if (!parseBool(value, swap))
+                    return false;
+                if (swap)
+                    s.assignGamepad(8, 10), s.assignGamepad(9, 11); // L1 is LT, R1 is RT
+                return true;
+            }
             if (key == "stick_deadzone")
             {
                 int percent = 0;
@@ -174,7 +197,7 @@ namespace ps2x
                        (s.buttonPrompts = value, true);
             if (key == "language")
                 return (value == "english" || value == "french" || value == "german" || value == "spanish" ||
-                        value == "italian") &&
+                        value == "italian" || value == "japanese") &&
                        (s.language = value, true);
             if (key == "volume")
                 return parseInt(value, 0, 100, s.volume);
@@ -189,8 +212,30 @@ namespace ps2x
             for (size_t i = 0; i < s.keys.size(); ++i)
                 if (key == std::string("key_") + padButtonNames()[i])
                     return parseKeys(value, s.keys[i]);
+            for (size_t i = 0; i < s.gamepad.size(); ++i)
+                if (key == std::string("pad_") + padButtonNames()[i])
+                    return parseGamepad(value, s.gamepad[i]);
             return false;
         }
+    }
+
+    void HostSettings::assignGamepad(size_t button, int input)
+    {
+        for (int &other : gamepad)
+            if (other == input)
+                other = gamepad[button];
+        gamepad[button] = input;
+    }
+
+    uint32_t mapGamepad(uint32_t buttons)
+    {
+        const std::array<int, 16> &gamepad = hostSettings().gamepad;
+        if (hostSettings().analogTriggers)
+            buttons &= ~(1u << 10 | 1u << 11); // LT and RT
+        uint32_t pressed = 0u;
+        for (size_t i = 0; i < gamepad.size(); ++i)
+            pressed |= (buttons >> gamepad[i] & 1u) << i;
+        return pressed;
     }
 
     std::array<std::array<int, 3>, 16> HostSettings::defaultKeys()
@@ -208,6 +253,13 @@ namespace ps2x
         static const std::array<const char *, 16> names = {"up", "down", "left", "right", "cross", "circle",
                                                            "square", "triangle", "l1", "r1", "l2", "r2",
                                                            "start", "select", "l3", "r3"};
+        return names;
+    }
+
+    const std::array<const char *, 16> &gamepadButtonNames()
+    {
+        static const std::array<const char *, 16> names = {"Up", "Down", "Left", "Right", "A", "B", "X", "Y",
+                                                           "LB", "RB", "LT", "RT", "Start", "Back", "LS", "RS"};
         return names;
     }
 
@@ -352,15 +404,16 @@ namespace ps2x
                 "gamepad_mappings = " << s.gamepadMappings << "\n"
                 "# vibration passes the game's pad vibration on to the gamepad.\n"
                 "vibration = " << (s.vibration ? "true" : "false") << "\n"
-                "# swap_triggers makes the triggers R1 and L1, and the shoulder buttons R2 and L2. With the\n"
-                "# game's controls Type B, the right trigger then accelerates and the left one brakes.\n"
-                "swap_triggers = " << (s.swapTriggers ? "true" : "false") << "\n"
+                "# analog_triggers: the right trigger accelerates and the left one brakes, as far as they are\n"
+                "# pressed, and they press no PS2 button. The PS2 game takes any press of its buttons for a full one.\n"
+                "analog_triggers = " << (s.analogTriggers ? "true" : "false") << "\n"
                 "# button_prompts draws the game's button symbols for a device: auto (the one you pressed\n"
                 "# something on last, which changes as you play), playstation, xbox or keyboard (the first\n"
                 "# key bound to each button).\n"
                 "button_prompts = " << s.buttonPrompts << "\n"
                 "\n"
-                "# The game's language: english, french, german, spanish or italian. The console tells the game\n"
+                "# The game's language: english, french, german, spanish or italian on the European disc, the disc's\n"
+                "# own on the others (english or japanese). The console tells the game\n"
                 "# its language, which the game reads once, when it starts: a change applies from the game's next\n"
                 "# start, and a save state keeps the language it was saved with.\n"
                 "language = " << s.language << "\n"
@@ -382,6 +435,12 @@ namespace ps2x
                 "# F1 opens the settings menu, which also changes them.\n";
         for (size_t i = 0; i < s.keys.size(); ++i)
             file << "key_" << padButtonNames()[i] << " = " << keysValue(s.keys[i]) << '\n';
+        file << "\n"
+                "# The gamepad's button for each PS2 button, by its Xbox name: Up, Down, Left, Right, A, B, X, Y,\n"
+                "# LB, RB, LT, RT, Start, Back, LS, RS. On a PlayStation pad A, B, X and Y are cross, circle,\n"
+                "# square and triangle, and LB to RT are L1, R1, L2 and R2.\n";
+        for (size_t i = 0; i < s.gamepad.size(); ++i)
+            file << "pad_" << padButtonNames()[i] << " = " << gamepadButtonNames()[size_t(s.gamepad[i])] << '\n';
         return static_cast<bool>(file);
     }
 }

@@ -21,12 +21,14 @@ import discord_presence
 import install
 import launcher_desktop as desktop
 from launcher_server import BUILD
-from launcher_settings import LANGUAGES, apply_settings, default_settings, parse_settings, settings_table, translate
+from launcher_settings import (LANGUAGES, apply_settings, current_settings, default_settings, parse_settings, settings_table,
+                               swap_buttons, translate)
 import launcher_updates as updates
 import launcher_window
 import portable_toolchain
 import processes
 from project import DEFAULT_PROFILE, PROFILE_NAME, adopt_saves, profile_dir, profiles_root, settings_file
+import versions
 
 SETTINGS = settings_file()
 # The Discord application whose name a player's Discord profile shows while the game runs (Settings > Discord status):
@@ -48,11 +50,11 @@ def work_dir() -> Path:
     return install.choose_work_dir(None, dict(os.environ), ROOT, Path.home())[0]
 
 
-def install_status(work: Path, lock: dict) -> dict[str, bool]:
+def install_status(work: Path) -> dict[str, bool]:
     """Whether each step of the installation is done."""
     local, iso = work / "local", install.recorded_iso(work / "local")
     return dict(zip(STEPS, (bool(iso and iso.is_file()),
-                            (local / "disc" / lock["boot_path"]).is_file(),
+                            versions.of_disc(local / "disc") is not None,
                             (work / "generated" / "generation.json").is_file(),
                             install.find_game(work / "build") is not None)))
 
@@ -121,7 +123,6 @@ class Launcher:
     """The state behind the page and the window. Worker threads change it under `changed` and notify the event streams."""
 
     def __init__(self, token: str | None = None) -> None:
-        self.project = install.read_json(ROOT / "project.json")
         self.work = work_dir()
         self.local = self.work / "local"
         self.root = profiles_root()  # <folder>/save in a portable installation, None in a Git checkout
@@ -227,11 +228,14 @@ class Launcher:
 
     def settings(self) -> list[dict]:
         """The lines of settings.ini, and the launcher's own settings."""
-        items = parse_settings(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.is_file() else []
+        items = parse_settings(current_settings(SETTINGS.read_text(encoding="utf-8"))) if SETTINGS.is_file() else []
         # A setting newer than the player's settings.ini (the game writes the file only when F1 changes something) shows
         # with the game's default, and saving it adds its line. Without the file (before the game's first start), none.
         if present := {item["key"] for item in items if "key" in item}:
             items += [item for item in default_settings() if item["key"] not in present]
+        for item in items:  # a language the disc lacks is its first one in the game
+            if item.get("key") == "language" and (spoken := versions.languages(self.local / "disc")) and item["value"] not in spoken:
+                item["value"] = spoken[0]
         # The launcher's own are kept in launcher.json: the game reports the keys of settings.ini it does not know.
         items.append({"key": "launcher_language", "value": LANGUAGES[self.language()]["name"], "launcher": True})
         if self.presence:
@@ -250,7 +254,7 @@ class Launcher:
     def state(self) -> dict:
         """What the page and the window show, in the launcher's language; `text` translates their own words."""
         words = self.words()
-        steps, job = install_status(self.work, self.project), self.job or Job("")
+        steps, job = install_status(self.work), self.job or Job("")
 
         def say(text: str) -> str:
             return translate(text, words)
@@ -268,7 +272,7 @@ class Launcher:
             "playing": job.title == "Game", "failure": {key: say(text) for key, text in self.failure.items()},
             "profiles": self.profiles(), "profile": self.profile(), "saves": str(self.root or ""),
             "settings": self.settings(), "settings_stamp": SETTINGS.stat().st_mtime_ns if SETTINGS.is_file() else 0,
-            "table": settings_table(words), "language": self.language(), "text": words,
+            "table": settings_table(words, versions.languages(self.local / "disc")), "language": self.language(), "text": words,
             "version": updates.installed_version(), "changelog": updates.changelog_entries(updates.installed_changelog()),
             "updates": self.updates | {"note": say(self.updates["note"]),
                                        "new": [[words.get(text, text) for text in entry] for entry in self.updates["new"]]},
@@ -353,7 +357,7 @@ class Launcher:
 
     def finish_update(self) -> bool:
         """Build the game an update left behind, once: an installation that failed or was stopped waits for the player."""
-        if not self.update_unfinished() or not install_status(self.work, self.project)["ISO found"]:
+        if not self.update_unfinished() or not install_status(self.work)["ISO found"]:
             return False  # without its disc the page asks for it, and Install builds the new game
         if self.saved().get("tried") != updates.installed_version():
             self.install()
@@ -444,7 +448,8 @@ class Launcher:
             if own:
                 self.remember(**own)
             if clean and SETTINGS.is_file():
-                SETTINGS.write_text(apply_settings(SETTINGS.read_text(encoding="utf-8"), clean), encoding="utf-8")
+                clean = swap_buttons(clean, self.settings())
+                SETTINGS.write_text(apply_settings(current_settings(SETTINGS.read_text(encoding="utf-8")), clean), encoding="utf-8")
         if own:
             self.show_presence()
             self.touch()  # every open window draws itself again, in the new language
@@ -492,7 +497,7 @@ class Launcher:
             self.end(job, success)
 
     def updated(self) -> None:
-        self.restart = ["--install"] if install_status(self.work, self.project)["ISO found"] else []
+        self.restart = ["--install"] if install_status(self.work)["ISO found"] else []
 
     def replace_old_exe(self) -> None:
         """A BurnoutDominator.exe from before the launcher had a window of its own started this version: put this

@@ -8,6 +8,7 @@
 #include "../../src/burnout_frame_rate.h"
 #include "../../src/burnout_hud.h"
 #include "../../src/burnout_menu_art.h"
+#include "../../src/burnout_pedals.h"
 #include "../../src/burnout_scene.h"
 #include "../../src/burnout_texts.h"
 #include "game_overrides.h"
@@ -17,6 +18,7 @@
 #include "runtime/gs/ps2_gs_psmct32.h"
 #include "runtime/gs/ps2_gs_psmt4.h"
 #include "runtime/gs/ps2_gs_psmt8.h"
+#include "runtime/gamepad_rumble.h"
 #include "runtime/host_settings.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/vblank_rate.h"
@@ -34,6 +36,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -127,6 +130,19 @@ void testBindings() {
         check(g_ps2RecompiledFunctionTable[expected.address >> 2] == expected.handler,
               std::string(expected.name) + " is not bound to its runtime handler");
     }
+
+    // The Japanese executable has them at the same addresses, the Asian one in another order.
+    for (const auto& [elfName, crc32, asia] : {std::tuple{"SLPM_667.39", 0x1BECCD76u, false}, std::tuple{"SLAJ_250.94", 0x3FD6512Bu, true}}) {
+        std::fill(g_ps2RecompiledFunctionTable + (0x00100000 >> 2), g_ps2RecompiledFunctionTable + (0x003BEB30 >> 2), nullptr);
+        ps2_game_overrides::applyMatching(*runtime, std::string("disc/") + elfName, kEntry, crc32, true);
+        for (const Expected& expected : kExpected) {
+            uint32_t address = expected.address;
+            if (asia && address >= 0x003B47E8) address -= 76944;      // libmc
+            else if (asia && address >= 0x003ACBC0) address += 7808;  // libsif, fileio, iopheap, loadfile
+            check(g_ps2RecompiledFunctionTable[address >> 2] == expected.handler,
+                  std::string(expected.name) + " is not bound in " + elfName);
+        }
+    }
 }
 
 void testRomVersion() {
@@ -139,7 +155,7 @@ void testRomVersion() {
     const auto runtime = std::make_unique<PS2Runtime>();
     std::string error;
     check(runtime->romDevice().configure({kElfName, kEntry, kElfCrc32}, &error), "ROM0 configure: " + error);
-    check(runtime->romDevice().activeProfile() == "burnout-dominator-pal", "Burnout ROM0 profile not selected");
+    check(runtime->romDevice().activeProfile() == "burnout-dominator-SLES_546.27", "Burnout ROM0 profile not selected");
 
     std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0xA5);
     constexpr uint32_t kPath = 0x1000, kBuffer = 0x2000;
@@ -310,6 +326,50 @@ void testFrameRate() {
     ps2x::setVBlankRate(0);
     for (const uint32_t address : {kSetRate, kSetStep, kCamera, kPowf, kMenuBox, kVBlankCount})
         g_ps2RecompiledFunctionTable[address >> 2] = nullptr;
+}
+
+// The triggers as pedals: src/burnout_pedals.cpp.
+void testPedals() {
+    constexpr uint32_t kAccelerator = 0x214FC8, kBrake = 0x215090, kDrive = 0x27D748;
+    constexpr uint32_t kControls = 0x200000, kCar = 0x210000, kReturn = 0x279E00;
+    const auto runtime = std::make_unique<PS2Runtime>();
+    for (const uint32_t address : {kAccelerator, kBrake, kDrive})
+        runtime->registerFunction(address, [](uint8_t*, R5900Context* ctx, PS2Runtime*) {
+            ctx->f[0] = 0.75f; // the game's own reading
+            ctx->pc = getRegU32(ctx, 31);
+        });
+    burnout::installPedals(*runtime);
+    std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0);
+    R5900Context ctx{};
+    const auto call = [&](uint32_t address, uint32_t a0) {
+        ctx.pc = 0;
+        setReg(ctx, 4, a0);
+        setReg(ctx, 31, kReturn);
+        g_ps2RecompiledFunctionTable[address >> 2](rdram.data(), &ctx, runtime.get());
+        check(ctx.pc == kReturn, "a pedal returns to the game");
+        return ctx.f[0];
+    };
+    const auto put = [&](uint32_t address, float value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); };
+    const auto get = [&](uint32_t address) { float value = 0.0f; std::memcpy(&value, rdram.data() + address, sizeof(value)); return value; };
+    put(0x4915C0, 12.5f);
+    ps2x::triggerPedals() = {};
+    check(call(kAccelerator, kControls) == 0.75f && call(kBrake, kControls) == 0.75f, "without a trigger the game reads its buttons");
+    put(kCar + 0x13A4, 0.75f);
+    put(kCar + 0x138C, 1.0f);
+    call(kDrive, kCar);
+    check(get(kCar + 0x138C) == 1.0f && get(kControls + 0x164) == 0.0f, "and its throttle stands");
+    ps2x::triggerPedals() = {0.5f, 0.25f};
+    check(call(kAccelerator, kControls) == 0.5f && call(kBrake, kControls) == 0.25f, "the triggers are the pedals");
+    check(get(kControls + 0x164) == 12.5f, "and an input of the player");
+    call(kDrive, kCar);
+    check(get(kCar + 0x138C) == 1.0f, "another car keeps its throttle");
+    put(kCar + 0x13A4, 0.5f);
+    call(kDrive, kCar);
+    check(get(kCar + 0x138C) == 0.5f, "the player's throttle is what the trigger asks for");
+    put(kCar + 0x138C, 1.0f);
+    call(kDrive, kCar);
+    check(get(kCar + 0x138C) == 1.0f, "once, whatever the cars that follow");
+    ps2x::triggerPedals() = {};
 }
 
 // Stand-in for the game functions wrapped by src/burnout_scene.cpp: what they find when they run.
@@ -765,7 +825,7 @@ void testButtonPrompts() {
 
     // With the triggers as R1 and L1, the game's R1 shows the trigger's name, on a PlayStation pad too.
     burnout::PromptStyle xboxTriggers = xbox, playStationTriggers = playStation;
-    xboxTriggers.swapTriggers = playStationTriggers.swapTriggers = true;
+    xboxTriggers.inputs = playStationTriggers.inputs = {4, 5, 6, 7, 10, 11, 8, 9};
     const auto drawn = [](burnout::PromptTexture texture, const burnout::PromptStyle& style) {
         return burnout::ButtonPrompts::draw(texture, style).levels[0];
     };
@@ -778,6 +838,16 @@ void testButtonPrompts() {
     size = uint32_t(texelPacket.size());
     check(swappedPad.filter(1, texelPacket.data(), size, playStationTriggers) == texelPacket.data(),
           "a PlayStation pad with swapped triggers keeps the game's cross");
+    burnout::PromptStyle circled = playStation;
+    std::swap(circled.inputs[0], circled.inputs[1]);
+    burnout::ButtonPrompts circledPad(known);
+    size = uint32_t(texelPacket.size());
+    check(circledPad.filter(1, texelPacket.data(), size, circled) != texelPacket.data() &&
+              drawn(burnout::PromptTexture::MenuCross, circled) == drawn(burnout::PromptTexture::MenuCircle, playStation),
+          "a PlayStation pad whose circle presses cross shows a circle");
+    check(burnout::gamepadLabel(12, false, true) == "ST" && burnout::gamepadLabel(13, true, false) == "SELECT" &&
+              burnout::gamepadLabel(11, false, false) == "RT" && burnout::gamepadLabel(4, true, true) == "\x0e",
+          "a gamepad's buttons have their own labels");
 
     // A device change uploads the symbols in GS memory again before the next packet, then
     // restores the transfer registers.
@@ -863,7 +933,7 @@ std::vector<uint8_t> textureEntry(uint32_t width, uint32_t height, uint32_t dept
     entry.resize(0x120);
     entry.insert(entry.end(), texelPacket.begin(), texelPacket.end());
     const size_t ref = entry.size(), packet = ref + 32;
-    put<uint64_t>(entry, ref, palettePacket.size() / 16 | 3ull << 28 | uint64_t(base + packet) << 32); // REF
+    put<uint64_t>(entry, ref, palettePacket.size() / 16 | 3ull << 28 | uint64_t(base + packet - 0x200) << 32); // REF
     put<uint64_t>(entry, ref + 16, 0); // an empty tag ends the chain
     entry.resize(packet);
     entry.insert(entry.end(), palettePacket.begin(), palettePacket.end());
@@ -976,15 +1046,15 @@ void testMenuArt() {
     // With BDR_DISC set to an extracted disc, the real files.
     if (const char* disc = std::getenv("BDR_DISC")) {
         const ps2x::MenuArt art = burnout::loadMenuArt(disc);
-        check(art.font.glyphs.size() == 163 && art.font.atlas.width == 256 && art.stripes.width == 198 &&
-                  art.arrow.width == 32 && art.stepFull.width == 32 && art.playStation[2].width == 32 &&
-                  art.inkBand.width == 256 && art.inkSplash.height == 64 && art.inkDrips.width == 64 &&
+        check(art.font.glyphs.size() == 163 && art.font.atlas.width == 256 && art.pieceImages.size() == 15 &&
+                  art.arrow.width == 32 && art.stepFull.width == 32 && art.playStation[7].width == 32 &&
+                  !art.pieces.empty() &&
                   !art.left.samples.empty() && !art.back.samples.empty(),
               "the disc's font, images and sounds load");
     }
     const ps2x::MenuArt none = burnout::loadMenuArt(std::filesystem::path("no such disc"));
-    check(none.font.glyphs.empty() && none.stripes.rgba.empty() && none.inkBand.rgba.empty() && none.left.samples.empty() &&
-              none.xbox[0].width == 32,
+    check(none.font.glyphs.empty() && none.pieces.empty() && none.left.samples.empty() &&
+              none.xbox[4].width == 32 && none.xbox[11].width == 64 && none.playStation[8].width == 64,
           "without a disc only the drawn Xbox symbols are there");
 }
 } // namespace
@@ -996,6 +1066,7 @@ int main() {
     testFrameRate();
     testAptPace();
     testScene();
+    testPedals();
     testHud();
     testButtonPrompts();
     testMenuArt();

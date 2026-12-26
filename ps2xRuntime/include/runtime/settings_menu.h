@@ -66,17 +66,27 @@ struct MenuSound
     int sampleRate = 0;
     std::vector<int16_t> samples; // mono
 };
+// An image or a flat shape of the game's own menus, where it stands in a picture of 640x448 stretched over the window.
+struct MenuPiece
+{
+    enum class Part { Bottom, BottomShade, Top, PanelMiddle, PanelBottom, PanelTop } part;
+    int image;     // of MenuArt::pieceImages; -1: a flat shape
+    int grey;      // 255: the image's own colours
+    float opacity;
+    struct { float x, y; } corner[4]; // from the image's top left, clockwise
+};
+// Where the panel's two lines are in that picture.
+constexpr float kPieceLineTop = 169.6f, kPieceLineBottom = 269.1f;
 struct MenuArt
 {
     MenuFont font;
-    MenuImage stripes;                 // hazard stripes that repeat across the image's width
+    std::vector<MenuImage> pieceImages;
+    std::vector<MenuPiece> pieces;     // in drawing order
     MenuImage arrow, arrowSelected;    // a chevron pointing right
     MenuImage stepEmpty, stepFull;     // one step of the volume bar
-    MenuImage playStation[3], xbox[3]; // the pad's cross, circle and square (A, B and X)
-    MenuImage inkBand;                 // a torn band of black ink, its ragged edge up; it repeats across
-    MenuImage inkSplash;               // black ink splashes
-    MenuImage inkDrips;                // black ink running down
+    MenuImage playStation[16], xbox[16]; // the pad's buttons, in gamepadButtonNames() order (host_settings.h)
     MenuSound left, right, select, back; // no sound for moving between rows
+    std::vector<std::string> languages;  // the disc's, by their names in settings.ini; the first one stands for those it lacks
 };
 // Before the window loop starts, or on the window thread.
 void setMenuArt(MenuArt art);

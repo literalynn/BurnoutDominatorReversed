@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 
@@ -41,11 +43,11 @@ namespace ps2x
         bool keepSpeed = true;       // COP0 Count runs: the game steps more when frames come late
         float stickDeadzone = 0.12f;
         bool vibration = true;       // the game's pad vibration on the host gamepad
-        bool swapTriggers = false;   // the host gamepad's triggers are R1 and L1, its shoulder buttons R2 and L2
+        bool analogTriggers = false; // the triggers are pedals (triggerPedals()) and press no DualShock 2 button
         std::string gamepadMappings; // extra SDL_GameControllerDB mappings file
         // The game's button symbols: auto (the last device used), playstation, xbox or keyboard.
         std::string buttonPrompts = "auto";
-        // The console's system language, which a game reads at boot: english, french, german, spanish or italian.
+        // The console's system language, which a game reads at boot: english, french, german, spanish, italian or japanese.
         std::string language = "english";
         int volume = 100;            // sound volume in percent
         // "60" or "50": the answer to the game's boot question. 61 to 1000 answers 60
@@ -59,6 +61,12 @@ namespace ps2x
         std::array<std::array<int, 3>, 16> keys = defaultKeys();
 
         static std::array<std::array<int, 3>, 16> defaultKeys();
+        // The host gamepad's button, a gamepadButtonNames() index, that presses each DualShock 2
+        // button, in the order of padButtonNames(): the one in the same place.
+        std::array<int, 16> gamepad{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+        // Gives a DualShock 2 button another gamepad button. The one that had it takes the old one,
+        // so that none is left without.
+        void assignGamepad(size_t button, int input);
     };
 
     constexpr int kMouseInput = 1000;
@@ -68,6 +76,12 @@ namespace ps2x
     // The DualShock 2 buttons keys can be bound to: up, down, left, right, cross, circle,
     // square, triangle, L1, R1, L2, R2, start, select, L3, R3.
     const std::array<const char *, 16> &padButtonNames();
+    // The buttons in the same places on a host gamepad, by their Xbox names: Up, Down, Left, Right,
+    // A, B, X, Y, LB, RB, LT, RT, Start, Back, LS, RS.
+    const std::array<const char *, 16> &gamepadButtonNames();
+    // What a gamepad's buttons (bit i: gamepadButtonNames()[i]) press on the DualShock 2 (bit i:
+    // padButtonNames()[i]) with the settings' gamepad and analogTriggers.
+    uint32_t mapGamepad(uint32_t buttons);
     // "X", "LEFT_SHIFT", "MOUSE_LEFT"... and back; an unknown name is -1, "NONE" is 0.
     std::string inputName(int input);
     int inputFromName(const std::string &name);

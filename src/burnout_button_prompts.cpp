@@ -193,6 +193,10 @@ const char *glyph(char c)
     case '\5': return "808818 45184b";         // Enter
     case '\6': return "4085656c2c250540";      // Shift
     case '\7': return "080c8c88";              // Space
+    case '\x0e': return "028a 820a";           // PlayStation cross
+    case '\x0f': return "226284886a2a080422"; // circle
+    case '\x10': return "02828a0a02";          // square
+    case '\x11': return "418a0a41";            // triangle
     default: return "02206082844748 4c";       // ?
     }
 }
@@ -512,17 +516,26 @@ std::string promptLabel(int input, bool shortLabel)
     return "?";
 }
 
+std::string gamepadLabel(int button, bool playStation, bool shortLabel)
+{
+    static constexpr const char *kXbox[16] = {"\1", "\2", "\3", "\4", "A", "B", "X", "Y",
+                                              "LB", "RB", "LT", "RT", "START", "BACK", "LS", "RS"};
+    static constexpr const char *kPlayStation[16] = {"\1", "\2", "\3", "\4", "\x0e", "\x0f", "\x10", "\x11",
+                                                     "L1", "R1", "L2", "R2", "START", "SELECT", "L3", "R3"};
+    if (shortLabel && (button == 12 || button == 13))
+        return button == 12 ? "ST" : playStation ? "SE" : "BK";
+    return (playStation ? kPlayStation : kXbox)[button & 15];
+}
+
 ButtonPrompts::Art ButtonPrompts::draw(PromptTexture which, const PromptStyle &style)
 {
     const Texture &texture = textureOf(which);
     const int button = texture.button;
     const bool face = texture.family == Family::MenuFace || texture.family == Family::HudFace;
-    static const char *const kXbox[] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT"};
-    static const char *const kPlayStation[] = {"", "", "", "", "L1", "R1", "L2", "R2"};
-    const char *const *const gamepad = style.device == ps2x::InputDevice::PlayStation ? kPlayStation : kXbox;
     const bool keyboard = style.device == ps2x::InputDevice::Keyboard;
-    const std::string label = keyboard ? promptLabel(style.keys[size_t(button - 4)], face)
-                                       : gamepad[(button - 4) ^ (style.swapTriggers && !face ? 2 : 0)];
+    const bool playStation = style.device == ps2x::InputDevice::PlayStation;
+    const int input = style.inputs[size_t(button - 4)];
+    const std::string label = keyboard ? promptLabel(input, face) : gamepadLabel(input, playStation, face);
     // Short labels shrink the keycap's letters; one character stays large.
     const float capHeight = label.size() <= 1 ? 14.0f : label.size() == 2 ? 11.0f : 9.0f;
 
@@ -541,9 +554,12 @@ ButtonPrompts::Art ButtonPrompts::draw(PromptTexture which, const PromptStyle &s
         }
         else
         {
-            // Xbox face buttons: A green, B red, X blue, Y yellow, in the game's black disc and ring.
-            static const Rgba kColours[] = {rgb(96, 200, 64), rgb(232, 64, 48), rgb(64, 132, 240), rgb(244, 200, 40)};
-            inks.insert(inks.end(), {black, white, kColours[button - 4]});
+            // Xbox face buttons: A green, B red, X blue, Y yellow, in the game's black disc and ring; the
+            // PlayStation's in its colours; the other buttons white.
+            static const Rgba kXbox[] = {rgb(96, 200, 64), rgb(232, 64, 48), rgb(64, 132, 240), rgb(244, 200, 40)};
+            static const Rgba kPlayStation[] = {rgb(150, 165, 255), rgb(255, 105, 110), rgb(240, 140, 200), rgb(80, 220, 170)};
+            const Rgba ink = input < 4 || input > 7 ? rgb(236, 236, 236) : (playStation ? kPlayStation : kXbox)[input - 4];
+            inks.insert(inks.end(), {black, white, ink});
             canvas.paint(black, disc(16, 16, 13));
             canvas.paint(white, ring(16, 16, 10, 12));
             canvas.paint(inks[3], text(label, 16, 16, 12, 13, 1.4f));
@@ -743,12 +759,15 @@ uint64_t ButtonPrompts::rememberedHash(const uint8_t *image, uint32_t bytes)
     return slot.hash;
 }
 
-// Whether the game's own symbol shows the button: a PlayStation gamepad's, unless its triggers and shoulders swap.
+// Whether the game's own symbol shows the button: a PlayStation gamepad's, where it presses the same one.
 bool ButtonPrompts::gamesOwn(PromptTexture which) const
 {
-    const Family family = textureOf(which).family;
-    return m_style.device == ps2x::InputDevice::PlayStation &&
-           !(m_style.swapTriggers && (family == Family::MenuShoulder || family == Family::HudShoulder));
+    const auto same = [&](int button) { return m_style.inputs[size_t(button - 4)] == button; };
+    if (m_style.device != ps2x::InputDevice::PlayStation)
+        return false;
+    if (which == PromptTexture::HudR1 || which == PromptTexture::HudR2) // one palette for both
+        return same(9) && same(11);
+    return same(textureOf(which).button);
 }
 
 std::vector<uint8_t> ButtonPrompts::styled(const Resident &resident)
@@ -793,11 +812,9 @@ void installButtonPrompts()
         static ButtonPrompts prompts;
         PromptStyle style;
         style.device = ps2x::buttonPromptDevice();
-        if (style.device == ps2x::InputDevice::Keyboard)
-            for (size_t i = 0; i < style.keys.size(); ++i)
-                style.keys[i] = ps2x::hostSettings().keys[4 + i][0];
-        else
-            style.swapTriggers = ps2x::hostSettings().swapTriggers;
+        const bool keyboard = style.device == ps2x::InputDevice::Keyboard;
+        for (size_t i = 0; i < style.inputs.size(); ++i)
+            style.inputs[i] = keyboard ? ps2x::hostSettings().keys[4 + i][0] : ps2x::hostSettings().gamepad[4 + i];
         return prompts.filter(path, data, size, style);
     });
 }

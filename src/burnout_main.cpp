@@ -2,6 +2,7 @@
 #include "burnout_button_prompts.h"
 #include "burnout_frame_rate.h"
 #include "burnout_menu_art.h"
+#include "burnout_pedals.h"
 #include "burnout_profile.h"
 #include "burnout_hud.h"
 #include "burnout_scene.h"
@@ -625,6 +626,7 @@ int main(int argc, char** argv) {
                 g_continuation = address;
         burnout::installFrameRate(runtime);
         burnout::installScene(runtime);
+        burnout::installPedals(runtime);
         burnout::installHud(runtime);
         // The window keeps the shape the game draws: 16:9 while the view manager's flag (0x43E7C0
         // + 0xD) is set. The game sets it once, at boot, from the console's screen size

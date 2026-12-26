@@ -6,6 +6,7 @@
 #include "runtime/adaptive_resolution.h"
 #include "runtime/disc_read_ahead.h"
 #include "runtime/car_lights.h"
+#include "runtime/gamepad_rumble.h"
 #include "runtime/host_settings.h"
 #include "runtime/host_audio.h"
 #include "runtime/video_skip.h"
@@ -842,7 +843,7 @@ void register_ps2_runtime_io_tests()
             settings.smoothCrashes = false;
             settings.adaptiveResolution = true;
             settings.renderer = "fast";
-            settings.swapTriggers = true;
+            settings.assignGamepad(4, 11); // cross is the right trigger, R2 takes A
             settings.keepSpeed = false;
             settings.videoSkip = false;
             settings.aspect = "4:3";
@@ -850,6 +851,7 @@ void register_ps2_runtime_io_tests()
             settings.refreshRate = "unlimited";
             settings.buttonPrompts = "xbox";
             settings.language = "italian";
+            settings.analogTriggers = true;
             settings.keys[4] = {ps2x::kMouseInput, 'J', ps2x::kMouseWheelDown};
             settings.keys[12] = {0, 0, 0};
             t.IsTrue(ps2x::writeHostSettings(path), "defaults are written");
@@ -871,7 +873,15 @@ void register_ps2_runtime_io_tests()
             t.IsTrue(!settings.smoothCrashes, "smooth_crashes round-trips");
             t.IsTrue(settings.adaptiveResolution, "adaptive_resolution round-trips");
             t.Equals(settings.renderer, std::string("fast"), "renderer round-trips");
-            t.IsTrue(settings.swapTriggers, "swap_triggers round-trips");
+            t.IsTrue(settings.gamepad[4] == 11 && settings.gamepad[11] == 4 && settings.gamepad[5] == 5,
+                     "the gamepad's buttons round-trip, and two change places");
+            t.IsTrue(settings.analogTriggers, "analog_triggers round-trips");
+            t.Equals(ps2x::mapGamepad(1u << 11 | 1u << 0), 1u << 0, "a trigger that is a pedal presses nothing");
+            settings.analogTriggers = false;
+            t.Equals(ps2x::mapGamepad(1u << 11 | 1u << 0), 1u << 4 | 1u << 0, "the right trigger presses cross");
+            t.IsTrue(ps2x::triggerPedal(0.1f) == 0.0f && ps2x::triggerPedal(1.0f) == 1.0f &&
+                         ps2x::triggerPedal(0.5f) > 0.49f && ps2x::triggerPedal(0.5f) < 0.51f,
+                     "a trigger is a pedal between its two ends");
             t.IsTrue(!settings.keepSpeed, "keep_speed round-trips");
             t.IsTrue(!settings.videoSkip, "video_skip round-trips");
             t.Equals(settings.aspect, std::string("4:3"), "aspect round-trips");
@@ -888,7 +898,8 @@ void register_ps2_runtime_io_tests()
                 std::ofstream file(path);
                 file << "window_width = 2560  # QHD\nsuper_sampling = 3\nunknown = 1\nfullscreen = yes\n"
                         "key_l1 = F2 mouse_right\nkey_r1 = NOPE\nrefresh_rate = 1001\nrefresh_rate = ask\n"
-                        "button_prompts = keyboard\nbutton_prompts = gamecube\n";
+                        "button_prompts = keyboard\nbutton_prompts = gamecube\n"
+                        "pad_square = lt\npad_l1 = L1\n";
             }
             errors.clear();
             t.IsTrue(ps2x::loadHostSettings(path, errors), "the edited file loads");
@@ -904,8 +915,25 @@ void register_ps2_runtime_io_tests()
                      "ask, no longer offered, is reported and ignored");
             t.IsTrue(errors.find(":10:") != std::string::npos && settings.buttonPrompts == "keyboard",
                      "an unknown button_prompts device is reported and ignored");
+            t.IsTrue(settings.gamepad[6] == 10 && errors.find(":11:") == std::string::npos,
+                     "a gamepad button's name ignores case");
+            t.IsTrue(settings.gamepad[8] == 8 && errors.find(":12:") != std::string::npos,
+                     "a name no gamepad button has is reported and ignored");
             t.IsTrue(errors.find(":2:") != std::string::npos && errors.find(":3:") != std::string::npos,
                      "bad and unknown lines are reported");
+            {
+                std::ofstream file(path);
+                file << "swap_triggers = true\n"; // a file of 1.7.0
+            }
+            settings.gamepad = ps2x::HostSettings{}.gamepad;
+            errors.clear();
+            ps2x::loadHostSettings(path, errors);
+            t.IsTrue(errors.empty() && settings.gamepad[8] == 10 && settings.gamepad[9] == 11 && settings.gamepad[10] == 8 &&
+                         settings.gamepad[11] == 9,
+                     "1.7.0's swap_triggers swaps triggers and shoulder buttons");
+            t.IsTrue(ps2x::writeHostSettings(path) && ps2x::loadHostSettings(path, errors) && errors.empty() &&
+                         settings.gamepad[9] == 11,
+                     "and is written as the gamepad's buttons");
             std::filesystem::remove(path);
             settings = saved;
         });

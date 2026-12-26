@@ -11,7 +11,6 @@
 #include <cstring>
 #include <mutex>
 #include <string>
-#include <utility>
 
 #if defined(PS2X_HAS_SDL2)
 #define SDL_MAIN_HANDLED
@@ -45,20 +44,12 @@ namespace
                                         PAD_SQUARE, PAD_TRIANGLE, PAD_L1, PAD_R1, PAD_L2, PAD_R2,
                                         PAD_START, PAD_SELECT, PAD_L3, PAD_R3};
 
-    // HostSettings::swapTriggers: L1 and R1 change places with L2 and R2 (PAD_L1 = PAD_L2 << 2).
-    constexpr uint16_t swapTriggers(uint16_t pressed)
-    {
-        return uint16_t((pressed & ~(PAD_L1 | PAD_R1 | PAD_L2 | PAD_R2)) | (pressed & (PAD_L2 | PAD_R2)) << 2 |
-                        (pressed & (PAD_L1 | PAD_R1)) >> 2);
-    }
-    static_assert(swapTriggers(PAD_R2 | PAD_CROSS) == (PAD_R1 | PAD_CROSS) && swapTriggers(PAD_L2) == PAD_L1 &&
-                  swapTriggers(PAD_R1 | PAD_L1) == (PAD_R2 | PAD_L2));
-
-    // Sticks in -1..1 and the D-pad, face, shoulder and stick buttons as PAD_* bits.
+    // Sticks in -1..1 and the gamepad's own buttons, bit i for gamepadButtonNames()[i].
     struct GamepadInput
     {
-        uint16_t pressed = 0u;
+        uint32_t pressed = 0u;
         float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
+        float leftTrigger = 0.0f, rightTrigger = 0.0f; // 0 to 1
         bool guide = false;
         ps2x::InputDevice kind = ps2x::InputDevice::Xbox;
     };
@@ -114,25 +105,27 @@ namespace
         if (!controller)
             return false;
 
-        static constexpr std::pair<SDL_GameControllerButton, uint16_t> kButtons[] = {
-            {SDL_CONTROLLER_BUTTON_DPAD_UP, PAD_UP}, {SDL_CONTROLLER_BUTTON_DPAD_DOWN, PAD_DOWN},
-            {SDL_CONTROLLER_BUTTON_DPAD_LEFT, PAD_LEFT}, {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, PAD_RIGHT},
-            {SDL_CONTROLLER_BUTTON_A, PAD_CROSS}, {SDL_CONTROLLER_BUTTON_B, PAD_CIRCLE},
-            {SDL_CONTROLLER_BUTTON_X, PAD_SQUARE}, {SDL_CONTROLLER_BUTTON_Y, PAD_TRIANGLE},
-            {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, PAD_L1}, {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PAD_R1},
-            {SDL_CONTROLLER_BUTTON_START, PAD_START}, {SDL_CONTROLLER_BUTTON_BACK, PAD_SELECT},
-            {SDL_CONTROLLER_BUTTON_LEFTSTICK, PAD_L3}, {SDL_CONTROLLER_BUTTON_RIGHTSTICK, PAD_R3}};
-        for (const auto &[button, mask] : kButtons)
-            if (SDL_GameControllerGetButton(controller, button))
-                input.pressed |= mask;
+        // In gamepadButtonNames() order; the triggers, axes in SDL, are read below.
+        static constexpr SDL_GameControllerButton kButtons[16] = {
+            SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT,
+            SDL_CONTROLLER_BUTTON_DPAD_RIGHT, SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
+            SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+            SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, SDL_CONTROLLER_BUTTON_INVALID, SDL_CONTROLLER_BUTTON_INVALID,
+            SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_LEFTSTICK,
+            SDL_CONTROLLER_BUTTON_RIGHTSTICK};
+        for (int i = 0; i < 16; ++i)
+            if (SDL_GameControllerGetButton(controller, kButtons[i]))
+                input.pressed |= 1u << i;
         input.guide = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_GUIDE) != 0;
-        constexpr Sint16 kTriggerPressed = 8000;
-        if (SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > kTriggerPressed)
-            input.pressed |= PAD_L2;
-        if (SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > kTriggerPressed)
-            input.pressed |= PAD_R2;
         auto axis = [&](SDL_GameControllerAxis which)
         { return std::max(-1.0f, SDL_GameControllerGetAxis(controller, which) / 32767.0f); };
+        constexpr float kTriggerPressed = 8000.0f / 32767.0f;
+        input.leftTrigger = axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+        input.rightTrigger = axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+        if (input.leftTrigger > kTriggerPressed)
+            input.pressed |= 1u << 10;
+        if (input.rightTrigger > kTriggerPressed)
+            input.pressed |= 1u << 11;
         input.lx = axis(SDL_CONTROLLER_AXIS_LEFTX);
         input.ly = axis(SDL_CONTROLLER_AXIS_LEFTY);
         input.rx = axis(SDL_CONTROLLER_AXIS_RIGHTX);
@@ -165,18 +158,17 @@ namespace
                 gamepad = index;
         if (gamepad < 0)
             return false;
-        static constexpr std::pair<int, uint16_t> kButtons[] = {
-            {GAMEPAD_BUTTON_LEFT_FACE_UP, PAD_UP}, {GAMEPAD_BUTTON_LEFT_FACE_DOWN, PAD_DOWN},
-            {GAMEPAD_BUTTON_LEFT_FACE_LEFT, PAD_LEFT}, {GAMEPAD_BUTTON_LEFT_FACE_RIGHT, PAD_RIGHT},
-            {GAMEPAD_BUTTON_RIGHT_FACE_DOWN, PAD_CROSS}, {GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, PAD_CIRCLE},
-            {GAMEPAD_BUTTON_RIGHT_FACE_LEFT, PAD_SQUARE}, {GAMEPAD_BUTTON_RIGHT_FACE_UP, PAD_TRIANGLE},
-            {GAMEPAD_BUTTON_LEFT_TRIGGER_1, PAD_L1}, {GAMEPAD_BUTTON_RIGHT_TRIGGER_1, PAD_R1},
-            {GAMEPAD_BUTTON_LEFT_TRIGGER_2, PAD_L2}, {GAMEPAD_BUTTON_RIGHT_TRIGGER_2, PAD_R2},
-            {GAMEPAD_BUTTON_MIDDLE_RIGHT, PAD_START}, {GAMEPAD_BUTTON_MIDDLE_LEFT, PAD_SELECT},
-            {GAMEPAD_BUTTON_LEFT_THUMB, PAD_L3}, {GAMEPAD_BUTTON_RIGHT_THUMB, PAD_R3}};
-        for (const auto &[button, mask] : kButtons)
-            if (IsGamepadButtonDown(gamepad, button))
-                input.pressed |= mask;
+        // In gamepadButtonNames() order.
+        static constexpr int kButtons[16] = {
+            GAMEPAD_BUTTON_LEFT_FACE_UP, GAMEPAD_BUTTON_LEFT_FACE_DOWN, GAMEPAD_BUTTON_LEFT_FACE_LEFT,
+            GAMEPAD_BUTTON_LEFT_FACE_RIGHT, GAMEPAD_BUTTON_RIGHT_FACE_DOWN, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
+            GAMEPAD_BUTTON_RIGHT_FACE_LEFT, GAMEPAD_BUTTON_RIGHT_FACE_UP, GAMEPAD_BUTTON_LEFT_TRIGGER_1,
+            GAMEPAD_BUTTON_RIGHT_TRIGGER_1, GAMEPAD_BUTTON_LEFT_TRIGGER_2, GAMEPAD_BUTTON_RIGHT_TRIGGER_2,
+            GAMEPAD_BUTTON_MIDDLE_RIGHT, GAMEPAD_BUTTON_MIDDLE_LEFT, GAMEPAD_BUTTON_LEFT_THUMB,
+            GAMEPAD_BUTTON_RIGHT_THUMB};
+        for (int i = 0; i < 16; ++i)
+            if (IsGamepadButtonDown(gamepad, kButtons[i]))
+                input.pressed |= 1u << i;
         input.guide = IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_MIDDLE);
         const std::string name = GetGamepadName(gamepad);
         if (name.find("PS") != std::string::npos || name.find("Dual") != std::string::npos)
@@ -185,6 +177,8 @@ namespace
         input.ly = GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_LEFT_Y);
         input.rx = GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_RIGHT_X);
         input.ry = GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_RIGHT_Y);
+        input.leftTrigger = (GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_LEFT_TRIGGER) + 1.0f) / 2.0f; // -1 at rest
+        input.rightTrigger = (GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_RIGHT_TRIGGER) + 1.0f) / 2.0f;
         return true;
     }
 #endif
@@ -200,8 +194,6 @@ namespace
     {
         std::lock_guard<std::mutex> lock(g_padMutex);
         g_lastConnected = readGamepad(input);
-        if (ps2x::hostSettings().swapTriggers)
-            input.pressed = swapTriggers(input.pressed);
         g_lastPad = input;
         g_lastRead = std::chrono::steady_clock::now();
         return g_lastConnected;
@@ -227,12 +219,19 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
     // The first connected gamepad and the keyboard both drive the DualShock 2, at any time.
     GamepadInput pad;
     const bool gamepad = pollGamepad(pad);
+    ps2x::TriggerPedals &pedals = ps2x::triggerPedals();
+    pedals = {};
     bool gamepadUsed = false, keyboardUsed = false;
     if (gamepad)
     {
         // Not while the settings menu has the pad: a button that closed it may still be held.
-        if (!ps2x::settingsMenuCapturesInput())
-            clearBit(pad.pressed);
+        const bool captured = ps2x::settingsMenuCapturesInput();
+        const uint32_t pressed = captured ? 0u : ps2x::mapGamepad(pad.pressed);
+        if (ps2x::hostSettings().analogTriggers && !captured)
+            pedals = {ps2x::triggerPedal(pad.rightTrigger), ps2x::triggerPedal(pad.leftTrigger)};
+        for (int i = 0; i < 16; ++i)
+            if (pressed >> i & 1u)
+                clearBit(kPadMasks[i]);
         gamepadUsed = pad.pressed != 0u || std::max({std::fabs(pad.lx), std::fabs(pad.ly), std::fabs(pad.rx),
                                                      std::fabs(pad.ry)}) > 0.5f;
 
@@ -301,6 +300,17 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
     return true;
 }
 
+ps2x::TriggerPedals &ps2x::triggerPedals()
+{
+    static TriggerPedals pedals;
+    return pedals;
+}
+
+float ps2x::triggerPedal(float trigger)
+{
+    return std::clamp((trigger - 0.1f) / 0.8f, 0.0f, 1.0f);
+}
+
 ps2x::HostGamepad ps2x::readHostGamepad()
 {
     GamepadInput pad;
@@ -318,11 +328,7 @@ ps2x::HostGamepad ps2x::readHostGamepad()
     out.playStation = pad.kind == ps2x::InputDevice::PlayStation;
     out.lx = pad.lx;
     out.ly = pad.ly;
-    for (int i = 0; i < 16; ++i)
-        if (pad.pressed & kPadMasks[i])
-            out.buttons |= 1u << i;
-    if (pad.guide)
-        out.buttons |= 1u << kGuideButton;
+    out.buttons = pad.pressed | (pad.guide ? 1u << kGuideButton : 0u);
     return out;
 }
 

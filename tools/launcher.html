@@ -473,7 +473,8 @@ function control(row) {
     }
     if (row.custom) select.add(new Option(t("Custom"), own ? values[key] : row.custom, false, own));
     // Redrawn, and the focus with it, only when the box for the player's own number comes or goes.
-    select.addEventListener("change", () => saveSetting(key, select.value, !!row.custom && row.select.includes(select.value) === own));
+    // A gamepad button's change may change another's too (swap_buttons).
+    select.addEventListener("change", () => saveSetting(key, select.value, key.startsWith("pad_") || !!row.custom && row.select.includes(select.value) === own));
     return own && row.custom ? [select, number(key, row.label)] : [select];
   }
   if (row.number) {

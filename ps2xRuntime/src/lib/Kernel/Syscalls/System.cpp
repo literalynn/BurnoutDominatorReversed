@@ -129,7 +129,7 @@ namespace ps2_syscalls
         // game set another. Burnout's European disc has these five and reads it once, at boot
         // (sceScfGetLanguage 0x38B090, through 0x1E6E38 and 0x20A2E8).
         static constexpr std::pair<const char *, uint32_t> kLanguages[] = {
-            {"english", 1u}, {"french", 2u}, {"spanish", 3u}, {"german", 4u}, {"italian", 5u}};
+            {"japanese", 0u}, {"english", 1u}, {"french", 2u}, {"spanish", 3u}, {"german", 4u}, {"italian", 5u}};
         if (((raw >> 16) & 0x1Fu) == 1u)
             for (const auto &[name, code] : kLanguages)
                 if (ps2x::hostSettings().language == name)

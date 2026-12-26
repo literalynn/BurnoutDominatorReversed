@@ -52,10 +52,9 @@ uint64_t uploadHash(const uint8_t *data, size_t size);
 struct PromptStyle
 {
     ps2x::InputDevice device = ps2x::InputDevice::PlayStation;
-    // Keyboard: the first input bound to cross, circle, square, triangle, L1, R1, L2 and R2.
-    std::array<int, 8> keys{};
-    // A gamepad whose triggers are L1 and R1 (settings.ini swap_triggers).
-    bool swapTriggers = false;
+    // What presses cross, circle, square, triangle, L1, R1, L2 and R2: on a keyboard the first input
+    // bound to each, on a gamepad a gamepadButtonNames() index (HostSettings::gamepad).
+    std::array<int, 8> inputs{4, 5, 6, 7, 8, 9, 10, 11};
 
     bool operator==(const PromptStyle &) const = default;
 };
@@ -64,6 +63,9 @@ struct PromptStyle
 // Short labels, for the round buttons, have three characters at most; \1 to \7 are the up,
 // down, left and right arrows, Enter, Shift and Space symbols.
 std::string promptLabel(int input, bool shortLabel);
+// The same for a gamepad's button (a gamepadButtonNames() index); \x0e to \x11 are the PlayStation's
+// cross, circle, square and triangle.
+std::string gamepadLabel(int button, bool playStation, bool shortLabel);
 
 class ButtonPrompts
 {

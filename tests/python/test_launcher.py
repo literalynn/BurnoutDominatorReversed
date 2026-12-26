@@ -78,6 +78,25 @@ class LauncherTests(unittest.TestCase):
                 app.save_settings({"language": "german"})
                 self.assertEqual(settings.read_text(encoding="utf-8"), "aspect = 4:3\nlanguage = german\n")
                 self.assertIn({"key": "language", "value": "german"}, app.state()["settings"])
+                with mock.patch.object(launcher_app.versions, "languages", return_value=["japanese"]):
+                    state = app.state()  # the game speaks what its disc has
+                self.assertIn({"key": "language", "value": "japanese"}, state["settings"])
+                self.assertEqual([row["select"] for column in state["table"]["columns"] for group in column
+                                  for row in group["rows"] if row["key"] == "language"], [["japanese"]])
+
+    def test_the_gamepads_buttons_change_places(self):
+        source = (ROOT / "ps2xRuntime" / "src" / "lib" / "host_settings.cpp").read_text(encoding="utf-8")
+        names = re.search(r"&gamepadButtonNames\(\)\s*\{.*?names = \{(.*?)\};", source, re.S).group(1)
+        self.assertEqual(re.findall(r'"(\w+)"', names), launcher_settings.GAMEPAD_BUTTONS)
+        with tempfile.TemporaryDirectory() as temp:
+            settings = Path(temp) / "settings.ini"
+            settings.write_text("aspect = 4:3\nswap_triggers = true\n", encoding="utf-8")  # 1.7.0's
+            with mock.patch.object(launcher_app, "SETTINGS", settings):
+                app = launcher.Launcher("token")
+                self.assertIn({"key": "pad_r1", "value": "RT"}, app.state()["settings"])
+                app.save_settings({"pad_cross": "RT"})  # R1's: R1 takes the cross's A
+                self.assertEqual(settings.read_text(encoding="utf-8"),
+                                 "aspect = 4:3\npad_l1 = LT\npad_r1 = A\npad_l2 = LB\npad_r2 = RB\npad_cross = RT\n")
 
     def test_settings_saved_at_the_same_moment_are_all_kept(self):
         # The page saves each change with a request of its own, and the server answers requests in parallel.
@@ -252,7 +271,7 @@ class LauncherTests(unittest.TestCase):
             downloads = threading.Event()  # held until the test has looked at the state during the download
             with mock.patch.object(launcher_app, "ROOT", source), mock.patch.object(updates, "launcher_exe", lambda: exe), \
                     mock.patch.object(updates, "fetch", lambda url: downloads.wait(10) and pages[url]), \
-                    mock.patch.object(launcher_app, "install_status", lambda work, project: {"ISO found": False}):
+                    mock.patch.object(launcher_app, "install_status", lambda work: {"ISO found": False}):
                 app.update()
                 self.assertEqual(app.state()["running"], "Update")  # the launcher does not quit while it downloads
                 with self.assertRaises(ValueError):
@@ -282,7 +301,7 @@ class LauncherTests(unittest.TestCase):
             os.utime(changelog, (game.stat().st_mtime + 60,) * 2)  # the update came after the build
             exits = []
             with mock.patch.object(updates, "CHANGELOG", changelog), mock.patch.object(launcher_app, "PORTABLE", Path(temp)), \
-                    mock.patch.object(launcher_app, "install_status", lambda work, project: {"ISO found": True}), \
+                    mock.patch.object(launcher_app, "install_status", lambda work: {"ISO found": True}), \
                     mock.patch.object(app, "build_window"), \
                     mock.patch.object(app, "start", lambda title, command, done: done(exits.pop(0))):
                 with mock.patch.object(launcher_app, "PORTABLE", None):
@@ -332,7 +351,7 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(list(state["steps"])[0], "ISO trouvée")
             self.assertEqual(state["table"]["columns"][1][-1]["rows"][0]["label"], "Langue du lanceur")
             self.assertEqual(state["table"]["columns"][1][-1]["rows"][0]["select"],
-                             ["English", "Français", "Deutsch", "Español", "Italiano"])  # the game's languages
+                             ["English", "Français", "Deutsch", "Español", "Italiano", "日本語"])  # the game's languages
             self.assertEqual(state["table"]["buttons"][4], ["cross", "✕ Croix", "accélérer, valider"])
             self.assertEqual([item for item in state["settings"] if item.get("launcher")],
                              [{"key": "launcher_language", "value": "Français", "launcher": True},
@@ -371,7 +390,10 @@ class LauncherTests(unittest.TestCase):
         table = json.loads((tools / "launcher_settings.json").read_text(encoding="utf-8"))  # options show capitalized
         sources += "".join(option[:1].upper() + option[1:] + "\n" for column in table["columns"] for group in column
                            for row in group["rows"] for option in row.get("choice", []) + row.get("select", []))
+        every = set().union(*(language["text"] for language in launcher_settings.LANGUAGES.values()))
         for code, language in launcher_settings.LANGUAGES.items():
+            if code != "en":  # a language may leave out the words it shares with English
+                self.assertLessEqual(every - set(language["text"]), {"Console", "Installation"}, code)
             for english, translated in language["text"].items():
                 self.assertEqual(english.count("{}"), translated.count("{}"), f"{code}: {english}")
                 for piece in english.split("{}"):
@@ -458,18 +480,17 @@ class LauncherTests(unittest.TestCase):
     def test_installation_steps_follow_the_files(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
-            lock = {"boot_path": "SLES_546.27"}
-            self.assertEqual(list(launcher_app.install_status(work, lock).values()), [False, False, False, False])
+            self.assertEqual(list(launcher_app.install_status(work).values()), [False, False, False, False])
             (work / "generated").mkdir()
             (work / "generated" / "generation.json").write_text("{}", encoding="utf-8")
-            self.assertEqual(launcher_app.install_status(work, lock)["Game code generated"], True)
+            self.assertEqual(launcher_app.install_status(work)["Game code generated"], True)
 
     def test_the_purge_is_offered_while_build_files_remain_and_the_game_stays_playable(self):
         with tempfile.TemporaryDirectory() as temp:
             app = launcher.Launcher("token")
             app.work = Path(temp)
             done = {"ISO found": True, "Disc files extracted": True, "Game code generated": False, "Game built": True}
-            with mock.patch.object(launcher_app, "install_status", lambda work, project: done):
+            with mock.patch.object(launcher_app, "install_status", lambda work: done):
                 self.assertEqual((app.state()["ready"], app.state()["purge"]), (True, ""))
                 (app.work / "generated").mkdir()
                 self.assertIn("translate and build the whole game again", app.state()["purge"])

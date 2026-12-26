@@ -168,6 +168,10 @@ namespace launcher
 
     void saveSetting(const std::string &key, const std::string &value)
     {
+        const std::string old = g.settings.get(key);
+        for (auto &item : g.settings.values) // the gamepad's buttons change places, as swap_buttons does in the file
+            if (key.rfind("pad_", 0) == 0 && item.first.rfind("pad_", 0) == 0 && item.second == value)
+                item.second = old;
         for (auto &item : g.settings.values)
             if (item.first == key)
                 item.second = value;

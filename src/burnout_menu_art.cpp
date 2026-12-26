@@ -1,6 +1,7 @@
 #include "burnout_menu_art.h"
 
 #include "burnout_button_prompts.h"
+#include "burnout_menu_pieces.h"
 #include "../ps2xIOP/src/emulator/core/iop_spu2.h" // the SPU2 ADPCM decoder
 #include "runtime/gs/ps2_gs_psmct16.h"
 #include "runtime/gs/ps2_gs_psmct32.h"
@@ -91,17 +92,6 @@ uint32_t pixelAddress(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32
     return (psm == 0x02 ? GSPSMCT16::addrPSMCT16(bp, bw, x, y) : GSPSMCT32::addrPSMCT32(bp, bw, x, y)) % kGsMemory;
 }
 
-ps2x::MenuImage crop(const ps2x::MenuImage &image, int left, int width)
-{
-    ps2x::MenuImage out{width, image.height, {}};
-    for (int y = 0; y < image.height; ++y)
-    {
-        const auto row = image.rgba.begin() + (ptrdiff_t(y) * image.width + left) * 4;
-        out.rgba.insert(out.rgba.end(), row, row + ptrdiff_t(width) * 4);
-    }
-    return out;
-}
-
 std::vector<uint8_t> readFile(const std::filesystem::path &path)
 {
     std::ifstream in(path, std::ios::binary);
@@ -114,7 +104,8 @@ std::optional<ps2x::MenuImage> decodeTexture(const std::vector<uint8_t> &file, s
     try
     {
         // The entry: its size at +0xC, bits a texel at +0x14, and at +0x110 a DMA chain of GS
-        // uploads (level 0, the mip levels, the palette last). REF tags give addresses from +0x104.
+        // uploads (level 0, the mip levels, the palette last). REF tags give places in the entry, or
+        // addresses in the game's memory, where +0x104 is the entry's place 0x200.
         const uint32_t width = load<uint32_t>(file, entry + 0xC), height = load<uint32_t>(file, entry + 0x10);
         const uint32_t depth = load<uint32_t>(file, entry + 0x14), base = load<uint32_t>(file, entry + 0x104);
         if (width == 0 || height == 0 || width > 1024 || height > 1024 || (depth != 4 && depth != 8))
@@ -136,7 +127,7 @@ std::optional<ps2x::MenuImage> decodeTexture(const std::vector<uint8_t> &file, s
             }
             else if (id == 3) // REF: the packet is elsewhere in the entry
             {
-                const size_t packet = entry + (address >= base ? address - base : address);
+                const size_t packet = entry + (address >= base ? address - base + 0x200u : address);
                 gifUploads(file, packet, packet + bytes, registers, uploads);
                 at += 16;
             }
@@ -317,6 +308,12 @@ ps2x::MenuArt loadMenuArt(const std::filesystem::path &disc)
     else
         missing += " font";
 
+    // The same list as tools/versions.py.
+    for (const auto &[suffix, language] : {std::pair{"UK", "english"}, {"US", "english"}, {"FR", "french"}, {"GE", "german"},
+                                           {"SP", "spanish"}, {"IT", "italian"}, {"JA", "japanese"}})
+        if (std::filesystem::is_regular_file(disc / "LANGUAGE" / "STRINGS" / (std::string("MAIN") + suffix + ".BIN")))
+            art.languages.push_back(language);
+
     const std::vector<uint8_t> fe = readFile(disc / "FE" / "FEMAIN.BIN");
     const auto imageIn = [&](const std::vector<uint8_t> &archive, const char *movie, size_t index, int width, int height)
     {
@@ -329,41 +326,40 @@ ps2x::MenuArt loadMenuArt(const std::filesystem::path &disc)
     };
     const auto image = [&](const char *movie, size_t index, int width, int height)
     { return imageIn(fe, movie, index, width, height); };
-    // c_elements' images, from 0: 0 and 11 the empty and full volume steps, 14 to 16 the square,
-    // cross and circle, 31 and 32 the chevron and the selected one; c_screen's 40 the stripes.
+    // A pad's buttons as the game's prompts draw them (burnout_button_prompts.h), in gamepadButtonNames()
+    // order: LB to RT, Start and Back in the shape of the shoulder buttons.
+    for (int button = 0; button < 16; ++button)
+        for (ps2x::MenuImage *images : {art.xbox, art.playStation})
+        {
+            PromptStyle style;
+            style.device = images == art.xbox ? ps2x::InputDevice::Xbox : ps2x::InputDevice::PlayStation;
+            style.inputs.fill(button);
+            const bool wide = button >= 8 && button <= 13;
+            const ButtonPrompts::Art drawn = ButtonPrompts::draw(wide ? PromptTexture::MenuR1 : PromptTexture::MenuCross, style);
+            images[button] = {wide ? 64 : 32, 32, std::vector<uint8_t>(drawn.levels[0].size() * 4)};
+            for (size_t p = 0; p < drawn.levels[0].size(); ++p)
+                putColour(images[button].rgba.data() + p * 4, drawn.palette[drawn.levels[0][p]]);
+        }
+    // c_elements' images, from 0: 0 and 11 the empty and full volume steps, 13 to 18 the triangle, square,
+    // cross, circle, R1 and L1, 31 and 32 the chevron and the selected one; c_screen's 40 the stripes.
     art.stepEmpty = image("c_elements", 0, 32, 32);
     art.stepFull = image("c_elements", 11, 32, 32);
-    art.playStation[0] = image("c_elements", 15, 32, 32);
-    art.playStation[1] = image("c_elements", 16, 32, 32);
-    art.playStation[2] = image("c_elements", 14, 32, 32);
+    constexpr size_t kSymbols[6] = {15, 16, 14, 13, 18, 17}; // cross to R1
+    for (int i = 0; i < 6; ++i)
+        if (ps2x::MenuImage symbol = image("c_elements", kSymbols[i], i < 4 ? 32 : 64, 32); !symbol.rgba.empty())
+            art.playStation[4 + i] = std::move(symbol);
     art.arrow = image("c_elements", 31, 32, 32);
     art.arrowSelected = image("c_elements", 32, 32, 32);
-    // Its stripes repeat every 22 texels: columns 20 to 217 hold 9 whole ones on every row.
-    if (const ps2x::MenuImage stripes = image("c_screen", 40, 256, 32); !stripes.rgba.empty())
-        art.stripes = crop(stripes, 20, 198);
-    // The black ink of the results screens: c_game's 3 (drips), 4 (splashes) and 7 (a torn band), the
-    // same in the four INGAME files.
+    // The pause menu's stripes, ink and dark bands (burnout_menu_pieces.h), the same in the four INGAME files.
     const std::vector<uint8_t> inGame = readFile(disc / "FE" / "INGAMESP.BIN");
-    art.inkDrips = imageIn(inGame, "c_game", 3, 64, 64);
-    art.inkSplash = imageIn(inGame, "c_game", 4, 64, 64);
-    art.inkBand = imageIn(inGame, "c_game", 7, 256, 32);
-    // Its torn edge is soft at the menu's sizes: coverage 0.25 to 0.6 becomes 0 to 1, a crisp edge.
-    for (size_t p = 3; p < art.inkBand.rgba.size(); p += 4)
-    {
-        const float t = std::clamp((float(art.inkBand.rgba[p]) / 255.0f - 0.25f) / 0.35f, 0.0f, 1.0f);
-        art.inkBand.rgba[p] = uint8_t(255.0f * t * t * (3.0f - 2.0f * t) + 0.5f);
-    }
-    // A, B and X as the game's button prompts draw them for Xbox pads.
-    PromptStyle xbox;
-    xbox.device = ps2x::InputDevice::Xbox;
-    const PromptTexture faces[3] = {PromptTexture::MenuCross, PromptTexture::MenuCircle, PromptTexture::MenuSquare};
-    for (int i = 0; i < 3; ++i)
-    {
-        const ButtonPrompts::Art drawn = ButtonPrompts::draw(faces[i], xbox);
-        art.xbox[i] = {32, 32, std::vector<uint8_t>(32 * 32 * 4)};
-        for (size_t p = 0; p < drawn.levels[0].size() && p < 32 * 32; ++p)
-            putColour(art.xbox[i].rgba.data() + p * 4, drawn.palette[drawn.levels[0][p]]);
-    }
+    constexpr int kGame[10][2] = {{256, 128}, {256, 32}, {64, 64}, {64, 64}, {64, 64}, {32, 32}, {128, 64}, {256, 32}, {128, 64}, {16, 32}};
+    for (size_t i = 0; i < std::size(kGame); ++i)
+        art.pieceImages.push_back(imageIn(inGame, "c_game", i, kGame[i][0], kGame[i][1]));
+    constexpr int kElements[5][3] = {{12, 32, 64}, {20, 16, 64}, {22, 128, 64}, {25, 128, 16}, {29, 128, 64}};
+    for (const auto &[index, width, height] : kElements)
+        art.pieceImages.push_back(imageIn(inGame, "c_elements", size_t(index), width, height));
+    if (std::none_of(art.pieceImages.begin(), art.pieceImages.end(), [](const ps2x::MenuImage &image) { return image.rgba.empty(); }))
+        art.pieces.assign(std::begin(kMenuPieces), std::end(kMenuPieces));
 
     const std::vector<uint8_t> awd = readFile(disc / "SOUND" / "FE.AWD");
     const auto sound = [&](const char *name)
