@@ -305,6 +305,15 @@ ps2x::MenuArt loadMenuArt(const std::filesystem::path &disc)
     std::string missing;
     if (std::optional<ps2x::MenuFont> font = decodeFont(readFile(disc / "LANGUAGE" / "FONTS" / "DIRTYERA.BIN")))
         art.font = std::move(*font);
+    else if ((font = decodeFont(readFile(disc / "LANGUAGE" / "FONTS" / "JAPAN.BIN")))) // the Japanese disc's
+    {
+        art.font = std::move(*font);
+        art.font.size *= 1.2f; // its capitals are 18 / 22 of the size high, the other's 16 / 23.3
+        // Its space, 4 / 22, and the pairs that narrow it (r, A, L...) ran the menu's small sentences together.
+        const uint32_t space = art.font.codes[' '];
+        art.font.glyphs[space].advance *= 1.6f;
+        std::erase_if(art.font.kerning, [&](const auto &pair) { return pair.first.second == space && pair.second < 0.0f; });
+    }
     else
         missing += " font";
 

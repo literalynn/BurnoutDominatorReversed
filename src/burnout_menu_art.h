@@ -12,7 +12,7 @@
 namespace burnout
 {
 // The F1 menu in the front end's own font, art and sounds, read from the player's extracted disc
-// (docs/FINDINGS.md E027): LANGUAGE/FONTS/DIRTYERA.BIN, images of FE/FEMAIN.BIN, SOUND/FE.AWD.
+// (docs/FINDINGS.md E027): LANGUAGE/FONTS/DIRTYERA.BIN (JAPAN.BIN on the Japanese one), images of FE/FEMAIN.BIN, SOUND/FE.AWD.
 // Anything missing or unreadable stays empty, and the menu draws its own instead.
 ps2x::MenuArt loadMenuArt(const std::filesystem::path &disc);
 

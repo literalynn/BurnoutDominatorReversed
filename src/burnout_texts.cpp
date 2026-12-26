@@ -15,7 +15,7 @@ bool matchesAt(const std::u16string& text, size_t at, const std::u16string& patt
     return true;
 }
 
-// The English texts (DATA/MEM/ENGLISH.LOC, LANGUAGE/STRINGS/MAINUK.BIN), longest phrases first.
+// The English texts (DATA/MEM/ENGLISH.LOC, LANGUAGE/STRINGS/MAINUK.BIN and MAINUS.BIN), longest phrases first.
 // %1 and %2 are filled in by the game; a dropped one is simply not shown.
 const std::vector<std::pair<std::u16string, std::u16string>>& englishTable() {
     static const std::vector<std::pair<std::u16string, std::u16string>> table = {
@@ -101,7 +101,7 @@ size_t replaceUtf16Text(std::vector<uint8_t>& file, const std::vector<std::pair<
 }
 
 void registerPcTexts() {
-    for (const char* path : {"DATA/MEM/ENGLISH.LOC", "LANGUAGE/STRINGS/MAINUK.BIN"})
+    for (const char* path : {"DATA/MEM/ENGLISH.LOC", "LANGUAGE/STRINGS/MAINUK.BIN", "LANGUAGE/STRINGS/MAINUS.BIN"})
         ps2x::addDiscFilePatch(path, [](std::vector<uint8_t>& file) { replaceUtf16Text(file, englishTable()); });
 }
 } // namespace burnout

@@ -131,8 +131,9 @@ void testBindings() {
               std::string(expected.name) + " is not bound to its runtime handler");
     }
 
-    // The Japanese executable has them at the same addresses, the Asian one in another order.
-    for (const auto& [elfName, crc32, asia] : {std::tuple{"SLPM_667.39", 0x1BECCD76u, false}, std::tuple{"SLAJ_250.94", 0x3FD6512Bu, true}}) {
+    // The American and Japanese executables have them at the same addresses, the Asian and Korean ones in another order.
+    for (const auto& [elfName, crc32, asia] : {std::tuple{"SLUS_215.96", 0xE352F1D5u, false}, std::tuple{"SLPM_667.39", 0x1BECCD76u, false},
+                                             std::tuple{"SLAJ_250.94", 0x3FD6512Bu, true}, std::tuple{"SLKA_252.60", 0xD540DC1Eu, true}}) {
         std::fill(g_ps2RecompiledFunctionTable + (0x00100000 >> 2), g_ps2RecompiledFunctionTable + (0x003BEB30 >> 2), nullptr);
         ps2_game_overrides::applyMatching(*runtime, std::string("disc/") + elfName, kEntry, crc32, true);
         for (const Expected& expected : kExpected) {
@@ -1046,7 +1047,14 @@ void testMenuArt() {
     // With BDR_DISC set to an extracted disc, the real files.
     if (const char* disc = std::getenv("BDR_DISC")) {
         const ps2x::MenuArt art = burnout::loadMenuArt(disc);
-        check(art.font.glyphs.size() == 163 && art.font.atlas.width == 256 && art.pieceImages.size() == 15 &&
+        // The Japanese disc has another font, drawn with capitals as high.
+        const bool japan = art.font.glyphs.size() == 567;
+        const auto h = art.font.codes.find('H');
+        check(h != art.font.codes.end() && std::abs(art.font.glyphs[h->second].height / art.font.size - 0.685f) < 0.005f,
+              "the capitals of the disc's font are 0.685 of its size high");
+        check(h != art.font.codes.end() && !art.font.kerning.contains({art.font.codes.at('r'), art.font.codes.at(' ')}),
+              "a word that ends in r stays apart from the next one");
+        check((japan || art.font.glyphs.size() == 163) && art.font.atlas.width == (japan ? 512 : 256) && art.pieceImages.size() == 15 &&
                   art.arrow.width == 32 && art.stepFull.width == 32 && art.playStation[7].width == 32 &&
                   !art.pieces.empty() &&
                   !art.left.samples.empty() && !art.back.samples.empty(),

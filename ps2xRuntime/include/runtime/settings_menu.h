@@ -86,6 +86,7 @@ struct MenuArt
     MenuImage stepEmpty, stepFull;     // one step of the volume bar
     MenuImage playStation[16], xbox[16]; // the pad's buttons, in gamepadButtonNames() order (host_settings.h)
     MenuSound left, right, select, back; // no sound for moving between rows
+    bool circleConfirms = false;         // and cross goes back, as in the Japanese and Asian games
     std::vector<std::string> languages;  // the disc's, by their names in settings.ini; the first one stands for those it lacks
 };
 // Before the window loop starts, or on the window thread.

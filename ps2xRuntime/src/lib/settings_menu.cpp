@@ -1046,8 +1046,8 @@ namespace
                 g_pad.repeatAt[i] = now + std::chrono::milliseconds((down & bit) ? 400 : 80);
             }
         }
-        in.activate = (down & PadCross) != 0u;
-        in.back = (down & (PadCircle | PadTriangle)) != 0u; // triangle is the game's own back button
+        in.activate = (down & (g_art.circleConfirms ? PadCircle : PadCross)) != 0u;
+        in.back = (down & ((g_art.circleConfirms ? PadCross : PadCircle) | PadTriangle)) != 0u; // triangle is the game's own back button
         in.clear = (down & PadSquare) != 0u;
         in.toggle = (down & PadGuide) != 0u;
         in.close = (down & (PadStart | PadSelect)) != 0u;
@@ -1439,6 +1439,8 @@ namespace
             }
             return width;
         }
+        if (g_art.circleConfirms && (glyph == Glyph::Confirm || glyph == Glyph::Back))
+            glyph = glyph == Glyph::Confirm ? Glyph::Back : Glyph::Confirm;
         if (glyph != Glyph::Change) // the game's symbol, its ring r wide
         {
             const ArtTextures &textures = art();
@@ -1612,7 +1614,10 @@ namespace
             g_menu.rows.push_back({l.left, y - pitch / 2.0f, l.span, pitch});
             if (step < 2.0f)
                 continue; // the band opens first
-            drawLabel(l, rowLabel(row), l.left + 0.059f * l.span, y, 3.35f * l.unit, 0.2f, selected(i), step - 2.0f);
+            const float x = l.left + 0.059f * l.span, size = 3.35f * l.unit;
+            const float room = g_menu.valueCenter - 21.0f * l.unit - x; // up to the arrow
+            const float growth = std::clamp(room / textWidth(capitals(rowLabel(row)), size) - 1.0f, 0.0f, 0.2f);
+            drawLabel(l, rowLabel(row), x, y, size, growth, selected(i), step - 2.0f);
             drawValue(l, row, y, 3.0f * l.unit, selected(i));
         }
         drawNote(l, rowNote(Row(page.first + g_menu.row)), middle + half + 4.0f * l.unit);

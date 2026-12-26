@@ -1,7 +1,7 @@
 """The versions of the game this project builds (project.json). A work directory holds one of them: its disc's.
 
-They all hold the same code. The Asian one was linked later, with the libraries of Sony's SDK in another order:
-its "moved" ranges say how far each part is from its place in the European version, whose addresses the function
+They all hold the same code. The Asian and Korean ones were linked later, with the libraries of Sony's SDK in another
+order: their "moved" ranges say how far each part is from its place in the European version, whose addresses the function
 map, the VU programs' manifest and src/burnout_overrides.cpp use. "changed" are the functions that differ.
 """
 from __future__ import annotations

@@ -102,7 +102,7 @@ constexpr Binding kBindings[] = {
 };
 // clang-format on
 
-// The Asian version has the same SDK, linked in another order: these functions are `by` bytes further.
+// The Asian and Korean versions have the same SDK, linked in another order: these functions are `by` bytes further.
 // The same ranges as project.json's "moved", which tests/python/test_versions.py checks.
 struct Moved {
     uint32_t start, end;
@@ -162,5 +162,7 @@ void apply(PS2Runtime& runtime) {
     PS2_REGISTER_GAME_OVERRIDE("Burnout Dominator " NAME, ELF_NAME, kEntry, CRC32, apply<ADDRESS>)
 
 BURNOUT_VERSION("Europe", "SLES_546.27", 0xC804E2C1, 'E', asInEurope)
+BURNOUT_VERSION("USA", "SLUS_215.96", 0xE352F1D5, 'A', asInEurope)
 BURNOUT_VERSION("Japan", "SLPM_667.39", 0x1BECCD76, 'J', asInEurope)
 BURNOUT_VERSION("Asia", "SLAJ_250.94", 0x3FD6512B, 'H', movedInAsia)
+BURNOUT_VERSION("Korea", "SLKA_252.60", 0xD540DC1E, 'H', movedInAsia)

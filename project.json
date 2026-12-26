@@ -16,6 +16,15 @@
       "iso_sha256": "dc4fc4e9700d6a5ae26531618d880541b1ff2d2deaf191f1359b98d3f63f96a5"
     },
     {
+      "region": "USA",
+      "serial": "SLUS-21596",
+      "boot_path": "SLUS_215.96",
+      "elf_size": 3472132,
+      "elf_sha256": "d08ea03d19a9d84e1824490eb4d11852a2db6a572eb35d62157a6a650bb5b1ee",
+      "iso_size": 4218617856,
+      "iso_sha256": "03a6dc328acd9e95bcf84e619afa8efaa1057cf57bf888df446f66d4c9eaf973"
+    },
+    {
       "region": "Japan",
       "serial": "SLPM-66739",
       "boot_path": "SLPM_667.39",
@@ -32,6 +41,17 @@
       "elf_sha256": "98695456024258301cdfd470f2ba06dd94a97c61176e9ed59a7bf7d7cbda2019",
       "iso_size": 1763016704,
       "iso_sha256": "24c8580c07af5327e569858102b7c79588ab56fd5a63c3594ee0a9eb7f9a293e",
+      "moved": [["0x003A1B58", "0x003ACBC0", 7800], ["0x003ACBC0", "0x003B47E8", 7808], ["0x003B47E8", "0x003B6660", -76944], ["0x003B6660", "0x003BEB28", 8], ["0x003E3780", "0x003FC1D0", 16]],
+      "changed": [["0x001E4EE8", "0x001E501C"]]
+    },
+    {
+      "region": "Korea",
+      "serial": "SLKA-25260",
+      "boot_path": "SLKA_252.60",
+      "elf_size": 3472132,
+      "elf_sha256": "cbf7884df22da499504d6b1f7e41ce65df368af66041b03ef2d706d0a540d27d",
+      "iso_size": 1763016704,
+      "iso_sha256": "bc5e121bb7aa0b7cf8819594824e416c7054fe81d50e50159749f6a6c09f56be",
       "moved": [["0x003A1B58", "0x003ACBC0", 7800], ["0x003ACBC0", "0x003B47E8", 7808], ["0x003B47E8", "0x003B6660", -76944], ["0x003B6660", "0x003BEB28", 8], ["0x003E3780", "0x003FC1D0", 16]],
       "changed": [["0x001E4EE8", "0x001E501C"]]
     }

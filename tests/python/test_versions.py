@@ -69,7 +69,10 @@ class VersionTests(unittest.TestCase):
                          [version["boot_path"] for version in versions.VERSIONS])
         table = re.search(r"kMovedInAsia\[\] = \{(.*?)\n\};", source, re.S).group(1)
         moved = [(int(start, 16), int(end, 16), int(by)) for start, end, by in re.findall(r"\{(0x\w+), (0x\w+), (-?\d+)\}", table)]
-        self.assertEqual(moved, [part for part in versions.ranges(versions.by_boot_path("SLAJ_250.94"), "moved") if part[0] < 0x003BEB28])
+        in_asia = re.findall(r'^BURNOUT_VERSION\("[^"]+", "([^"]+)".*movedInAsia\)', source, re.M)
+        for version in versions.VERSIONS:
+            self.assertEqual(moved if version["boot_path"] in in_asia else [],
+                             [part for part in versions.ranges(version, "moved") if part[0] < 0x003BEB28])
 
 
 if __name__ == "__main__":
