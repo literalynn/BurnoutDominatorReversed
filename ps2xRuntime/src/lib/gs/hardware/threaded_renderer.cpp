@@ -157,6 +157,13 @@ public:
         Put(&held, sizeof held);
         End();
     }
+    void UploadTexture(std::uint64_t key, std::shared_ptr<GsImage> image) override {
+        auto* const held = new std::shared_ptr<GsImage>(std::move(image));          // (Play's to free)
+        Op(kUploadTexture, 8 + sizeof held);
+        Put(&key, 8);
+        Put(&held, sizeof held);
+        End();
+    }
     void ReleaseTexture(std::uint64_t key) override {
         Op(kReleaseTexture, 8);
         Put(&key, 8);
@@ -303,6 +310,7 @@ private:
         kDrawRun, kDraw, kFlush, kKick, kReleaseTexture, kMemoryWrite, kMemoryPatch, kTargetFromMemory,
         kDepthFromMemory, kTextureFromMemory, kClutFromMemory, kClutRows, kReloadKeepsColour, kTargetRowsFromMemory,
         kDepthRowsFromMemory, kTargetToMemory, kDepthToMemory, kChannelShuffle, kReadTarget,
+        kUploadTexture,
     };
     // The images a draw makes (VulkanGsRenderer::Flush): its target, and its
     // depth buffer as large as the target was made.
@@ -452,6 +460,12 @@ private:
                     std::memcpy(a, at, sizeof a), at += sizeof a;
                     std::unique_ptr<std::shared_ptr<GsPicture>> held(Take<std::shared_ptr<GsPicture>*>(at));
                     r.ReadTarget(a[0], a[1], a[2], a[3], a[4], a[5], a[6], std::move(*held));
+                    break;
+                }
+                case kUploadTexture: {
+                    const auto key = Take<std::uint64_t>(at);
+                    std::unique_ptr<std::shared_ptr<GsImage>> held(Take<std::shared_ptr<GsImage>*>(at));
+                    r.UploadTexture(key, std::move(*held));
                     break;
                 }
                 case kReleaseTexture: r.ReleaseTexture(Take<std::uint64_t>(at)); break;

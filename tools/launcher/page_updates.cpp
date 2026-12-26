@@ -40,7 +40,7 @@ namespace launcher
         y += heading(tr("Updates"), {}, x, y, w) + u(20);
         const float checkW = buttonWidth(check), updateW = behind ? buttonWidth(update) + u(kNear) : 0;
         y += card(x, y, w, "", [&](float cx, float cy, float cw) {
-            return row(cx, cy, cw, version.empty() ? "Burnout Dominator Reversed" : "Version " + version, g.checking ? tr("Checking...") : std::string_view(updates["note"].text), checkW + updateW, u(kControl), [&](float bx, float by) {
+            return row(cx, cy, cw, version.empty() ? "Burnout Dominator Reversed" : tr("Version {}", version), g.checking ? tr("Checking...") : std::string_view(updates["note"].text), checkW + updateW, u(kControl), [&](float bx, float by) {
                 if (button(bx, by, check, kPlain, !g.checking))
                 {
                     g.checking = true;

@@ -90,6 +90,8 @@ bool VulkanGpu::Init(std::string* error) {
     setup.Fill(gpu, path, baked);
     dual_source = setup.supported.dualSrcBlend == VK_TRUE;
     logic_op = setup.supported.logicOp == VK_TRUE;
+    bc = setup.supported.textureCompressionBC == VK_TRUE;
+    anisotropy = setup.supported.samplerAnisotropy ? p.limits.maxSamplerAnisotropy : 0.0f;
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &setup.features;
     dci.queueCreateInfoCount = 1;

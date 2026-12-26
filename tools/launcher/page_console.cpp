@@ -30,7 +30,7 @@ namespace launcher
                 {
                     size_t to = from;
                     for (size_t n = 0; n < columns && to < lines[line].size(); ++n)
-                        nextCodepoint(lines[line], to);
+                        n += nextCodepoint(lines[line], to) >= 0x2E80; // Japanese takes two columns
                     rows.push_back({line, from, to - from});
                     from = to;
                 } while (from < lines[line].size());

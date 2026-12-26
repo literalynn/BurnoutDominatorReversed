@@ -52,7 +52,8 @@ namespace hardware_backend
     class HardwareBackend final : public GSRasterBackend, public GSDeferredReadback
     {
         mutable std::mutex mutex;
-        mutable ps2host::GpuGs gpu;
+        ps2x::TexturePack textures{ps2x::modsFolder()}; // the mods' images; gpu refers to it
+        mutable ps2host::GpuGs gpu{textures.size() ? &textures : nullptr};
         GSRegisters &priv;
         // As the paraLLEl-GS backend's readbacks: Present returns this frame's picture, or the previous
         // one's at a VBlank rate above the console's.

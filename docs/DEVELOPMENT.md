@@ -88,6 +88,7 @@ Native test programs are built by `project.py build`: `ps2x_tests` (run it from 
 | `src/` | game integration: runner (`burnout_main.cpp`), SDK bindings by address and ROM0 profile (`burnout_overrides.cpp`), sampling profiler |
 | `cmake/Burnout.cmake` | links the translated functions into the `burnout_dominator` executable |
 | `tools/` | Python driver (`project.py`, `install.py`), ISO9660/ELF tools, function map augmentation, VU program compiler, cloud bundle, Ghidra scripts |
+| `mods/` | the player's mods, ignored by Git but for its [README](../mods/README.md); the launcher downloads those of `tools/launcher_mods.json` |
 | `data/` | Ghidra function map of the game (names, addresses, sizes; no game bytes) |
 | `tests/` | Python tests of the tools, native tests of the bindings |
 | `docs/` | status, boot analysis, findings, identified SDK functions, upstream changes |

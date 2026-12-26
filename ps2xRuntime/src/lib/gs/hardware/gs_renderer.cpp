@@ -156,18 +156,22 @@ constexpr std::uint32_t kFragmentOffset = 16;
 
 /* gs.frag's kFeatures: what a draw with these parameters may use (each bit
    as the shader has it), for a pipeline made without the rest. Kept in a
-   pipeline key's bits 16-27, inverted: a key without them is the whole
+   pipeline key's bits 16-28, inverted: a key without them is the whole
    shader. */
 constexpr int kFeatureShift = 16;
-constexpr std::uint32_t kFeatureBits = 0xFFFu;
+constexpr std::uint32_t kFeatureBits = 0x1FFFu;
 std::uint32_t Features(const FragmentParams& p) {
     std::uint32_t f = 0;
     if (p.textured) {
         f |= 1u;                                                    // kTextured
-        if (p.bilinear & 2u) f |= 4u | 8u;                          // kMip (its levels may be bilinear)
-        if (p.bilinear & 1u) f |= 8u;                               // kLinear
-        if (p.tex_format & 0xFFu) f |= 16u;                         // kExpand
-        if (p.scale > 1u) f |= 32u;                                 // kFine
+        if (p.tex_format >> 8) {
+            f |= 4096u;                                             // kReplaced (which filters its own way)
+        } else {
+            if (p.bilinear & 2u) f |= 4u | 8u;                      // kMip (its levels may be bilinear)
+            if (p.bilinear & 1u) f |= 8u;                           // kLinear
+            if (p.tex_format & 0xFFu) f |= 16u;                     // kExpand
+            if (p.scale > 1u) f |= 32u;                             // kFine
+        }
         if (((p.blend_ops >> 8) & 255u) > 1u) f |= 64u;             // kSnap
     }
     if (p.fogcol >> 24) f |= 128u;                                         // kFog
@@ -209,6 +213,7 @@ constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
 struct Texture {
     Image image;
     VkDescriptorSet set = VK_NULL_HANDLE;       /* with sampler_ */
+    std::uint32_t replaced = 0;                 /* a pack's image (UploadTexture): gs.frag's tex_format, 0 for the rest */
 };
 
 // What the frames' command buffers hold (RendererCounters, PS2HOST_GPU_LOG).
@@ -231,7 +236,7 @@ void Transition(VkCommandBuffer cmd, Image& t, VkImageLayout to, VkAccessFlags d
     b.dstAccessMask = dst_access;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = t.image;
-    b.subresourceRange = {t.aspect, 0, 1, 0, 1};
+    b.subresourceRange = {t.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
     t.layout = to;
 }
@@ -542,7 +547,8 @@ class VulkanGsRenderer final : public GsRenderer {
 public:
     explicit VulkanGsRenderer(VulkanGpu& gpu) : g_(gpu) {}
     ~VulkanGsRenderer() override;
-    bool Init(std::string* error);
+    bool Init(std::string* error, bool packs);
+    void UploadTexture(std::uint64_t key, std::shared_ptr<GsImage> image) override;
     void ReleaseTexture(std::uint64_t key) override;
     /* A quarter of the largest device-local heap, 256 MB to 2 GB (an 8 GB card: 2 GB; an integrated GPU's
        shared heap: its quarter) - the rest for the targets at the internal resolution.
@@ -603,7 +609,7 @@ private:
     Image* DepthFor(std::uint32_t key, std::uint32_t width, std::uint32_t height);
     Image* FeedbackFor(const Image& t);
     bool MakeImage(Image& image, std::uint32_t width, std::uint32_t height, VkImageUsageFlags usage,
-                   VkFormat format = VK_FORMAT_R8G8B8A8_UNORM, std::uint32_t scale = 1);
+                   VkFormat format = VK_FORMAT_R8G8B8A8_UNORM, std::uint32_t scale = 1, std::uint32_t levels = 1);
     void DestroyImage(Image& image);
     /* Device-local memory for images: pieces of 64 MB blocks, a power of two
        (64 KB to 16 MB) each, kept for reuse once freed - the textures that
@@ -657,7 +663,7 @@ private:
     /* Every pipeline is made through it, by whichever thread. [Burnout] Not kept between runs: the driver has a cache
        of its own on the disk. */
     VkPipelineCache cache_ = VK_NULL_HANDLE;
-    void WarmPipelines();
+    void WarmPipelines(bool packs);
     /* The destination alpha test's setup pass: stencil 1 where the target's
        alpha bit equals DATM. */
     bool MakeDatePipeline();
@@ -820,7 +826,7 @@ private:
     VkDescriptorSet SetFor(Texture& texture);
     void RetireTexture(Texture texture);
     void WriteTextureSet(VkDescriptorSet set, const Image& image,
-                         VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                         VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, bool replaced = false);
     bool Buffer(VkDeviceSize bytes, VkBufferUsageFlags usage, VkBuffer* buffer, VkDeviceMemory* memory, void** mapped);
 
     VulkanGpu& g_;
@@ -829,6 +835,7 @@ private:
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     bool keep_colour_ = false;      /* ReloadKeepsColour */
     VkSampler sampler_ = VK_NULL_HANDLE;       // nearest, clamped: the shaders filter and wrap themselves
+    VkSampler replaced_sampler_ = VK_NULL_HANDLE;   // filtered, repeating: a pack's images
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     std::map<std::uint32_t, VkPipeline> pipelines_;
     std::uint32_t last_pipeline_key_ = ~0u;
@@ -1078,7 +1085,7 @@ bool VulkanGsRenderer::Buffer(VkDeviceSize bytes, VkBufferUsageFlags usage, VkBu
 }
 
 bool VulkanGsRenderer::MakeImage(Image& t, std::uint32_t width, std::uint32_t height, VkImageUsageFlags usage,
-                                 VkFormat format, std::uint32_t scale) {
+                                 VkFormat format, std::uint32_t scale, std::uint32_t levels) {
     // Not made, nothing of it is left (an image without its memory or its view, drawn into or read, is a device
     // lost): the caller's `t` empty again, its size too - asked again, tried again.
     auto unmade = [&] {
@@ -1095,7 +1102,7 @@ bool VulkanGsRenderer::MakeImage(Image& t, std::uint32_t width, std::uint32_t he
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.format = format;
     ici.extent = {t.pw(), t.ph(), 1};
-    ici.mipLevels = 1;
+    ici.mipLevels = levels;
     ici.arrayLayers = 1;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -1122,7 +1129,7 @@ bool VulkanGsRenderer::MakeImage(Image& t, std::uint32_t width, std::uint32_t he
     vci.image = t.image;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = format;
-    vci.subresourceRange = {t.aspect, 0, 1, 0, 1};
+    vci.subresourceRange = {t.aspect, 0, levels, 0, 1};
     if (vkCreateImageView(g_.device, &vci, nullptr, &t.view) != VK_SUCCESS) return unmade();
     if (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))
         attachment_extents_[t.view] = {t.pw(), t.ph()};
@@ -1258,7 +1265,7 @@ void VulkanGsRenderer::FreeSpareImages() {
                  image_blocks_.size());
 }
 
-bool VulkanGsRenderer::Init(std::string* error) {
+bool VulkanGsRenderer::Init(std::string* error, bool packs) {
     const VkPipelineCacheCreateInfo cache_info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     if (vkCreatePipelineCache(g_.device, &cache_info, nullptr, &cache_) != VK_SUCCESS) cache_ = VK_NULL_HANDLE;
     if (g_vk_path == kVk12RenderPass && !MakeCompatiblePasses()) {
@@ -1310,6 +1317,13 @@ bool VulkanGsRenderer::Init(std::string* error) {
     sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
     sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     vkCreateSampler(g_.device, &sci, nullptr, &sampler_);
+    sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    sci.addressModeU = sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sci.maxLod = VK_LOD_CLAMP_NONE;
+    sci.anisotropyEnable = g_.anisotropy > 1.0f;
+    sci.maxAnisotropy = std::min(8.0f, g_.anisotropy);
+    vkCreateSampler(g_.device, &sci, nullptr, &replaced_sampler_);
     VkPushConstantRange push[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 12},
                                    {VK_SHADER_STAGE_FRAGMENT_BIT, kFragmentOffset, sizeof(FragmentParams)}};
     VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -1324,7 +1338,7 @@ bool VulkanGsRenderer::Init(std::string* error) {
     // The game's pipelines asked of the workers first: made while this
     // thread makes the whole shader's (on a cold driver the slowest of all,
     // half a minute) and the rest below, not after them.
-    WarmPipelines();
+    WarmPipelines(packs);
     const auto init_began = std::chrono::steady_clock::now();
     static const bool init_log = std::getenv("PS2HOST_PIPELINE_LOG") != nullptr;
     auto init_step = [&](const char* what) {
@@ -2366,25 +2380,30 @@ void VulkanGsRenderer::DropImages() {
    comes). */
 constexpr std::uint32_t kGamePipelines[] = {
     0x02BE2200, 0x02BE4200, 0x02FE2200, 0x02FE4200, 0x068C8089, 0x06BC8089, 0x06EC8089, 0x06FC8089,
-    0x0E8E1089, 0x0E9600D5, 0x0EB20089, 0x0EB20091, 0x0EB200C9, 0x0EB200D1, 0x0EB21089, 0x0EB21091,
-    0x0EB210D1, 0x0EB60089, 0x0EB60091, 0x0EB600C9, 0x0EB600D1, 0x0EB600D5, 0x0EB61053, 0x0EB61089,
-    0x0EB61091, 0x0EB680A9, 0x0EB680B1, 0x0ED60055, 0x0ED60E89, 0x0EEE1089, 0x0EF20089, 0x0EF20091,
-    0x0EF200C9, 0x0EF200D1, 0x0EF21089, 0x0EF21091, 0x0EF210D1, 0x0EF60055, 0x0EF60089, 0x0EF60091,
-    0x0EF600C9, 0x0EF600D1, 0x0EF600D5, 0x0EF60151, 0x0EF60E55, 0x0EF60E89, 0x0EF61053, 0x0EF61055,
-    0x0EF61089, 0x0EF61091, 0x0EF610C9, 0x0EF680A9, 0x0EF680B1, 0x0EF690A9, 0x0EF69151, 0x0EFE0055,
-    0x0EFE0E55, 0x0EFF0000, 0x0EFF0055, 0x0EFF0089, 0x0EFF0091, 0x0EFF00D5, 0x0EFF1089, 0x0EFF1091,
-    0x0EFF80B1, 0x0EFF8143, 0x0F7F1085, 0x0FA600C9, 0x0FB200C9, 0x0FB21089, 0x0FB60089, 0x0FB600C9,
-    0x0FB60151, 0x0FB61089, 0x0FB61091, 0x0FDE9149, 0x0FE600C9, 0x0FF200C9, 0x0FF21089, 0x0FF60089,
-    0x0FF600C9, 0x0FF60151, 0x0FF61089, 0x0FF61091, 0x0FFE1000, 0x0FFE9149, 0x0FFF0000, 0x0FFF0151,
-    0x0FFF1000, 0x0FFF1055};
+    0x0AFE2E00, 0x0AFE4E00, 0x0E8E1089, 0x0E9600D5, 0x0EB20089, 0x0EB20091, 0x0EB200C9, 0x0EB200D1,
+    0x0EB21089, 0x0EB21091, 0x0EB210D1, 0x0EB60089, 0x0EB60091, 0x0EB600C9, 0x0EB600D1, 0x0EB600D5,
+    0x0EB61053, 0x0EB61089, 0x0EB61091, 0x0EB680A9, 0x0EB680B1, 0x0ED60055, 0x0ED60E89, 0x0EEE1089,
+    0x0EF20089, 0x0EF20091, 0x0EF200C9, 0x0EF200D1, 0x0EF21089, 0x0EF21091, 0x0EF210D1, 0x0EF60055,
+    0x0EF60089, 0x0EF60091, 0x0EF600C9, 0x0EF600D1, 0x0EF600D5, 0x0EF60151, 0x0EF60E55, 0x0EF60E89,
+    0x0EF61053, 0x0EF61055, 0x0EF61089, 0x0EF61091, 0x0EF610C9, 0x0EF680A9, 0x0EF680B1, 0x0EF690A9,
+    0x0EF69151, 0x0EFE0055, 0x0EFE0E55, 0x0EFF0000, 0x0EFF0055, 0x0EFF0089, 0x0EFF0091, 0x0EFF00D5,
+    0x0EFF0149, 0x0EFF1089, 0x0EFF1091, 0x0EFF1149, 0x0EFF80B1, 0x0EFF8143, 0x0F7F1085, 0x0FA600C9,
+    0x0FB200C9, 0x0FB21089, 0x0FB60089, 0x0FB600C9, 0x0FB60151, 0x0FB61089, 0x0FB61091, 0x0FDE9149,
+    0x0FE600C9, 0x0FF200C9, 0x0FF21089, 0x0FF60089, 0x0FF600C9, 0x0FF60151, 0x0FF61089, 0x0FF61091,
+    0x0FFE1000, 0x0FFE9149, 0x0FFF0000, 0x0FFF0151, 0x0FFF1000, 0x0FFF1055};
 
 /* The pipelines the game is known to draw with (kGamePipelines), made by the workers from the start rather than when a
    race first needs one. (Baked states: not known, made as they come.) */
-void VulkanGsRenderer::WarmPipelines() {
+void VulkanGsRenderer::WarmPipelines(bool packs) {
     if (g_vk_baked_states) return;
     std::vector<std::uint32_t> keys;
-    for (std::uint32_t key : kGamePipelines)
-        if (pipelines_asked_.insert(key).second) keys.push_back(key);
+    constexpr std::uint32_t kReplaced = 4096u << kFeatureShift, kOthers = (4u | 8u | 16u | 32u) << kFeatureShift;
+    for (std::uint32_t key : kGamePipelines) {
+        if (pipelines_asked_.insert(key | kReplaced).second) keys.push_back(key | kReplaced);
+        // The same drawing a pack's image, where it is textured (Features; inverted).
+        const std::uint32_t replaced = (key | kOthers) & ~kReplaced;
+        if (packs && !(key >> kFeatureShift & 1u) && pipelines_asked_.insert(replaced).second) keys.push_back(replaced);
+    }
     FirstOfEachGroup(keys);
     for (std::uint32_t key : keys) AskWorker(key, false);
 }
@@ -2755,9 +2774,9 @@ VkDescriptorSet VulkanGsRenderer::InPlaceSet(Image& target) {
 
 /* A set of set_layout_: the image, and its words (the blank texture's for
    an image without). */
-void VulkanGsRenderer::WriteTextureSet(VkDescriptorSet set, const Image& image, VkImageLayout layout) {
+void VulkanGsRenderer::WriteTextureSet(VkDescriptorSet set, const Image& image, VkImageLayout layout, bool replaced) {
     const VkImageView words = image.words ? image.words : blank_.image.words;
-    VkDescriptorImageInfo info[2] = {{sampler_, image.view, layout},
+    VkDescriptorImageInfo info[2] = {{replaced ? replaced_sampler_ : sampler_, image.view, layout},
                                      {sampler_, words, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
     VkWriteDescriptorSet writes[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
     for (int i = 0; i < 2; ++i) {
@@ -2823,7 +2842,7 @@ VkDescriptorSet VulkanGsRenderer::SetFor(Texture& texture) {
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &set_layout_;
     if (vkAllocateDescriptorSets(g_.device, &ai, &set) != VK_SUCCESS) return set = VK_NULL_HANDLE;
-    WriteTextureSet(set, texture.image);
+    WriteTextureSet(set, texture.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, texture.replaced != 0);
     return set;
 }
 
@@ -2968,6 +2987,41 @@ void VulkanGsRenderer::TextureFromMemory(std::uint64_t key, const GsTextureDecod
     });
 }
 
+void VulkanGsRenderer::UploadTexture(std::uint64_t key, std::shared_ptr<GsImage> image) {
+    static constexpr VkFormat kFormats[] = {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_BC7_UNORM_BLOCK,
+                                            VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM};      // (Format's order)
+    const std::unique_ptr<ps2x::TexturePackImage> from = std::move(image->from);
+    const std::uint32_t levels = std::uint32_t(from->levels.size());
+    Flush();
+    Texture& texture = textures_[key];
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceSize offset = 0;
+    void* const staging = Staging(from->data.size(), &buffer, &offset);
+    if ((from->format <= ps2x::TexturePackImage::Format::BC7 && !g_.bc) || !staging ||
+        !MakeImage(texture.image, from->levels[0].width, from->levels[0].height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                   kFormats[std::size_t(from->format)], 1, levels)) {
+        textures_.erase(key);
+        image->made = GsImage::kFailed;
+        return;
+    }
+    texture.replaced = 1u << 8 | (levels - 1) << 9;
+    std::memcpy(staging, from->data.data(), from->data.size());
+    g_.Record([&](VkCommandBuffer cmd) {
+        Transition(cmd, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy copies[ps2x::TexturePackImage::kMostLevels]{};
+        for (std::uint32_t n = 0; n < levels; ++n) {
+            copies[n].bufferOffset = offset + from->levels[n].offset;
+            copies[n].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, n, 0, 1};
+            copies[n].imageExtent = {from->levels[n].width, from->levels[n].height, 1};
+        }
+        vkCmdCopyBufferToImage(cmd, buffer, texture.image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, copies);
+        Transition(cmd, texture.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    });
+    image->made = GsImage::kMade;
+}
+
 void VulkanGsRenderer::ClutFromMemory(const GsClutLoad& load) {
     Flush();                        // what is pending may draw the CLUT, or sample through the old one
     DecodeParams params{load.cbp, 1, load.cpsm, load.eight ? 256u : 16u, 1, 0, 0, 0, 0, 0, 0,
@@ -3018,7 +3072,7 @@ void VulkanGsRenderer::ReleaseTexture(std::uint64_t key) {
 void VulkanGsRenderer::RetireTexture(Texture texture) {
     // Recorded draws may still sample it: it goes after they have run - into
     // the pool, or away.
-    if (texture.image.image && pooled_textures_ < kPooledTextures) {
+    if (texture.image.image && !texture.replaced && pooled_textures_ < kPooledTextures) {
         ++pooled_textures_;
         g_.AfterSubmit([this, texture] {
             texture_pool_[std::uint64_t(texture.image.width) << 32 | texture.image.height].push_back(texture);
@@ -3615,7 +3669,7 @@ void VulkanGsRenderer::Flush() {
     params.maxv = state_.maxv;
     params.tw = state_.tw;
     params.th = state_.th;
-    params.tex_format = source ? state_.tex_format : 0;
+    params.tex_format = source ? state_.tex_format : texture->replaced;
     params.texa = (state_.ta0 & 0xFFu) | (state_.ta1 & 0xFFu) << 8 | (state_.aem ? 1u : 0u) << 16;
     params.image_size = (bound->pw() & 0xFFFFu) | bound->ph() << 16;
     params.scale = source ? source->scale : 1;
@@ -3915,6 +3969,7 @@ VulkanGsRenderer::~VulkanGsRenderer() {
     for (auto& [key, framebuffer] : framebuffers_) vkDestroyFramebuffer(g_.device, framebuffer, nullptr);
     for (auto& [key, pass] : render_passes_) vkDestroyRenderPass(g_.device, pass, nullptr);
     if (sampler_) vkDestroySampler(g_.device, sampler_, nullptr);
+    if (replaced_sampler_) vkDestroySampler(g_.device, replaced_sampler_, nullptr);
     if (pool_) vkDestroyDescriptorPool(g_.device, pool_, nullptr);
     if (set_layout_) vkDestroyDescriptorSetLayout(g_.device, set_layout_, nullptr);
     if (clut_set_layout_) vkDestroyDescriptorSetLayout(g_.device, clut_set_layout_, nullptr);
@@ -4039,9 +4094,9 @@ std::string SubmitStats() {
 
 bool DeviceLost() { return g_device_lost.load(); }
 void DeviceMadeAgain() { g_device_lost = false; }
-std::unique_ptr<GsRenderer> CreateGsRenderer(Gpu& gpu, std::string* error) {
+std::unique_ptr<GsRenderer> CreateGsRenderer(Gpu& gpu, std::string* error, bool packs) {
     auto renderer = std::make_unique<VulkanGsRenderer>(static_cast<VulkanGpu&>(gpu));
-    if (!renderer->Init(error)) return nullptr;
+    if (!renderer->Init(error, packs)) return nullptr;
     return renderer;
 }
 

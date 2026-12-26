@@ -16,7 +16,7 @@
 
 namespace launcher
 {
-    enum Page { kPlay, kSettings, kUpdates, kConsole, kPages };
+    enum Page { kPlay, kSettings, kMods, kUpdates, kConsole, kPages };
 
     // settings.ini in file order, then the launcher's own settings, as the last state gave them.
     struct Settings
@@ -95,6 +95,7 @@ namespace launcher
     float playPage(float x, float y, float w);
     void consolePage(float x, float y, float w, float bottom); // as high as the window: its lines scroll
     float settingsPage(float x, float y, float w);
+    float modsPage(float x, float y, float w);
     float updatesPage(float x, float y, float w);
 
     void takeBinding();                              // gives the next key or button to the PS2 button that waits for one

@@ -33,6 +33,7 @@
  */
 
 #include <algorithm>
+#include <bit>
 #include <bitset>
 #include <chrono>
 #include <cmath>
@@ -172,6 +173,8 @@ struct Cached {
     u64 decoded_serial = 0;         // Bridge::serial when decoded
     u64 content = 0;                // a hash of its blocks when decoded
     bool decoded = false;
+    bool made = false;              // the renderer's image is this content's (not while a pack's is drawn)
+    ps2x::TexturePack::Entry* image = nullptr;  // the pack's for this content
     // The images whose blocks it can share (all they could ever cover), as of
     // `owned_seen` images: images are only ever added, and live as long as
     // the bridge.
@@ -198,6 +201,13 @@ struct WordPixels {
             }
         return pixel;
     }
+};
+
+/* [Burnout] A texture pack's image: read, then on the GPU. */
+struct PackImage {
+    std::shared_ptr<ps2gpu::GsImage> image;
+    u64 bytes = 0;                  // of the GPU's memory; 0 before
+    u64 last_used = 0;              // Bridge::picture when last drawn
 };
 
 struct Bridge {
@@ -260,6 +270,12 @@ struct Bridge {
         }
     }
     u64 next_texture = 1;
+    // [Burnout] The texture packs, their images read since they were asked for, and those of them on the GPU.
+    ps2x::TexturePack* pack = nullptr;
+    std::unordered_map<ps2x::TexturePack::Entry*, PackImage> pack_images;
+    std::vector<ps2x::TexturePack::Entry*> pack_sent;
+    u64 pack_bytes = 0, pack_frame_bytes = 0;   // on the GPU in all; handed over since the last picture
+    u64 picture = 2;                            // EndFrame's count
     u64 serial = 0;                 // counts GPU draws, so a texture knows if one went over it
     // Bumped when an image starts holding drawing memory lacks, or reaches
     // further: until then, an image Use has checked against the others needs
@@ -893,6 +909,72 @@ bool GpuHolds(const Bridge& b, u32 begin, u32 end) {
     return false;
 }
 
+/* [Burnout] A texture's name in a pack, from local memory and its palette; false when the packs have none of its kind. */
+bool PackKey(Bridge& b, u64 tex0, ps2x::TexturePackKey* key) {
+    const gs::Memory& memory = b.model.memory;
+    const u32 tbp = u32(tex0) & 0x3FFF, tbw = u32(tex0 >> 14) & 63, bits = u32(tex0 >> 20) & 0x3FFF, psm = bits & 63;
+    const u32 w = 1u << (bits >> 6 & 15), h = 1u << (bits >> 10);
+    const bool eight = psm == gs::PSMT8 || psm == gs::PSMT8H, four = psm == gs::PSMT4 || psm == gs::PSMT4HL || psm == gs::PSMT4HH;
+    if (!b.pack->has(bits) || w > 1024 || h > 1024 || !(eight || four)) return false;
+    static thread_local std::vector<std::uint8_t> bytes;
+    const u32 bw = eight ? 16 : 32, bh = 16;
+    u32 nibble;
+    if ((psm == gs::PSMT8 || psm == gs::PSMT4) && w >= bw && h >= bh) {
+        bytes.resize(std::size_t(w / bw) * (h / bh) * 256);
+        std::uint8_t* to = bytes.data();
+        for (u32 y = 0; y < h; y += bh)
+            for (u32 x = 0; x < w; x += bw, to += 256)
+                std::memcpy(to, memory.data() + (gs::Memory::Address(tbp, tbw, x, y, psm, &nibble) & 0x3FFF00), 256);
+    } else {
+        bytes.resize(std::size_t(w) * h);
+        for (u32 y = 0; y < h; ++y)
+            for (u32 x = 0; x < w; ++x) bytes[std::size_t(y) * w + x] = std::uint8_t(memory.Read(tbp, tbw, x, y, psm));
+        if (bytes.size() < 16) return false;
+    }
+    const auto* palette = b.model.Clut().data() + (eight ? 0 : (tex0 >> 56 & 15) * 16);
+    *key = {ps2x::xxh3(bytes.data(), bytes.size()), ps2x::xxh3(palette, eight ? 1024 : 64), bits};
+    return true;
+}
+
+/* [Burnout] The renderer's key for a pack's image; 0 while it is not on the GPU: its file still read, or this
+   picture's share handed over, or no memory for it (the ones drawn last keep theirs). */
+u64 PackTexture(Bridge& b, ps2x::TexturePack::Entry& entry) {
+    constexpr u64 kEachPicture = 8u << 20;      // (what a picture's time takes without a hitch: 1 GB/s at 120)
+    const auto key = [](const ps2x::TexturePack::Entry* e) { return u64(1) << 63 | u64(reinterpret_cast<std::uintptr_t>(e)); };
+    const auto found = b.pack_images.find(&entry);
+    if (found == b.pack_images.end()) {
+        if (!entry.requested) b.pack->load(entry);
+        return 0;
+    }
+    PackImage& image = found->second;
+    if (!image.bytes) {
+        if (b.pack_frame_bytes >= kEachPicture) return 0;
+        while (b.pack_bytes > b.texture_budget || b.pack_sent.size() >= 2048) {
+            const auto old = std::min_element(b.pack_sent.begin(), b.pack_sent.end(), [&](auto* x, auto* y) {
+                return b.pack_images[x].last_used < b.pack_images[y].last_used; });
+            const PackImage& gone = b.pack_images[*old];
+            if (gone.last_used + 2 > b.picture) {
+                b.pack_frame_bytes = kEachPicture;      // (all drawn: no more looked for in this picture)
+                return 0;
+            }
+            ++b.mutations;
+            b.renderer->ReleaseTexture(key(*old));
+            b.pack_bytes -= gone.bytes;
+            (*old)->requested = false;                  // (read again when it is drawn again)
+            b.pack_images.erase(*old);
+            *old = b.pack_sent.back();
+            b.pack_sent.pop_back();
+        }
+        image.bytes = std::bit_ceil(u64(image.image->from->data.size()));       // (as the renderer's pieces of memory are)
+        b.pack_bytes += image.bytes;
+        b.pack_frame_bytes += image.bytes;
+        b.pack_sent.push_back(&entry);
+        b.renderer->UploadTexture(key(&entry), image.image);
+    }
+    image.last_used = b.picture;
+    return image.image->made == ps2gpu::GsImage::kMade ? key(&entry) : 0;
+}
+
 /* The renderer's key for the texture the current primitive samples, decoded if
    need be: by the CPU from its copy of local memory, or - when the GPU holds
    the texture's blocks newer (the race reads its own targets' alpha as
@@ -988,6 +1070,8 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
     // decoded there without a look at the CPU's copy.
     if (!t.valid && (GpuHolds(b, t.begin, t.end) || (clut_rows & ~b.clut_cpu))) {
         gpu_decode();
+        t.made = true;
+        t.image = nullptr;
         b.Validated(&t);
         t.decoded = false;              // the CPU's copy was not read: no hash to compare
     }
@@ -1002,21 +1086,29 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
         // the CPU, the race's streamed textures were a twelfth of the GS
         // thread), the hash kept to compare the next time.
         if (!t.decoded || content != t.content) {
-            gpu_decode();
+            t.made = false;
             t.content = content;
-        } else {
-            t.decoded_serial = b.serial;
+            // [Burnout] (A region repeated is no part of an image's own repeat: gs.frag's Replaced.)
+            ps2x::TexturePackKey name;
+            t.image = b.pack && Bits(c.clamp, 0, 2) != 3 && Bits(c.clamp, 2, 2) != 3 && PackKey(b, c.tex0, &name)
+                          ? b.pack->find(name) : nullptr;
         }
+        t.decoded_serial = b.serial;
         b.Validated(&t);
         t.decoded = true;
     }
-    const u64 renderer_key = t.renderer_key;
+    if (!b.texture_budget) b.texture_budget = std::max<u64>(b.renderer->TextureBudget(), u64(1) << 20);
+    u64 renderer_key = t.image ? PackTexture(b, *t.image) : 0;
+    if (!renderer_key) {
+        if (!t.made) gpu_decode();
+        t.made = true;
+        renderer_key = t.renderer_key;
+    }
     // Keep the cache bounded: the least recently used go - past 4,096 (a race
     // keeps over 2,048 about, and each one evicted came back decoded again) or
     // past the renderer's budget in bytes (a long game's 4,096 large textures
     // took the GPU's whole memory: its next images were not made, the game's
     // surfaces white). Never this draw's own.
-    if (!b.texture_budget) b.texture_budget = std::max<u64>(b.renderer->TextureBudget(), u64(1) << 20);
     while (b.textures.size() > 1 && (b.textures.size() > 4096 || b.texture_bytes > b.texture_budget)) {
         const u64 old = b.texture_lru.back();
         if (old == key) break;
@@ -1946,7 +2038,7 @@ void RecoverLostGpu(Bridge& b) {
         b.gpu.reset();
         ps2gpu::DeviceMadeAgain();
         b.gpu = ps2gpu::CreateGpu(&error);
-        if (b.gpu) b.renderer = ps2gpu::CreateGsRenderer(*b.gpu, &error);
+        if (b.gpu) b.renderer = ps2gpu::CreateGsRenderer(*b.gpu, &error, b.pack != nullptr);
     }
     if (!b.renderer) throw std::runtime_error("the GPU's device was lost and could not be made again: " + error);
     b.renderer = ps2gpu::MakeThreadedGsRenderer(std::move(b.renderer));
@@ -1961,6 +2053,10 @@ void RecoverLostGpu(Bridge& b) {
     for (auto& page : b.texture_pages) page.clear();
     b.texture_bytes = 0;
     b.texture_budget = 0;
+    for (auto& [entry, image] : b.pack_images) entry->requested = false;
+    b.pack_images.clear();
+    b.pack_sent.clear();
+    b.pack_bytes = 0;
 }
 
 }  // namespace bridge
@@ -1968,11 +2064,12 @@ using namespace bridge;
 
 struct GpuGs::State : Bridge {};
 
-GpuGs::GpuGs() : state_(std::make_unique<State>()) {
+GpuGs::GpuGs(ps2x::TexturePack* pack) : state_(std::make_unique<State>()) {
     Bridge& b = *state_;
     std::string error;
+    b.pack = pack;
     b.gpu = ps2gpu::CreateGpu(&error);
-    if (b.gpu) b.renderer = ps2gpu::CreateGsRenderer(*b.gpu, &error);
+    if (b.gpu) b.renderer = ps2gpu::CreateGsRenderer(*b.gpu, &error, b.pack != nullptr);
     if (!b.renderer) throw std::runtime_error(error);
     // Vulkan's recording on a thread of its own, beside the GS thread's.
     b.renderer = ps2gpu::MakeThreadedGsRenderer(std::move(b.renderer));
@@ -2011,6 +2108,15 @@ std::shared_ptr<ps2gpu::GsPicture> GpuGs::ReadPicture(u32 fbp, u32 fbw, u32 psm,
 
 void GpuGs::EndFrame() {
     if (ps2gpu::DeviceLost()) RecoverLostGpu(*state_);
+    ++state_->picture;
+    state_->pack_frame_bytes = 0;
+    if (state_->pack)
+        for (auto read = state_->pack->takeLoaded(); read.entry; read = state_->pack->takeLoaded())
+            if (read.image) {
+                auto image = std::make_shared<ps2gpu::GsImage>();
+                image->from = std::move(read.image);
+                state_->pack_images[read.entry].image = std::move(image);
+            }
     state_->renderer->Kick();
 }
 

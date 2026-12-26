@@ -43,3 +43,7 @@ SLUS_*
 
 # Player settings written by the game on first launch.
 /settings.ini
+
+# The player's mods.
+/mods/*
+!/mods/README.md

@@ -15,7 +15,8 @@ namespace ps2host {
 
 class GpuGs {
 public:
-    GpuGs();                    // std::runtime_error: no Vulkan device that can draw it
+    /* `pack`: [Burnout] images to draw in the textures' place, kept by the caller. */
+    explicit GpuGs(ps2x::TexturePack* pack = nullptr);  // std::runtime_error: no Vulkan device that can draw it
     ~GpuGs();
 
     gs::Gs& model();

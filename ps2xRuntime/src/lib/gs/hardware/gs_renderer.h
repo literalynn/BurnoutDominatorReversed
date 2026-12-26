@@ -20,7 +20,16 @@
 #include <string>
 #include <vector>
 
+#include "runtime/texture_pack.h"
+
 namespace ps2gpu {
+
+/* [Burnout] An image drawn in the place of a texture (UploadTexture). */
+struct GsImage {
+    std::unique_ptr<ps2x::TexturePackImage> from;       // let go once it is on its way to the GPU
+    enum Made : int { kWaiting, kMade, kFailed };
+    std::atomic<int> made{kWaiting};                    // by the renderer: may be drawn, or never
+};
 
 /* A GPU device the GS renderer draws with: a Vulkan instance and device with
    one graphics queue (Vulkan 1.3, or 1.2 or 1.1 with its extensions). */
@@ -214,6 +223,9 @@ public:
        it. */
     virtual std::uint32_t Scale() const { return 1; }
     virtual void SetScale(std::uint32_t scale) { (void)scale; }
+    /* [Burnout] An image of any size under a texture's key, for the draws whose GsDrawState::texture it then is: their
+       coordinates, sizes and wrapping stay the texture's own (a region's repeat apart: never drawn with one). */
+    virtual void UploadTexture(std::uint64_t key, std::shared_ptr<GsImage> image) = 0;
     /* Forgets a texture (after what is recorded has used it). */
     virtual void ReleaseTexture(std::uint64_t key) = 0;
     /* Triangles, three vertices each, in GS order. */
@@ -305,7 +317,8 @@ public:
         DepthFromMemory(zbp, width, height, fbw, zpsm);
     }
 };
-std::unique_ptr<GsRenderer> CreateGsRenderer(Gpu& gpu, std::string* error);
+/* `packs`: UploadTexture will be called. */
+std::unique_ptr<GsRenderer> CreateGsRenderer(Gpu& gpu, std::string* error, bool packs = false);
 /* The GPU's device lost (a submission, present or wait said VK_ERROR_DEVICE_LOST): the renderer on it draws
    nothing more, and its owner makes it again. */
 bool DeviceLost();

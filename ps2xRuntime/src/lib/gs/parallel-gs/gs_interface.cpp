@@ -6,6 +6,7 @@
 #include "page_tracker.hpp"
 #include "gs_interface.hpp"
 #include "gs_util.hpp"
+#include "texture_replacement.hpp"
 #include "shaders/swizzle_utils.h"
 #include "muglm/muglm_impl.hpp"
 #include "gs_registers_debug.hpp"
@@ -29,6 +30,13 @@ GSInterface::GSInterface()
 	// Ensure that default states will trigger a dirty flag.
 	render_pass.instances[0].frame.desc.PSM = 0x3f;
 	render_pass.instances[0].zbuf.desc.PSM = 0x7;
+}
+
+GSInterface::~GSInterface() = default;
+
+void GSInterface::set_texture_pack(ps2x::TexturePack &pack)
+{
+	replacement.reset(new TextureReplacement(pack, vram_size));
 }
 
 void GSInterface::reset_context_state()
@@ -751,6 +759,8 @@ void GSInterface::handle_clut_upload(uint32_t ctx_index)
 	}
 
 	render_pass.clut_instance = renderer.update_palette_cache(palette_desc);
+	if (replacement)
+		replacement->load_palette(render_pass.clut_instance, palette_desc);
 	bool replacing_clut = render_pass.latest_clut_instance == render_pass.clut_instance;
 	render_pass.latest_clut_instance = render_pass.clut_instance;
 	mark_texture_state_dirty();
@@ -1789,7 +1799,13 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 		{
 			TRACE("CACHE IMAGE", desc);
 			desc.hash = hasher.get();
-			image = renderer.create_cached_texture(desc);
+			// [Burnout] A texture pack's image takes the place of the one made from GS memory: same normalized
+			// coordinates, so the shaders need not know.
+			if (replacement)
+				image = replacement->find(desc, hasher.get());
+			const bool replaced = bool(image);
+			if (!replaced)
+				image = renderer.create_cached_texture(desc);
 
 			// Long-term references can persist across render passes, and intended for normal resource textures.
 			// They will generally be invalidated when it's overwritten by a copy or FB write.
@@ -1809,7 +1825,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 				{
 					if (tracker.register_cached_texture(state_tracker.tex.page_rects, desc.rect.levels,
 														csa_mask, render_pass.clut_instance,
-														hasher.get(), image) == PageTracker::UploadStrategy::CPU)
+														hasher.get(), image) == PageTracker::UploadStrategy::CPU && !replaced)
 					{
 						renderer.promote_cached_texture_upload_cpu(state_tracker.tex.page_rects[0]);
 					}
@@ -1823,9 +1839,10 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 				recycle_image_handle(image);
 			}
 
-			renderer.commit_cached_texture(render_pass.tex_infos.size(),
-			                               desc.rect.levels == 1 && !long_term_cache_texture &&
-			                               !debug_mode.disable_sampler_feedback);
+			if (!replaced)
+				renderer.commit_cached_texture(render_pass.tex_infos.size(),
+				                               desc.rect.levels == 1 && !long_term_cache_texture &&
+				                               !debug_mode.disable_sampler_feedback);
 		}
 
 		texture_index = render_pass.tex_infos.size();
@@ -1845,13 +1862,14 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 		TextureInfo info = {};
 		info.view = &image->get_view();
 		info.info.sizes = vec4(float(width), float(height),
-							   1.0f / float(info.view->get_view_width()),
-							   1.0f / float(info.view->get_view_height()));
+							   // [Burnout] The texels the image stands for: a replacement has more.
+							   1.0f / float(desc.rect.width),
+							   1.0f / float(desc.rect.height));
 
 		if (uint32_t(desc.clamp.desc.WMS) == CLAMPBits::CLAMP)
 		{
 			info.info.region.x = 0.0f;
-			info.info.region.z = float(info.view->get_view_width()) - 1.0f;
+			info.info.region.z = float(desc.rect.width) - 1.0f;
 		}
 		else if (uint32_t(desc.clamp.desc.WMS) == CLAMPBits::REGION_CLAMP)
 		{
@@ -1862,7 +1880,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 		if (uint32_t(desc.clamp.desc.WMT) == CLAMPBits::CLAMP)
 		{
 			info.info.region.y = 0.0f;
-			info.info.region.w = float(info.view->get_view_height()) - 1.0f;
+			info.info.region.w = float(desc.rect.height) - 1.0f;
 		}
 		else if (uint32_t(desc.clamp.desc.WMT) == CLAMPBits::REGION_CLAMP)
 		{
@@ -2924,12 +2942,18 @@ void GSInterface::drawing_kick_append()
 		auto fb_rect = compute_fb_rect();
 		fb_rect.write_mask &= fb_instance.color_write_mask;
 		tracker.mark_fb_write(fb_rect);
+		if (replacement)
+			replacement->forget(fb_rect);
 
 		if (fb_instance.z_sensitive)
 		{
 			auto z_rect = compute_z_rect();
 			if (fb_instance.z_write)
+			{
 				tracker.mark_fb_write(z_rect);
+				if (replacement)
+					replacement->forget(z_rect);
+			}
 			else
 				tracker.mark_fb_read(z_rect);
 		}
@@ -3224,40 +3248,15 @@ void GSInterface::flush_pending_transfer(bool keep_alive, const uint64_t *payloa
 		{
 			// TODO: vram_upload.
 			void *mapped = renderer.begin_host_vram_access();
-			switch (transfer_state.copy.bitbltbuf.desc.DPSM)
-			{
-#define PSM_DISPATCH(psm) \
-		case psm: \
-			vram_upload<psm>(mapped, transfer_state.copy.host_data, \
-			                 transfer_state.copy.bitbltbuf.desc.DBP, transfer_state.copy.bitbltbuf.desc.DBW, \
-			                 transfer_state.copy.trxpos.desc.DSAX, transfer_state.copy.trxpos.desc.DSAY, \
-			                 transfer_state.copy.trxreg.desc.RRW, transfer_state.copy.trxreg.desc.RRH, vram_size - 1); \
-			break
-			PSM_DISPATCH(PSMT4);
-			PSM_DISPATCH(PSMT4HL);
-			PSM_DISPATCH(PSMT4HH);
-			PSM_DISPATCH(PSMT8);
-			PSM_DISPATCH(PSMT8H);
-			PSM_DISPATCH(PSMCT16);
-			PSM_DISPATCH(PSMCT16S);
-			PSM_DISPATCH(PSMZ16);
-			PSM_DISPATCH(PSMZ16S);
-			PSM_DISPATCH(PSMCT32);
-			PSM_DISPATCH(PSMZ32);
-			PSM_DISPATCH(PSMCT24);
-			PSM_DISPATCH(PSMZ24);
-#undef PSM_DISPATCH
-			default:
-#ifdef PARALLEL_GS_DEBUG
-				LOGW("Unsupported CPU upload format %u, falling back.\n", transfer_state.copy.bitbltbuf.desc.DPSM);
-#endif
-				copy_cpu = false;
-				break;
-			}
+			// [Burnout] upload_to_host: the same switch, shared with the texture packs' copy.
+			copy_cpu = upload_to_host(mapped, transfer_state.copy, vram_size - 1);
 
 			if (copy_cpu)
 				tracker.commit_host_write(dst_rect);
 		}
+
+		if (replacement)
+			replacement->upload(transfer_state.copy, dst_rect);
 
 		if (!copy_cpu)
 		{
@@ -3330,6 +3329,9 @@ void GSInterface::init_transfer()
 		                                  transfer_state.copy.bitbltbuf.desc.SPSM);
 
 		transfer_state.copy.needs_shadow_vram = tracker.mark_transfer_copy(dst_rect, src_rect);
+		// [Burnout] shortcut: a texture moved inside GS memory is no longer known to the texture packs.
+		if (replacement)
+			replacement->forget(dst_rect);
 		tracker.invalidate_texture_cache(render_pass.clut_instance);
 		renderer.copy_vram(transfer_state.copy, dst_rect);
 		invalidate_promoted_backbuffer(transfer_state.copy.bitbltbuf.desc.DBP / PGS_BLOCKS_PER_PAGE);
@@ -4615,6 +4617,8 @@ void GSInterface::end_vram_write(size_t offset, size_t size)
 	page_rect.block_mask = UINT32_MAX;
 	page_rect.write_mask = UINT32_MAX;
 
+	if (replacement)
+		replacement->write(static_cast<const uint8_t *>(renderer.begin_host_vram_access()) + offset, offset, size);
 	renderer.end_host_write_vram_access();
 	tracker.commit_host_write(page_rect);
 }
@@ -5036,6 +5040,10 @@ void GSInterface::vsync(const VSyncInfo &info_, GSRenderer::ScanoutCallback done
 {
 	auto info = info_;
 	auto ffmd = priv_registers.smode2.FFMD;
+
+	// [Burnout] The next use of a texture whose replacement is there now takes it.
+	if (replacement)
+		replacement->take_loaded(renderer, [this](Util::Hash hash) { tracker.forget_cached_texture(hash); });
 
 	// Somewhat of a hack to avoid having to turn off force_progressive manually.
 	if (state_tracker.has_complex_scanmsk_timeout)

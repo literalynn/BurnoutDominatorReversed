@@ -239,7 +239,7 @@ namespace launcher
 
         void drawNavigation(Rectangle area, bool compact)
         {
-            static const struct { const char *name; Icon symbol; } items[kPages] = {{"Play", iPlay}, {"Settings", iSettings}, {"Updates", iUpdates}, {"Console", iConsole}};
+            static const struct { const char *name; Icon symbol; } items[kPages] = {{"Play", iPlay}, {"Settings", iSettings}, {"Mods", iMods}, {"Updates", iUpdates}, {"Console", iConsole}};
             DrawRectangleRec(area, kSide);
             DrawRectangleRec(snap({area.x + area.width - hairline(), area.y, hairline(), area.height}), kLine);
             const float logo = u(32), logoX = compact ? area.x + (area.width - logo) / 2 : area.x + u(20);
@@ -276,7 +276,7 @@ namespace launcher
                 drawStatus(area, compact);
             if (const std::string &version = g.state["version"].text; !version.empty())
             {
-                const std::string shown = (compact ? "" : "Version ") + version;
+                const std::string shown = compact ? version : tr("Version {}", version);
                 print(F(fSmall), shown, compact ? area.x + (area.width - measure(F(fSmall), shown)) / 2 : area.x + u(24), area.y + area.height - u(24), kFaint);
             }
         }
@@ -306,7 +306,8 @@ namespace launcher
                     jump(id, scroll);
                 const float top = view.y + around + late - std::round(ease(id, scroll));
                 pushClip(view);
-                const float height = g.page == kPlay ? playPage(x, top, w) : g.page == kSettings ? settingsPage(x, top, w) : updatesPage(x, top, w);
+                const float height = g.page == kPlay ? playPage(x, top, w) : g.page == kSettings ? settingsPage(x, top, w)
+                                   : g.page == kMods ? modsPage(x, top, w) : updatesPage(x, top, w);
                 popClip();
                 content = around + height + around;
                 scrollbar(id, view, content, scroll);

@@ -42,7 +42,7 @@ namespace launcher
         {
             pathBox(g.iso, x, y, w, tr("Path of your Burnout Dominator ISO"), "browse");
             const float h = u(kControl + kNear);
-            return h + hint(tr("Your own Burnout Dominator ISO, European version (SLES-54627). Keep it where it is: the game reads it at every launch."), x, y + h, w);
+            return h + hint(tr("Your own Burnout Dominator ISO: European, American, Japanese, Asian or Korean. Keep it where it is: the game reads it at every launch."), x, y + h, w);
         }
 
         bool given(const Field &f) { return f.text.find_first_not_of(' ') != std::string::npos; }

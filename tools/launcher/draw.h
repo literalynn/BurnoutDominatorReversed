@@ -10,6 +10,7 @@
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace launcher
@@ -25,21 +26,21 @@ namespace launcher
 
     // --- Text -------------------------------------------------------------------
 
-    // A font at one size. Each glyph is kept at three positions a third of a pixel apart, so that letters keep the
-    // distances the font gives them.
+    // A font at one size. Each glyph is made when it is first needed, at three positions a third of a pixel apart, so that
+    // letters keep the distances the font gives them.
     struct Face
     {
         struct Glyph
         {
+            Texture2D atlas{};
             Rectangle source[3]{};
             Vector2 offset[3]{};
             float advance = 0;
         };
-        Texture2D atlas{};
-        std::vector<Glyph> glyphs;
-        std::vector<short> index; // of a codepoint's glyph
-        float size = 10, zoom = 1; // the height of a line's letters; what the atlas is enlarged by
-        bool own = false;
+        mutable std::unordered_map<int, Glyph> glyphs; // by codepoint
+        int font = 0, baseline = 0;
+        float em = 0, size = 10, zoom = 1; // the CSS font-size, the height of a line's letters, what a glyph is enlarged by
+        bool own = false;                  // of a font of the system, not raylib's
     };
     enum FaceName { fText, fBold, fSmall, fTitle, fHero, fMono, fCount };
     const Face &F(FaceName which);
@@ -55,7 +56,8 @@ namespace launcher
     float print(const Face &f, std::string_view s, float x, float middle, Color color);
     // The same, cut with "..." where it would pass `width`.
     float printCut(const Face &f, std::string_view s, float x, float middle, float width, Color color);
-    // The lines `text` takes in `width`: it breaks at spaces, inside a word longer than a line, and at '\n'.
+    // The lines `text` takes in `width`: it breaks at spaces, between Japanese characters, inside a word longer than a
+    // line, and at '\n'.
     std::vector<std::string_view> wrap(const Face &f, std::string_view text, float width);
     float lineHeight(const Face &f);
     // Wrapped text from (x, top); returns its height.
@@ -96,6 +98,6 @@ namespace launcher
     void disc(Vector2 centre, float radius, Color color);
     void ring(Vector2 centre, float radius, float thickness, Color color);
 
-    enum Icon { iNone, iPlay, iSettings, iUpdates, iConsole, iPlus, iFolder, iStop, iCheck, iAlert, iDown, iCross };
+    enum Icon { iNone, iPlay, iSettings, iMods, iUpdates, iConsole, iPlus, iFolder, iStop, iCheck, iAlert, iDown, iCross };
     void icon(Icon which, Vector2 centre, Color color, float size = 20);
 }

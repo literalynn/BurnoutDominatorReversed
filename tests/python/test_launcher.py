@@ -384,7 +384,7 @@ class LauncherTests(unittest.TestCase):
         # The tables are keyed by the English text: a line whose English changed would stop translating unnoticed.
         tools = ROOT / "tools"
         sources = "".join(path.read_text(encoding="utf-8") for path in (
-            *sorted(tools.glob("launcher*.py")), tools / "launcher.html", *sorted((tools / "launcher").glob("*.cpp")), tools / "launcher_settings.json",
+            *sorted(tools.glob("launcher*.py")), tools / "launcher.html", *sorted((tools / "launcher").glob("*.cpp")), tools / "launcher_settings.json", tools / "launcher_mods.json",
             tools / "install.py"))
         sources = re.sub(r'"\s*\n\s*f?"', "", sources).replace('\\"', '"').replace("\\\\", "\\")  # literals as the program sees them
         table = json.loads((tools / "launcher_settings.json").read_text(encoding="utf-8"))  # options show capitalized

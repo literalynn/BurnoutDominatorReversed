@@ -46,7 +46,8 @@ layout(push_constant) uniform Params {
     uint wms, wmt;      // CLAMP: 0 REPEAT, 1 CLAMP, 2 REGION_CLAMP, 3 REGION_REPEAT
     uint minu, maxu, minv, maxv;
     uint tw, th;        // TEX0's size (0: the image's own)
-    uint tex_format;    // a target read as 0 32-bit, 1 24-bit, 2 16-bit texels, 4 PSMT8H through the CLUT
+    uint tex_format;    // a target read as 0 32-bit, 1 24-bit, 2 16-bit texels, 4 PSMT8H through the CLUT;
+                        // bit 8: Replaced, its levels - 1 in bits 9-11
     uint texa;          // TEXA: TA0 in bits 0-7, TA1 8-15, AEM 16
     uint image_size;    // the bound image's size in its pixels, width in bits 0-15, height 16-31 - not
                         // asked of the image (textureSize: a sampler's message per pixel on some GPUs)
@@ -67,7 +68,7 @@ layout(push_constant) uniform Params {
 // do, for every pixel). Everything by default: the shader as it is.
 layout(constant_id = 0) const uint kFeatures = 0xFFFFFFFFu;
 const uint kTextured = 1u, kDither = 2u, kMip = 4u, kLinear = 8u, kExpand = 16u, kFine = 32u, kSnap = 64u,
-           kFog = 128u, kAlphaTest = 256u, kPabe = 512u, kLogic = 1024u, kSixteen = 2048u;
+           kFog = 128u, kAlphaTest = 256u, kPabe = 512u, kLogic = 1024u, kSixteen = 2048u, kReplaced = 4096u;
 bool Has(uint feature) { return (kFeatures & feature) != 0u; }
 const float kEdge = 1.0 / 16384.0;       // Sample's nudge past a texel's edge
 
@@ -263,6 +264,30 @@ vec4 Sample(vec2 uv) {
     return levels == 1 ? c0 : floor(c0 + (c1 - c0) * f + 0.5);
 }
 
+// [Burnout] A texture pack's image, of any size, where the texture is: (u, v), its wrapping and its regions in the
+// texture's own texels, `across` and `down` the way to the next pixels there. Filtered by the GPU: the level by the
+// pixel's own size (not the GS's, made for another picture), at an angle along both ways where it repeats, within
+// half a pixel of its bounds where it does not; the nearest pixel where the GS takes the nearest texel.
+bool IsReplaced() { return Has(kReplaced) && (p.tex_format >> 8) != 0u; }
+vec4 Replaced(vec2 uv, vec2 across, vec2 down) {
+    const vec2 size = vec2(TextureSize()), fine = vec2(ImageSize()) / size;     // (the image's pixels to a texel)
+    const bool linear = (p.bilinear & 1u) != 0u;
+    if (linear && p.wms == 0u && p.wmt == 0u)
+        return floor(textureGrad(texture_image, uv / size, across / size, down / size) * 255.0 + 0.5);
+    across *= fine;
+    down *= fine;
+    float level = clamp(0.5 * log2(max(dot(across, across), dot(down, down))), 0.0, float((p.tex_format >> 9) & 7u));
+    if (!linear) level = floor(level + 0.5);
+    const vec2 pixel = exp2(ceil(level)) / fine;        // the coarser level's, in texels
+    if (!linear) uv = (floor(uv / pixel + kEdge) + 0.5) * pixel;
+    const vec2 lo = vec2(p.wms == 2u ? float(p.minu) : 0.0, p.wmt == 2u ? float(p.minv) : 0.0);
+    const vec2 hi = vec2(p.wms == 2u ? float(p.maxu + 1u) : size.x, p.wmt == 2u ? float(p.maxv + 1u) : size.y);
+    const vec2 inside = clamp(uv, lo + 0.5 * pixel, max(hi - 0.5 * pixel, lo + 0.5 * pixel));
+    if (p.wms != 0u) uv.x = inside.x;
+    if (p.wmt != 0u) uv.y = inside.y;
+    return floor(textureLod(texture_image, uv / size, level) * 255.0 + 0.5);
+}
+
 #ifdef SINGLE_OUTPUT
 layout(location = 0) out vec4 colour;
 #else
@@ -296,19 +321,22 @@ void main() {
         // pixels (gs_renderer.cpp's DrawTriangles: further, where it meets
         // another), and - REPEAT, the sprite within one copy of the texture -
         // not wrapping round to its far side (a tile's edge: seams).
+        const vec2 across = dFdx(uv), down = dFdy(uv);
         const uint snap = (p.blend_ops >> 8) & 255u;
         if (Has(kSnap) && snap > 1u) {
             const vec2 size = vec2(TextureSize());
             const vec2 lo = min(range.xy, range.zw), hi = max(range.xy, range.zw);
             // [Burnout] The nearest texel: anywhere in the first and last ones the GS reads (a target drawn larger has
             // several pixels there: the first column of each strip took its neighbour's).
-            uv = p.bilinear != 0u ? clamp(uv, lo * size, hi * size)
+            // (A pack's image: as far as its outer pixels' middles, where the texel's own was.)
+            const vec2 half_pixel = IsReplaced() ? min(0.5 * size / vec2(ImageSize()), vec2(0.5)) : vec2(0.5);
+            uv = p.bilinear != 0u ? clamp(uv, lo * size - (0.5 - half_pixel), hi * size + (0.5 - half_pixel))
                                   : clamp(uv, floor(lo * size + kEdge), floor(hi * size + kEdge) + 0.99);
-            const float inset = p.bilinear != 0u ? 0.5 : 0.001;
-            if (p.wms == 0u && lo.x >= 0.0 && hi.x <= 1.0) uv.x = clamp(uv.x, inset, size.x - inset);
-            if (p.wmt == 0u && lo.y >= 0.0 && hi.y <= 1.0) uv.y = clamp(uv.y, inset, size.y - inset);
+            const vec2 inset = p.bilinear != 0u ? half_pixel : vec2(0.001);
+            if (p.wms == 0u && lo.x >= 0.0 && hi.x <= 1.0) uv.x = clamp(uv.x, inset.x, size.x - inset.x);
+            if (p.wmt == 0u && lo.y >= 0.0 && hi.y <= 1.0) uv.y = clamp(uv.y, inset.y, size.y - inset.y);
         }
-        const vec4 t = Sample(uv);
+        const vec4 t = IsReplaced() ? Replaced(uv, across, down) : Sample(uv);
         vec3 product = floor(t.rgb * v.rgb / 128.0);
         if (p.tfx == 0u) {
             c.rgb = product;

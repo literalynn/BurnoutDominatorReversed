@@ -857,6 +857,18 @@ Vulkan::ImageHandle PageTracker::find_cached_texture(Util::Hash hash) const
 	return cached_texture->image;
 }
 
+void PageTracker::forget_cached_texture(Util::Hash hash)
+{
+	auto *tex = cached_textures.find(hash);
+	if (!tex)
+		return;
+	cached_textures.erase(tex);
+	cb.invalidate_texture_hash(hash, false);
+	cb.recycle_image_handle(std::move(tex->image));
+	tex->image = {};
+	tex->status = CachedTexture::Status::Dead;
+}
+
 void PageTracker::garbage_collect_texture_masked_handles(std::vector<CachedTextureMasked> &textures)
 {
 	auto itr = Util::unstable_remove_if(textures.begin(), textures.end(), [](const CachedTextureMasked &masked) {

@@ -23,6 +23,7 @@ import launcher_desktop as desktop
 from launcher_server import BUILD
 from launcher_settings import (LANGUAGES, apply_settings, current_settings, default_settings, parse_settings, settings_table,
                                swap_buttons, translate)
+import launcher_mods
 import launcher_updates as updates
 import launcher_window
 import portable_toolchain
@@ -140,6 +141,7 @@ class Launcher:
         self.restart: list[str] | None = None  # set to the new launcher's arguments after an update
         self.front = 0  # bumped when the launcher is started again: the open window comes to the front
         self.missing = ""  # what the installation lacks, for the page's alert
+        self.mod = ""  # the last one asked for
         self.compiler: dict = {}  # the offer to download the C++ compiler, when Windows has none
         self.components: list[dict] = []  # what builds the game on Windows, and whether it is there
         self.window_build = threading.Lock()  # one at a time
@@ -273,6 +275,8 @@ class Launcher:
             "profiles": self.profiles(), "profile": self.profile(), "saves": str(self.root or ""),
             "settings": self.settings(), "settings_stamp": SETTINGS.stat().st_mtime_ns if SETTINGS.is_file() else 0,
             "table": settings_table(words, versions.languages(self.local / "disc")), "language": self.language(), "text": words,
+            "mods": [mod | {"text": say(mod["text"]), "size": say(mod.get("size", "")), "coming": job.title == "Mod download" and mod["id"] == self.mod} for mod in launcher_mods.mods()],
+            "mods_folder": str(launcher_mods.FOLDER),
             "version": updates.installed_version(), "changelog": updates.changelog_entries(updates.installed_changelog()),
             "updates": self.updates | {"note": say(self.updates["note"]),
                                        "new": [[words.get(text, text) for text in entry] for entry in self.updates["new"]]},
@@ -454,6 +458,20 @@ class Launcher:
             self.show_presence()
             self.touch()  # every open window draws itself again, in the new language
 
+    # --- Mods ---------------------------------------------------------------
+
+    def download_mod(self, name: str) -> None:
+        if name not in (mod["id"] for mod in launcher_mods.CATALOG):
+            raise ValueError(f"Unknown mod: {name}")
+        # A download that was stopped did not tidy up after itself.
+        self.start("Mod download", tool("launcher_mods.py", "--install", name),
+                   lambda _code: shutil.rmtree(launcher_mods.FOLDER / launcher_mods.PARTS, ignore_errors=True))
+        self.mod = name
+
+    def turn_mod(self, name: str, on: bool) -> None:
+        launcher_mods.turn(name, on)
+        self.touch()
+
     # --- Updates ------------------------------------------------------------
 
     def check_updates(self) -> None:
@@ -542,6 +560,9 @@ class Launcher:
             "new-profile": lambda: self.new_profile(given("name"), given("saves")),
             "open-profile": lambda: self.open_profile(given("profile")),
             "settings": lambda: self.save_settings(dict(body.get("values", {}))),
+            "download-mod": lambda: self.download_mod(given("mod")),
+            "turn-mod": lambda: self.turn_mod(given("mod"), given("on") == "true"),
+            "open-mods": lambda: desktop.open_folder(launcher_mods.FOLDER),
             "check-updates": lambda: threading.Thread(target=self.check_updates, daemon=True).start(),
             "update": self.update,
         }

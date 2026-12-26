@@ -20,6 +20,12 @@
 #include <functional>
 #include <memory>
 
+namespace ps2x
+{
+class TexturePack;
+struct TexturePackImage;
+}
+
 namespace ParallelGS
 {
 struct ScanoutResult
@@ -271,6 +277,11 @@ public:
 	void promote_cached_texture_upload_cpu(const PageRect &rect);
 	void commit_cached_texture(uint32_t tex_info_index, bool sampler_feedback);
 
+	// [Burnout] An image of a texture pack, with its levels; uploaded with the next pass's textures. None when the GPU cannot.
+	Vulkan::ImageHandle create_replacement_texture(const ps2x::TexturePackImage &image);
+	// The bytes of them to keep: 1 GiB, or a sixth of the GPU's memory when it has less than 6.
+	VkDeviceSize get_replacement_budget() const { return std::min<VkDeviceSize>(max_image_slab_size / 2, 1u << 30); }
+
 	Vulkan::ImageHandle copy_cached_texture(const Vulkan::Image &img, const VkRect2D &rect);
 
 	// Creating 1k+ VkImages per frame can be a noticeable CPU burden on drivers.
@@ -400,6 +411,15 @@ private:
 	static_assert(sizeof(TextureAnalysis) * MaxTextures <= Vulkan::VULKAN_MAX_UBO_SIZE, "Too large analysis struct.");
 
 	std::vector<TextureUpload> texture_uploads;
+
+	// [Burnout] Of texture packs: copied from a buffer, where the game's are made by a shader.
+	struct ReplacementUpload
+	{
+		Vulkan::ImageHandle image;
+		Vulkan::BufferHandle data;
+		std::vector<VkBufferImageCopy> levels;
+	};
+	std::vector<ReplacementUpload> replacement_uploads;
 	std::vector<TextureAnalysis> texture_analysis;
 
 	struct
@@ -650,6 +670,7 @@ private:
 	struct CacheUploadTask
 	{
 		std::vector<TextureUpload> uploads;
+		std::vector<ReplacementUpload> replacements;
 		std::vector<VkImageMemoryBarrier2> pre_barriers, post_barriers;
 		std::vector<PaletteUploadDescriptor> palettes;
 		uint32_t base_clut_instance = 0;

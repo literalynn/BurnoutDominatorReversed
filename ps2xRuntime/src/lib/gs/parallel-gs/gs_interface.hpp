@@ -236,6 +236,8 @@ struct Hacks
 	bool allow_blend_demote = false;
 };
 
+class TextureReplacement;
+
 class SignalInterface
 {
 public:
@@ -252,6 +254,7 @@ class GSInterface final
 {
 public:
 	GSInterface();
+	~GSInterface();
 	bool init(Vulkan::Device *device, const GSOptions &options);
 	void reset_context_state();
 
@@ -261,6 +264,9 @@ public:
 
 	// Optional interface if application wants to listen for these IRQ related events.
 	void set_signal_interface(SignalInterface *iface);
+
+	// [Burnout] The images that replace the game's textures (texture_replacement.hpp); before the first upload.
+	void set_texture_pack(ps2x::TexturePack &pack);
 
 	// GIF payload format.
 	void gif_transfer(uint32_t path, const void *data, size_t size);
@@ -649,5 +655,6 @@ private:
 	void invalidate_promoted_backbuffer(uint32_t fbp);
 
 	SignalInterface *signal_interface = nullptr;
+	std::unique_ptr<TextureReplacement> replacement; // [Burnout] none without a texture pack
 };
 }

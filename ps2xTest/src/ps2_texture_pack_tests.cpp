@@ -1,0 +1,155 @@
+#include "MiniTest.h"
+#include "runtime/texture_pack.h"
+#ifdef PS2X_GS_PARALLEL
+#include "gs_util.hpp"
+#include "texture_replacement.hpp"
+#include <random>
+#endif
+
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace
+{
+    void writeDds(const std::filesystem::path &file, uint32_t width, uint32_t height, uint8_t fill, size_t bytes)
+    {
+        uint32_t header[32] = {};
+        std::memcpy(&header[0], "DDS ", 4);
+        header[1] = 124;
+        header[3] = height;
+        header[4] = width;
+        header[20] = 4;
+        std::memcpy(&header[21], "DXT5", 4);
+        std::filesystem::create_directories(file.parent_path());
+        std::ofstream out(file, std::ios::binary);
+        out.write(reinterpret_cast<const char *>(header), sizeof(header));
+        out << std::string(bytes, char(fill));
+    }
+
+    ps2x::TexturePack::Loaded wait(ps2x::TexturePack &pack)
+    {
+        for (int tries = 0; tries < 5000; ++tries)
+        {
+            if (auto loaded = pack.takeLoaded(); loaded.entry)
+                return loaded;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return {};
+    }
+}
+
+void register_ps2_texture_pack_tests()
+{
+    MiniTest::Case("TexturePack", [](TestCase &tc)
+    {
+        tc.Run("the hash is XXH3's", [](TestCase &t)
+        {
+            // The buffer and the values of xxHash's own sanity check (seed 0).
+            std::vector<uint8_t> data;
+            for (uint64_t next = 0x9E3779B1u; data.size() < 2367; next *= 11400714785074694797ull)
+                data.push_back(uint8_t(next >> 56));
+            const struct { size_t size; uint64_t hash; } known[] = {
+                {12, 0xA713DAF0DFBB77E7ull}, {24, 0xA3FE70BF9D3510EBull}, {48, 0x397DA259ECBA1F11ull}, {80, 0xBCDEFBBB2C47C90Aull},
+                {195, 0xCD94217EE362EC3Aull}, {403, 0xCDEB804D65C6DEA4ull}, {512, 0x617E49599013CB6Bull}, {2048, 0xDD59E2C3A5F038E0ull},
+                {2240, 0x6E73A90539CF2948ull}, {2367, 0xCB37AEB9E5D361EDull}};
+            for (const auto &one : known)
+                t.IsTrue(ps2x::xxh3(data.data(), one.size) == one.hash, "XXH3 of " + std::to_string(one.size) + " bytes");
+        });
+
+        tc.Run("the mods that are on give their images", [](TestCase &t)
+        {
+            const auto mods = std::filesystem::temp_directory_path() / ("bdr_mods_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            writeDds(mods / "a pack/SLUS/replacements/12-34-00005994.dds", 16, 16, 1, 256);
+            writeDds(mods / "a pack/SLUS/replacements/12-34-00005994-mip1.dds", 8, 8, 2, 64);
+            writeDds(mods / "a pack/ab-cd-00005994.dds", 16, 16, 1, 255); // cut
+            writeDds(mods / "a pack/notes.dds", 16, 16, 1, 256);
+            writeDds(mods / "a pack" / std::filesystem::path(u8"\u8eca.dds"), 16, 16, 1, 256);
+            writeDds(mods / "a pack/94e30d971b37f631-94e30d971b37f631-00005994.dds", 16, 16, 1, 256); // not a picture
+            writeDds(mods / "a pack/77-88-00005994.dds", 16, 16, 1, 256);
+            writeDds(mods / "a pack/77-88-00005994-mip1.dds", 8, 8, 2, 64);
+            writeDds(mods / "b pack/77-88-00005994.dds", 16, 16, 9, 256); // the last mod wins
+            writeDds(mods / "off pack/99-99-00005994.dds", 16, 16, 1, 256);
+            std::ofstream(mods / "off pack/off");
+            writeDds(mods / ".download/98-98-00005994.dds", 16, 16, 1, 256);
+            {
+                ps2x::TexturePack pack(mods);
+                t.Equals(pack.size(), size_t(3), "the textures of the mods that are on");
+                t.IsTrue(!pack.find({0x12, 0x35, 0x1994}) && !pack.find({0x99, 0x99, 0x1994}), "no other name is found");
+                t.IsTrue(pack.has(0x1994) && !pack.has(0x1995), "the formats and sizes it has");
+                if (auto *entry = pack.find({0x12, 0x34, 0x1994}))
+                {
+                    pack.load(*entry);
+                    const auto loaded = wait(pack);
+                    t.IsTrue(loaded.entry == entry && loaded.image && loaded.image->levels.size() == 3 && loaded.image->levels[1].width == 8 && loaded.image->data.size() == 336 && loaded.image->data[256] == 2,
+                             "an image comes with its smaller level, and the ones it lacks");
+                }
+                if (auto *entry = pack.find({0xab, 0xcd, 0x1994}))
+                {
+                    pack.load(*entry);
+                    const auto loaded = wait(pack);
+                    t.IsTrue(loaded.entry == entry && !loaded.image, "a file that is cut gives nothing");
+                }
+                if (auto *entry = pack.find({0x77, 0x88, 0x1994}))
+                {
+                    pack.load(*entry);
+                    const auto loaded = wait(pack);
+                    t.IsTrue(loaded.image && loaded.image->data[0] == 9 && loaded.image->data[256] != 2, "the last mod in alphabetical order wins, whole");
+                }
+            }
+            std::filesystem::remove_all(mods);
+        });
+
+        tc.Run("a level is half the one before", [](TestCase &t)
+        {
+            ps2x::TexturePackImage image;
+            const uint8_t red[16] = {0x80, 0x80, 0, 0, 0, 0, 0, 0, 0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0}; // a BC3 block
+            for (int i = 0; i < 4; ++i)
+                image.data.insert(image.data.end(), red, red + sizeof(red));
+            image.levels = {{8, 8, 0, 64}};
+            ps2x::makeLevels(image);
+            t.IsTrue(image.levels.size() == 2 && image.levels[1].width == 4 && image.data.size() == 80 && std::memcmp(&image.data[64], red, sizeof(red)) == 0,
+                     "one colour stays that colour");
+
+            image = {ps2x::TexturePackImage::Format::BGRA8, {{8, 8, 0, 256}}, std::vector<uint8_t>(256)};
+            for (size_t i = 0; i < 256; ++i)
+                image.data[i] = uint8_t(i / 4 % 2 * 200); // columns of 0 and 200
+            ps2x::makeLevels(image);
+            t.IsTrue(image.levels.size() == 2 && image.data.size() == 320 && image.data[256] == 100 && image.data[319] == 100, "four pixels give their mean");
+        });
+
+#ifdef PS2X_GS_PARALLEL
+        tc.Run("whole columns are uploaded as pixel by pixel", [](TestCase &t)
+        {
+            using namespace ParallelGS;
+            std::mt19937 random(1);
+            std::vector<uint8_t> quick(4 << 20), slow(quick.size()), data(256 * 64 * 4);
+            for (auto &byte : data)
+                byte = uint8_t(random());
+            int differ = 0;
+            for (int i = 0; i < 400; ++i)
+            {
+                CopyDescriptor copy = {};
+                auto &to = copy.bitbltbuf.desc;
+                const bool half = (i & 2) != 0, whole = (i & 1) != 0;
+                to.DPSM = half ? PSMCT16 : PSMCT32;
+                to.DBP = random() % 16384;
+                to.DBW = 1 + random() % 16;
+                copy.trxpos.desc.DSAX = random() % 64 * (whole ? 16 : 1);
+                copy.trxpos.desc.DSAY = random() % 1024 * (whole ? 2 : 1);
+                copy.trxreg.desc.RRW = (1 + random() % 16) * 16;
+                copy.trxreg.desc.RRH = (1 + random() % 32) * 2;
+                copy.host_data = data.data();
+                upload_to_host(quick.data(), copy, (4 << 20) - 1);
+                (half ? vram_upload<PSMCT16> : vram_upload<PSMCT32>)(slow.data(), copy.host_data, to.DBP, to.DBW, copy.trxpos.desc.DSAX, copy.trxpos.desc.DSAY,
+                                                                     copy.trxreg.desc.RRW, copy.trxreg.desc.RRH, (4 << 20) - 1);
+                differ += quick != slow;
+            }
+            t.Equals(differ, 0, "uploads that differ");
+        });
+#endif
+    });
+}

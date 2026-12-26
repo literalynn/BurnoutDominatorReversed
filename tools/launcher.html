@@ -202,6 +202,7 @@ code { background: var(--raised); border-radius: 5px; padding: 1px 5px; font: 12
 <svg hidden>
   <symbol id="i-play" viewBox="-10 -10 20 20"><path fill="currentColor" d="M-4-6v12L6 0z"/></symbol>
   <symbol id="i-settings" viewBox="-10 -10 20 20"><path d="M-7-5.5H.8M5.2-5.5H7M-7 0h1.8M-.8 0H7M-7 5.5H-.2M4.2 5.5H7"/><circle cx="3" cy="-5.5" r="2.2"/><circle cx="-3" r="2.2"/><circle cx="2" cy="5.5" r="2.2"/></symbol>
+  <symbol id="i-mods" viewBox="-10 -10 20 20"><path d="M-7-7h5.5v5.5H-7zM-7 1.5h5.5V7H-7zM1.5 1.5H7V7H1.5zM4.25-7v5.5M1.5-4.25H7"/></symbol>
   <symbol id="i-updates" viewBox="-10 -10 20 20"><path d="M0-7v9.5M-4-1.5l4 4 4-4M-7 3v4H7V3"/></symbol>
   <symbol id="i-console" viewBox="-10 -10 20 20"><path d="M-6.5-5l5 5-5 5M1 5h6"/></symbol>
   <symbol id="i-plus" viewBox="-10 -10 20 20"><path d="M-6 0H6M0-6V6"/></symbol>
@@ -216,6 +217,7 @@ code { background: var(--raised); border-radius: 5px; padding: 1px 5px; font: 12
   <nav>
     <button data-page="play" class="on" title="Play"><svg class="icon"><use href="#i-play"/></svg><span>Play</span></button>
     <button data-page="settings" title="Settings"><svg class="icon"><use href="#i-settings"/></svg><span>Settings</span></button>
+    <button data-page="mods" title="Mods"><svg class="icon"><use href="#i-mods"/></svg><span>Mods</span></button>
     <button data-page="updates" title="Updates"><svg class="icon"><use href="#i-updates"/></svg><span>Updates</span><i class="dot" id="update-dot" hidden></i></button>
     <button data-page="console" title="Console"><svg class="icon"><use href="#i-console"/></svg><span>Console</span></button>
   </nav>
@@ -277,7 +279,7 @@ code { background: var(--raised); border-radius: 5px; padding: 1px 5px; font: 12
     <!-- In the first step of the installation, and under "Game disc" once the game is installed. -->
     <div id="disc">
       <div class="line"><input type="text" class="wide" id="iso" placeholder="Path of your Burnout Dominator ISO" spellcheck="false"><button class="btn" id="browse">Browse</button></div>
-      <p class="hint">Your own Burnout Dominator ISO, European version (SLES-54627). Keep it where it is: the game reads it at every launch.</p>
+      <p class="hint">Your own Burnout Dominator ISO: European, American, Japanese, Asian or Korean. Keep it where it is: the game reads it at every launch.</p>
       <div class="line" id="use-disc" hidden><button class="btn primary">Use this disc</button></div>
     </div>
   </section>
@@ -286,6 +288,15 @@ code { background: var(--raised); border-radius: 5px; padding: 1px 5px; font: 12
     <div class="head"><h1>Settings</h1><p id="settings-note"></p></div>
     <div class="tabs" id="groups" role="tablist"></div>
     <div class="card" id="settings-list"></div>
+  </section>
+
+  <section id="mods" class="page">
+    <div class="head"><h1>Mods</h1><p>They change the game's looks. What you turn on or off here applies the next time the game starts.</p></div>
+    <div class="card" id="mods-list"></div>
+    <div class="card set">
+      <div class="what"><b>Mods folder</b><small id="mods-folder"></small></div>
+      <button class="btn" id="open-mods"><svg class="icon"><use href="#i-folder"/></svg><span>Open the folder</span></button>
+    </div>
   </section>
 
   <section id="updates" class="page">
@@ -691,7 +702,7 @@ function render(s) {
   const busy = !!s.running;
   document.body.classList.toggle("busy", busy);
   document.querySelectorAll(".idle").forEach(button => { button.disabled = busy; });
-  $("version").replaceChildren(element("i", "", s.version && "Version "), s.version);
+  $("version").replaceChildren(element("i", "", s.version && t("Version {}", "")), s.version);
   $("version").firstChild.style.fontStyle = "normal";
   if (document.activeElement !== $("iso") && !$("iso").dataset.edited) $("iso").value = s.iso;
   $("missing").hidden = !s.missing;
@@ -725,7 +736,9 @@ function render(s) {
   $("purge-text").textContent = s.purge;
   if (!s.purge) $("purge-fold").hidden = true;
   renderSteps(s);
-  renderMain(s);
+  $("mods-list").replaceChildren(...s.mods.map(modRow));
+  $("mods-folder").textContent = t("Any texture pack made for PCSX2 works: put its folder in {}.", s.mods_folder);
+  renderMain(s); // the meters too
   $("stop").hidden = !busy;
   // Drawn again only when the file is newer than what the page shows: an answer that was already on its way
   // when the page saved a setting must not put the old value back.
@@ -734,12 +747,36 @@ function render(s) {
     renderSettings(s.settings);
   }
   const updates = s.updates;
-  $("update-version").textContent = s.version ? "Version " + s.version : "Burnout Dominator Reversed";
+  $("update-version").textContent = s.version ? t("Version {}", s.version) : "Burnout Dominator Reversed";
   $("update-note").textContent = updates.note;
   $("update").hidden = $("update-dot").hidden = !updates.behind;
   $("update-card").classList.toggle("red", updates.behind);
   $("entries-title").textContent = updates.behind ? t("What the update brings") : t("What changed");
   $("entries").innerHTML = (updates.behind ? updates.new : s.changelog).map(([heading, body]) => entryHtml(heading, body)).join("");
+}
+
+function modRow(mod) {
+  const line = element("div", "set"), what = element("div", "what");
+  what.append(element("b", "", mod.name), element("small", "", [mod.text, mod.size, mod.author && t("By {}.", mod.author)].filter(Boolean).join(" ")));
+  line.append(what);
+  if (mod.installed) {
+    const control = element("label", "switch"), input = element("input");
+    Object.assign(input, {type: "checkbox", checked: mod.on, ariaLabel: mod.name});
+    input.addEventListener("change", () => act("turn-mod", {mod: mod.id, on: String(input.checked)}));
+    control.append(input, element("i"));
+    line.append(control);
+  } else if (mod.coming) {
+    const meter = element("div", "meter");
+    meter.style.width = "160px";
+    line.append(meter);
+  } else {
+    const button = element("button", "btn primary");
+    button.append(icon("updates"), element("span", "", t("Download")));
+    button.disabled = !!state.running;
+    button.addEventListener("click", () => act("download-mod", {mod: mod.id}));
+    line.append(button);
+  }
+  return line;
 }
 
 // The steps stand out from what they print, and what went wrong from both.
@@ -788,6 +825,7 @@ $("purge-go").addEventListener("click", async () => { if (await act("purge")) un
 $("copy").addEventListener("click", async () => { await navigator.clipboard.writeText($("log").textContent); toast(t("Copied.")); });
 $("clear").addEventListener("click", () => { $("log").textContent = ""; });
 $("get-components").addEventListener("click", () => act("components"));
+$("open-mods").addEventListener("click", () => api("open-mods"));
 $("check").addEventListener("click", () => { $("update-note").textContent = t("Checking..."); api("check-updates"); });
 $("update").addEventListener("click", async () => { if (await act("update")) show("console"); });
 

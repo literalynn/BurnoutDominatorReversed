@@ -220,6 +220,8 @@ public:
     VkFence fences[kSlots] = {};
     bool dual_source = false;       /* dualSrcBlend: the GS's blending */
     bool logic_op = false;          /* logicOp: FBMSK's partly masked channels */
+    bool bc = false;                /* textureCompressionBC: a texture pack's images */
+    float anisotropy = 0;           /* samplerAnisotropy: the most, 0 for none */
 
 private:
     std::string describe_;

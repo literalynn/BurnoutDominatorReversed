@@ -2,6 +2,33 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Texture packs made for PCSX2 (December 26, 2026)
+
+- `ps2xRuntime/include/runtime/texture_pack.h`, `src/lib/texture_pack.cpp` (new, listed in `ps2xRuntime/CMakeLists.txt`): the images of the mods that are on, in PCSX2's format (FINDINGS E034), for both engines: names, the DDS files, a thread that reads them, and the smaller levels a pack lacks. Written from the format and the pack; no code of PCSX2's.
+- `src/lib/gs/parallel-gs/texture_replacement.hpp`, `.cpp` (new), `gs_interface.*`, `gs_renderer.*`, `page_tracker.*`: the accurate engine. GS memory is the GPU's there, so the front end keeps a copy of what the game uploads, and finds a texture's name in it. An image takes the place of the cached texture at its next use, 4 MB a frame. `upload_to_host` is the switch that was in `flush_pending_transfer`. What the GPU drew is not in the copy: the sky and the broken glass, whose textures the game makes with the GPU, keep the game's own images.
+- `src/lib/gs/hardware/gpu_bridge.*`, `gs_renderer.*`, `threaded_renderer.cpp`, `gpu.cpp`, `gpu_internal.h`, `vk_device.cpp`, `shaders/gs.frag` and its three `.spv.h`: the fast engine, which has GS memory at hand and replaces the sky too. 8 MB a picture, and no more memory than the GPU can spare: the images not drawn for longest leave first.
+- `cmake/ParallelGS.cmake`: `parallel-gs` is compiled as C++20, for the header above.
+- Outside the upstream tree: `src/burnout_main.cpp` gives the engines the `mods` folder next to settings.ini; `tools/launcher_mods.py` lists the mods, downloads them and turns them on or off.
+- Tests: `ps2xTest/src/ps2_texture_pack_tests.cpp` (names, files, order of the mods, levels, uploads into the copy). Without a mod the pictures of six scenes are the same bit for bit on both engines. With Panda_Venom's pack (6,342 images), the race, a start and the car choice take as long as without, on both.
+
+## The American, Japanese, Asian and Korean versions (December 26, 2026)
+
+- Outside the upstream tree. The American and Japanese programs differ from the European one by the letter of their region and by their build's date and name (5 bytes in the American one). The Asian and Korean ones differ from each other by 3 bytes, and from the European one by the order of the SDK's libraries: `project.json` says which ranges moved, `tools/versions.py` moves the function map and the VU programs' manifest with them, `src/burnout_overrides.cpp` binds the SDK's functions where they are.
+- `src/burnout_menu_art.cpp`: the Japanese disc's font for F1. `settings_menu.*` (`MenuArt::circleConfirms`): on the Japanese, Asian and Korean discs the circle chooses and the cross goes back in F1, as in the game. `src/burnout_texts.cpp`: the American file of texts.
+- `src/lib/settings_menu.cpp`: a long row grows no further than the arrow of its value.
+
+## The F1 menu drawn with the pause menu's pieces (December 26, 2026)
+
+- `ps2xRuntime/include/runtime/settings_menu.h`, `src/lib/settings_menu.cpp`: a game can lend the menu the pieces its own menus are made of (`MenuPiece`: an image or a flat shape, its four corners, its ink and opacity, the part it belongs to), in the order they are drawn. With them the top bar has its black gradient, its grime and its two rows of stripes, the bottom one its splashes, and the panel of a page its torn edges; the panel stretches with the number of rows. Sizes, slant, outline and shadow of the texts are the game's. In 16:9 they keep their proportions, where the game stretches them.
+- Outside the upstream tree: `src/burnout_menu_pieces.h` (new) has the 89 pieces of the pause menu and of its options, measured in the GS packets of a frame of each; `src/burnout_menu_art.cpp` takes their images from the player's disc. An image entry whose REF tags point past the value at +0x104 is read at the address less that value, plus 0x200 (FINDINGS E027).
+
+## The gamepad's buttons, and triggers as pedals (December 26, 2026)
+
+- `ps2xRuntime/include/runtime/host_settings.h`, `src/lib/host_settings.cpp`, `src/lib/ps2_pad.cpp`, `src/lib/settings_menu.cpp`: `pad_<button>` in settings.ini is the gamepad's button for each PS2 button, chosen in F1 > Controls > Gamepad buttons or in the launcher (issue 16). A button given to one takes the other's place, so that none is lost. `src/burnout_button_prompts.cpp`: the symbols the game shows follow. `swap_triggers` (1.7.0) is read as the two changes it was.
+- `analog_triggers` (off by default): the right trigger accelerates and the left one brakes, as far as they are pressed. `runtime/gamepad_rumble.h` gives the triggers' positions (`triggerPedals`), without their first and last tenth, and the two no longer press L2 and R2. Outside the upstream tree, `src/burnout_pedals.cpp` (new) gives them to the game where it reads its accelerator and brake (FINDINGS E033): the game itself takes any press for a full one.
+- In the deterministic race from `urace60000`, 10 seconds with the trigger at 25, 50, 75 and 100 %: 71, 96, 108 and 120.7 mph, and 120.7 with the cross button, to the last digit. A second of braking at 20, 50 and 100 %: from 49.8 mph without to 48.7, 47.1 and 44.4, and 44.4 with the square button. Not tried with a real gamepad.
+- `src/lib/Kernel/Syscalls/System.cpp`: `language` also takes `japanese` (0). The F1 menu offers the languages the disc has (`MenuArt::languages`), and so does the launcher.
+
 ## The fast engine's fog copy waited for (December 26, 2026)
 
 - `ps2xRuntime/src/lib/gs/hardware/gs_renderer.cpp`: a barrier after `RecordShuffle`'s pass instead of before the next one. A write-back of the same picture right after it (a save state, a read by the CPU) changes no layout and did not wait. Found by reading, never seen to fail; same pictures and speed.

@@ -15,6 +15,7 @@
 #include "runtime/run_marks.h"
 #include "runtime/settings_menu.h"
 #include "runtime/host_settings.h"
+#include "runtime/texture_pack.h"
 #include "runtime/vblank_rate.h"
 #include "runtime/video_skip.h"
 #include "runtime/ps2_vu1_native.h"
@@ -603,6 +604,7 @@ int main(int argc, char** argv) {
             ps2x::writeHostSettings(options.settings);
         }
         std::cerr << settingsErrors;
+        ps2x::modsFolder() = options.settings.parent_path() / "mods"; // where the launcher puts them (mods/README.md)
         // The save messages speak of this computer instead of the memory card and the console.
         burnout::registerPcTexts();
         PS2Runtime runtime;
@@ -635,7 +637,10 @@ int main(int argc, char** argv) {
             return rdram[0x43E7CDu] == 1u ? 16.0f / 9.0f : 4.0f / 3.0f;
         });
         burnout::installButtonPrompts();
-        ps2x::setMenuArt(burnout::loadMenuArt(options.disc));
+        ps2x::MenuArt menuArt = burnout::loadMenuArt(options.disc);
+        const std::string version = options.elf.filename().string().substr(0, 4);
+        menuArt.circleConfirms = version != "SLES" && version != "SLUS"; // the game's own choice, by its version
+        ps2x::setMenuArt(std::move(menuArt));
         g_carLight = runtime.lookupFunction(0x2EDC58u);
         if (g_carLight)
             runtime.replaceFunction(0x2EDC58u, &carLight);

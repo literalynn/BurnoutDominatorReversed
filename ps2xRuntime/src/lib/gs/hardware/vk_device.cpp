@@ -125,6 +125,8 @@ void VkDeviceSetup::Fill(VkPhysicalDevice gpu, VkPath path, bool baked) {
     vkGetPhysicalDeviceFeatures(gpu, &supported);
     features.features.dualSrcBlend = supported.dualSrcBlend;    // the GS's blend factor as a second output
     features.features.logicOp = supported.logicOp;              // FBMSK's partly masked channels
+    features.features.textureCompressionBC = supported.textureCompressionBC;    // a texture pack's images
+    features.features.samplerAnisotropy = supported.samplerAnisotropy;          // ...sampled
     features.features.robustBufferAccess = supported.robustBufferAccess;         // a read past a buffer's end: 0s,
                                                                                  // not the device lost (a frozen game)
     if (path == kVk13) {

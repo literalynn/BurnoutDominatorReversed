@@ -18,16 +18,17 @@
 The game's PS2 code is translated into C++ and compiled on your PC. You get a normal program that plays the whole game, from the opening videos to the last World Tour event, with more frames, a sharper picture and a wider view than the console.
 
 > [!IMPORTANT]
-> **You need your own disc image (ISO) of the European release, `SLES-54627`.** No game data is distributed here: the game is built on your PC, from your disc.
+> **You need your own disc image (ISO) of the game**: the European (`SLES-54627`), American (`SLUS-21596`), Japanese (`SLPM-66739`), Asian (`SLAJ-25094`) or Korean (`SLKA-25260`) release. No game data is distributed here: the game is built on your PC, from your disc.
 
 ## What you get
 
-- **The whole game for one player**: World Tour, every event and track, crashes and Impact Time, videos, music and saves, in English, French, German, Spanish or Italian. Split screen does not work yet.
+- **The whole game for one player**: World Tour, every event and track, crashes and Impact Time, videos, music and saves, in the languages of your disc: English, French, German, Spanish and Italian on the European one, Japanese on the Japanese one, English on the others. Split screen does not work yet.
 - **60 frames a second or more**: 120, 144, 240, up to 1000, or as many as your PC can draw. The game really computes each frame, at its original speed; nothing is interpolated.
 - **A sharper picture**: two or four times the PS2's resolution, smooth edges, a smooth HUD.
 - **Real 16:9**: the game draws a wider view, and the display of a race keeps its proportions. The field of view can be widened further.
-- **Your controller**: Xbox, PlayStation and most other gamepads, with vibration, or keyboard and mouse. The game shows the buttons of the device you use.
+- **Your controller**: Xbox, PlayStation and most other gamepads, with vibration and buttons you can rearrange, or keyboard and mouse. The game shows the buttons of the device you use. The triggers can accelerate and brake as far as you press them, which the PS2 game never did.
 - **Comforts**: save states (keep any moment of the game and go back to it), separate save profiles, faster loading screens, videos you can skip.
+- **Mods**: texture packs made for the PCSX2 emulator work here. The launcher downloads one for you.
 - **One file to install**, with a launcher that builds the game, starts it and keeps it up to date.
 
 <table>
@@ -106,6 +107,7 @@ Linux is built automatically for every change and played by contributors, but te
 |---|---|
 | **Play** | One button to install, play or stop. Below it, your save profile, the ISO and the build files. |
 | **Settings** | All the game's settings, once the game has been started a first time, plus the launcher's language and a Discord status. |
+| **Mods** | HD textures to download with one button, and each mod on or off ([more](#mods)). |
 | **Updates** | New versions and what they change. |
 | **Console** | What the installation and the game print, for when something goes wrong. |
 
@@ -127,7 +129,7 @@ Closing the launcher does not stop the game.
 | Start · Select | Enter · Tab | Start · Back | Options · Share |
 | Skip a video | hold Enter | hold Start | hold Options |
 
-To drive with the triggers, as on an Xbox: turn on *Drive with the triggers*, then choose Type B in the game's *Driver Details > Settings > Controls*. The right trigger then accelerates, the left one brakes, A (✕) boosts and X (□) looks back.
+To drive with the triggers, turn on *Pressure-sensitive triggers*: the right one accelerates and the left one brakes, as far as you press them. The other buttons keep their use. Any button of the gamepad can take the place of another, in F1 > *Controls > Gamepad buttons* or in the launcher's *Settings > Gamepad*.
 
 | Key | |
 |---|---|
@@ -138,7 +140,7 @@ To drive with the triggers, as on an Xbox: turn on *Drive with the triggers*, th
 
 ## Settings
 
-Change them in the game with **F1**, or in the launcher, which has them all; what you change in the launcher applies the next time the game starts. The keys and mouse buttons of the first table above can be changed in both.
+Change them in the game with **F1**, or in the launcher, which has them all; what you change in the launcher applies the next time the game starts. The keys, mouse buttons and gamepad buttons of the first table above can be changed in both.
 
 The names below are the launcher's. In the F1 menu, *Samples per pixel* and *High resolution* are one line, *Resolution*: 1x is 1 sample, 2x is 4 samples, 4x is 16 samples.
 
@@ -209,15 +211,24 @@ The file is in the installation folder (in a Git copy, at the root of the reposi
 | Setting | Default | |
 |---|---|---|
 | `volume` | 100 | percent |
-| `language` | english | the game's language: `english`, `french`, `german`, `spanish` or `italian`. Applies from the game's next start |
+| `language` | english | the game's language, one that your disc has: `english`, `french`, `german`, `spanish`, `italian` or `japanese`. Applies from the game's next start |
 | `button_prompts` | auto | the buttons the game shows: `playstation`, `xbox`, `keyboard`, or `auto` for the device used last |
 | `vibration` | true | gamepad vibration |
-| `swap_triggers` | false | *Drive with the triggers*: the triggers act as R1 and L1, and the shoulder buttons as R2 and L2 |
+| `analog_triggers` | false | *Pressure-sensitive triggers*: the right one accelerates and the left one brakes, as far as you press them |
+| `pad_cross`, `pad_l1`... | see Controls | the gamepad's button for a PS2 button. Two that trade places also change the buttons the game shows |
 | `stick_deadzone` | 12 | percent |
 | `gamepad_mappings` | | full path of an extra `gamecontrollerdb.txt`, for a gamepad that is not recognised. Applies from the game's next start |
 | `key_cross`, `key_l1`... | see Controls | up to three inputs for a PS2 button (`W`, `LEFT_SHIFT`, `MOUSE_LEFT`, `MOUSE_WHEEL_UP`...), or `NONE` |
 
 </details>
+
+## Mods
+
+The launcher's *Mods* page lists what is in the `mods` folder, next to `settings.ini`, and turns each mod on or off. A change applies the next time the game starts.
+
+- **HD textures** by Panda_Venom, a pack made for PCSX2: one button downloads it from its author's page (434 MB), checks it and puts it in place. Cars, tracks and menus are redrawn at four times the detail.
+- **Another texture pack for PCSX2**: put its folder in `mods`. Its images must be `.dds` files; those of another release of the game work where the textures are the same.
+- **Your own**: [mods/README.md](mods/README.md) says what a mod holds.
 
 ## Questions and problems
 
@@ -227,9 +238,9 @@ The file is in the installation folder (in a Git copy, at the root of the reposi
 
 **Why is there no ready-to-play download?** The finished program contains the game's own code, translated from your disc. Sharing it would be sharing the game.
 
-**Does another release work?** No. The American, Japanese and PSP releases are different programs. The installer checks your ISO.
+**Does another release work?** The five above are the only ones, and the installer checks your ISO. A second European disc exists, in English only (`SLES-54681`): it could not be tried. The PSP game is a different program.
 
-**Can I bring my saves?** Yes, if the save is a folder named `BESLES-54627...`, as PCSX2 keeps it on a *folder* memory card: add it when you create a save profile. Memory card images, `.psu` and `.max` files cannot be read.
+**Can I bring my saves?** Yes, if it is a save of your disc's version, in a folder named after it (`BESLES-54627...` for the European one), as PCSX2 keeps it on a *folder* memory card: add it when you create a save profile. Memory card images, `.psu` and `.max` files cannot be read.
 
 **Can two people play in split screen?** Not yet: the game only receives one controller.
 

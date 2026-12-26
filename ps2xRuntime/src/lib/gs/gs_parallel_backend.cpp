@@ -10,6 +10,7 @@
 #include "runtime/adaptive_resolution.h"
 #include "runtime/host_settings.h"
 #include "runtime/shared_frames.h"
+#include "runtime/texture_pack.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/vblank_rate.h"
 #include "ps2_log.h"
@@ -144,6 +145,7 @@ namespace parallel_backend
         // Every GSInterface and Device call is serialized, presentation included.
         mutable std::recursive_mutex mutex;
         VulkanDevice vulkan;
+        ps2x::TexturePack textures{ps2x::modsFolder()}; // the mods' images; gs refers to it
         mutable ParallelGS::GSInterface gs;
         GSRegisters &priv;
         // Scan-out readbacks alternate between two buffers. Present queues this frame's copy and
@@ -500,6 +502,8 @@ namespace parallel_backend
             if (!gs.init(&vulkan.device, options))
                 throw std::runtime_error("paraLLEl-GS initialization failed");
             gs.set_signal_interface(this);
+            if (textures.size() != 0)
+                gs.set_texture_pack(textures);
             const auto &features = vulkan.device.get_device_features();
             shareFrames = features.supports_external && features.vk11_props.deviceLUIDValid;
             if (shareFrames)

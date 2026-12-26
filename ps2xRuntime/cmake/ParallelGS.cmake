@@ -22,9 +22,11 @@ FetchContent_MakeAvailable(parallel_gs)
 set(PS2X_PARALLEL_GS_DIR "${CMAKE_CURRENT_LIST_DIR}/../src/lib/gs/parallel-gs")
 set_property(TARGET parallel-gs PROPERTY SOURCES
     "${PS2X_PARALLEL_GS_DIR}/gs_interface.cpp" "${PS2X_PARALLEL_GS_DIR}/gs_util.cpp"
-    "${PS2X_PARALLEL_GS_DIR}/page_tracker.cpp" "${PS2X_PARALLEL_GS_DIR}/gs_renderer.cpp")
+    "${PS2X_PARALLEL_GS_DIR}/page_tracker.cpp" "${PS2X_PARALLEL_GS_DIR}/gs_renderer.cpp"
+    "${PS2X_PARALLEL_GS_DIR}/texture_replacement.cpp")
+set_property(TARGET parallel-gs PROPERTY CXX_STANDARD 20) # runtime/texture_pack.h; upstream asks for 14
 target_include_directories(parallel-gs BEFORE PUBLIC "${PS2X_PARALLEL_GS_DIR}")
-target_include_directories(parallel-gs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../src/lib/gs/shaders")
+target_include_directories(parallel-gs PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../src/lib/gs/shaders" "${CMAKE_CURRENT_LIST_DIR}/../include")
 if(MSVC)
     # Debug info in the PDB, so profiles name paraLLEl-GS code too.
     target_compile_options(parallel-gs PRIVATE $<$<CONFIG:Release>:/Z7>)

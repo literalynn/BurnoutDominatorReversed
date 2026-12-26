@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: LGPL-3.0+
 
 #include "gs_renderer.hpp"
+#include "runtime/texture_pack.h"
 #include "logging.hpp"
 #include "gs_interface.hpp"
 #include "gs_registers_debug.hpp"
@@ -1619,7 +1620,9 @@ void GSRenderer::recycle_image_handle(Vulkan::ImageHandle image)
 {
 	// Have to defer this until render pass is flushed, since an invalidate doesn't mean the texture is
 	// immune from reuse.
-	if (image->get_width() <= 2048 && image->get_height() <= 2048)
+	// [Burnout] A texture pack's image (the only ones without storage) is not the cache's to write again.
+	if (image->get_width() <= 2048 && image->get_height() <= 2048 &&
+	    (image->get_create_info().usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0)
 	{
 		recycled_image_handles.push_back(std::move(image));
 	}
@@ -1754,6 +1757,49 @@ Vulkan::ImageHandle GSRenderer::create_cached_texture(const TextureDescriptor &d
 	}
 
 	return img;
+}
+
+Vulkan::ImageHandle GSRenderer::create_replacement_texture(const ps2x::TexturePackImage &source)
+{
+	using Format = ps2x::TexturePackImage::Format;
+	const VkFormat format = source.format == Format::BC1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK :
+	                        source.format == Format::BC3 ? VK_FORMAT_BC3_UNORM_BLOCK :
+	                        source.format == Format::BC7 ? VK_FORMAT_BC7_UNORM_BLOCK :
+	                        source.format == Format::BGRA8 ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+	if (!device->image_format_is_supported(format, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
+	                                                   VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+		return {};
+
+	Vulkan::ImageCreateInfo info = Vulkan::ImageCreateInfo::immutable_2d_image(
+			source.levels[0].width, source.levels[0].height, format);
+	info.levels = uint32_t(source.levels.size());
+	info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+	info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	info.misc |= Vulkan::IMAGE_MISC_FORCE_NO_DEDICATED_BIT;
+
+	Vulkan::BufferCreateInfo buffer = {};
+	buffer.domain = Vulkan::BufferDomain::Host;
+	buffer.size = source.data.size();
+	buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+
+	ReplacementUpload upload;
+	upload.image = device->create_image(info);
+	upload.data = device->create_buffer(buffer, source.data.data());
+	if (!upload.image || !upload.data)
+		return {};
+	device->set_name(*upload.image, "texture-pack");
+	for (uint32_t level = 0; level < info.levels; level++)
+	{
+		VkBufferImageCopy copy = {};
+		copy.bufferOffset = source.levels[level].offset;
+		copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 };
+		copy.imageExtent = { source.levels[level].width, source.levels[level].height, 1 };
+		upload.levels.push_back(copy);
+	}
+	auto image = upload.image;
+	replacement_uploads.push_back(std::move(upload));
+	stats.allocated_image_memory += source.data.size();
+	return image;
 }
 
 void GSRenderer::allocate_upload_indirection(TextureAnalysis &analysis, TextureUpload &upload)
@@ -4421,11 +4467,13 @@ void GSRenderer::flush_cache_upload()
 
 	auto task = std::make_shared<CacheUploadTask>();
 	task->uploads = std::move(texture_uploads);
+	task->replacements = std::move(replacement_uploads);
 	task->pre_barriers = std::move(pre_image_barriers);
 	task->post_barriers = std::move(post_image_barriers);
 	task->palettes = std::move(palette_uploads);
 	task->base_clut_instance = base_clut_instance;
 	texture_uploads.clear();
+	replacement_uploads.clear();
 	pre_image_barriers.clear();
 	post_image_barriers.clear();
 	palette_uploads.clear();
@@ -4439,6 +4487,17 @@ void GSRenderer::flush_cache_upload()
 void GSRenderer::rt_flush_cache_upload(CacheUploadTask &task)
 {
 	ensure_command_buffer(direct_cmd, Vulkan::CommandBuffer::Type::Generic);
+	// [Burnout] The texture packs' images.
+	for (auto &replacement : task.replacements)
+	{
+		direct_cmd->image_barrier(*replacement.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		                          0, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+		direct_cmd->copy_buffer_to_image(*replacement.image, *replacement.data,
+		                                 uint32_t(replacement.levels.size()), replacement.levels.data());
+		direct_cmd->image_barrier(*replacement.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+		                          VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+		                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+	}
 	// [Burnout] A pass's texture uploads waited for its palette writes, each a tiny dispatch, then for the GPU
 	// to drain: about 55 such waits a race frame. Uploads that read no palette now run alongside them
 	// (both only read VRAM): 7% less GPU time in uploads and palettes at 16 samples, same pixels.
