@@ -593,6 +593,7 @@ private:
 int main(int argc, char** argv) {
     try {
         const auto options = parse(argc, argv);
+        bdr_profile::keepFullSpeed();
         // The window, the GS backend and the pad read these settings when they start.
         std::string settingsErrors;
         if (!ps2x::loadHostSettings(options.settings, settingsErrors) && !options.headless) {

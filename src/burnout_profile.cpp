@@ -159,6 +159,14 @@ void installCrashReport() {
 #endif
 }
 
+void keepFullSpeed() {
+#ifdef _WIN32
+    PROCESS_POWER_THROTTLING_STATE state{PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                                         PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0};
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof state);
+#endif
+}
+
 double threadCpuSeconds(const char* name) {
 #ifdef _WIN32
     HANDLE thread = openThread(name);

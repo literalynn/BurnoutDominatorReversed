@@ -15,6 +15,10 @@ double threadCpuSeconds(const char* name);
 // address and call stack before the process ends.
 void installCrashReport();
 
+// On Windows: full speed behind another window too. Windows takes a program without the focus for a
+// background task and crowds its threads onto a few cores, two on one: each then took 27 % longer.
+void keepFullSpeed();
+
 class Sampler {
 public:
     Sampler();
