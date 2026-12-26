@@ -2430,7 +2430,8 @@ void EeScheduler::processEvent(const EeEvent &event)
     case EeEventType::VBlankStart:
         ++m_vsyncTick;
         publishCount();
-        if (ps2x::hostSettings().keepSpeed != m_clock.countRuns)
+        // An unlimited rate is one the host does not hold: without keep_speed every race would slow down.
+        if (const ps2x::HostSettings &settings = ps2x::hostSettings(); (settings.keepSpeed || settings.refreshRate == "unlimited") != m_clock.countRuns)
         {
             m_clock.countRuns = !m_clock.countRuns;
             if (m_clock.countRuns)

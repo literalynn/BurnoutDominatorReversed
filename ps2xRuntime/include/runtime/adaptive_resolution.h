@@ -74,4 +74,15 @@ namespace ps2x
 
     // The step the backend draws at now, for the F1 menu (0 = the player's resolution).
     inline std::atomic<int> g_adaptiveResolutionStep{0};
+
+    // GPU seconds a frame took over the last window, 0 when nothing measures them: with
+    // refresh_rate = unlimited, the rate follows them.
+    inline std::atomic<double> g_gpuFrameSeconds{0.0};
+
+    // The GPU's busy time in a window, for update(). An unlimited rate always asks for more frames than the
+    // host can draw: the picture then only steps down when the GPU could not draw 60 of them a second.
+    inline double busyForUpdate(double gpuSeconds, double wallSeconds, unsigned frames, bool unlimited)
+    {
+        return unlimited && frames > 0 ? gpuSeconds * std::min(1.0, 60.0 * wallSeconds / frames) : gpuSeconds;
+    }
 }

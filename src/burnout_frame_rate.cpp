@@ -11,6 +11,7 @@
 
 #include "burnout_wrap.h"
 #include "ps2_runtime_macros.h"
+#include "runtime/adaptive_resolution.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/vblank_rate.h"
 
@@ -37,7 +38,8 @@ PS2Runtime::RecompiledFunction g_aptInput = nullptr;
 PS2Runtime::RecompiledFunction g_aptPages = nullptr;
 PS2Runtime::RecompiledFunction g_governor = nullptr;
 
-double g_raceCapacity = 0.0; // VBlanks a second the host could hold in the race, smoothed; 0: not measured
+// Frames a second the host could draw in the races and in the front end, smoothed; 0: not measured.
+double g_raceCapacity = 0.0, g_menuCapacity = 0.0;
 
 // Apt's pace (aptStep): console steps since Apt last ran, in units of 1 / (steps a second).
 uint32_t g_aptElapsed = 0;
@@ -124,16 +126,18 @@ void vblankCount(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
         SET_GPR_U32(ctx, 2, static_cast<uint32_t>(uint64_t(GPR_U32(ctx, 2)) * consoleRate(rdram) / rate));
 }
 
-// 0x1E6728(a0 = governor), once a frame, says how many steps it runs. In a race, the host's work for a frame
-// against the VBlank period gives how many it could do: averaged over about two seconds.
+// 0x1E6728(a0 = governor), once a frame, says how many steps it runs. The game thread's work for a frame against
+// the VBlank period, and the GPU's time for one, give how many the host could draw: averaged over about two seconds.
 void governor(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     const uint32_t rate = ps2x::vblankRate();
     uint32_t state = 0;
     std::memcpy(&state, rdram + kGameState, sizeof(state));
-    const double load = rate && state == 0x4C1B70u ? runtime->eeScheduler().frameLoad() : 0.0;
+    double* const measured = state == 0x4C1B70u ? &g_raceCapacity : state == 0x4C1B38u ? &g_menuCapacity : nullptr;
+    const double load = rate && measured ? runtime->eeScheduler().frameLoad() : 0.0;
     if (load > 0.0) {
-        const double capacity = rate / load;
-        g_raceCapacity += (capacity - g_raceCapacity) * (g_raceCapacity > 0.0 ? std::min(1.0, 0.5 / rate) : 1.0);
+        const double gpu = ps2x::g_gpuFrameSeconds;
+        const double capacity = std::min(rate / load, gpu > 0.0 ? 1.0 / gpu : 1e9);
+        *measured += (capacity - *measured) * (*measured > 0.0 ? std::min(1.0, 0.5 / rate) : 1.0);
     }
     g_governor(rdram, ctx, runtime);
 }
@@ -200,18 +204,19 @@ void aptPages(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 }
 } // namespace
 
-// Above what the host can draw, frames come late and the governor runs more steps in some of them: that
-// costs little (FINDINGS.md E023), while a rate below it wastes frames. A small change is not worth one.
-// shortcut: the first race of a session runs at 240, until its measure can be kept from one session to the next.
+// Above what the host can draw, frames come late and the governor runs more steps in some of them, three at most:
+// that costs little (FINDINGS.md E023), while a rate below it wastes frames. A small change is not worth one.
 uint32_t unlimitedRate(double capacity, uint32_t current) {
     if (capacity <= 0.0)
-        return 240;
+        return 120;
     const double wanted = std::clamp(capacity * 1.25, 120.0, 1000.0);
     return std::abs(wanted - current) < current * 0.15 ? current : static_cast<uint32_t>(std::lround(wanted / 10.0)) * 10u;
 }
 
+// Before the first race, a guess from the menus, whose frames are lighter: they can be six times as light before
+// the race runs under its speed (three steps a frame, for a rate half of theirs).
 double raceCapacity() {
-    return g_raceCapacity;
+    return g_raceCapacity > 0.0 ? g_raceCapacity : g_menuCapacity * 0.4;
 }
 
 void installFrameRate(PS2Runtime& runtime) {

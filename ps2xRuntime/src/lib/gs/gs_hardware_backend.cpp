@@ -67,6 +67,7 @@ namespace
         uint32_t adaptiveFrom = 0;
         std::chrono::steady_clock::time_point adaptiveSince;
         uint64_t adaptiveGpuTime = 0;
+        unsigned adaptiveFrames = 0;
 
         // The internal resolution: the player's, or with adaptive_resolution a step below it (4x, 2x, 1x) while
         // the GPU cannot keep up. This renderer has no samples: super_sampling only chooses the resolution.
@@ -75,22 +76,26 @@ namespace
             const uint32_t chosen = !settings.highResolution || settings.superSampling < 4 ? 1u : settings.superSampling == 16 ? 4u : 2u;
             const auto now = std::chrono::steady_clock::now();
             const uint64_t gpuTime = ps2gpu::GpuBusyNanoseconds();
-            if (!settings.adaptiveResolution || chosen != adaptiveFrom)
+            ++adaptiveFrames;
+            if (chosen != adaptiveFrom)
             {
                 adaptive = {};
-                adaptiveFrom = settings.adaptiveResolution ? chosen : 0u;
+                adaptiveFrom = chosen;
                 adaptiveSince = now;
                 adaptiveGpuTime = gpuTime;
+                adaptiveFrames = 0;
             }
             else if (const double wall = std::chrono::duration<double>(now - adaptiveSince).count(); wall >= 1.0)
             {
                 const double busy = double(gpuTime - adaptiveGpuTime) / 1e9;
-                const int before = adaptive.step();
-                if (adaptive.update(busy, wall, chosen == 4u ? 2 : chosen == 2u ? 1 : 0) != before)
+                ps2x::g_gpuFrameSeconds = busy / adaptiveFrames;
+                const int before = adaptive.step(), steps = !settings.adaptiveResolution ? 0 : chosen == 4u ? 2 : chosen == 2u ? 1 : 0;
+                if (adaptive.update(ps2x::busyForUpdate(busy, wall, adaptiveFrames, settings.refreshRate == "unlimited"), wall, steps) != before)
                     std::printf("[gs] adaptive resolution: %ux (GPU busy %d%% of the last second)\n", chosen >> adaptive.step(),
                                 int(100.0 * busy / wall + 0.5));
                 adaptiveSince = now;
                 adaptiveGpuTime = gpuTime;
+                adaptiveFrames = 0;
             }
             ps2x::g_adaptiveResolutionStep = adaptive.step();
             return chosen >> adaptive.step();

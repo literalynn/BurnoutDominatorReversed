@@ -23,7 +23,7 @@ The game's PS2 code is translated into C++ and compiled on your PC. You get a no
 ## What you get
 
 - **The whole game for one player**: World Tour, every event and track, crashes and Impact Time, videos, music and saves, in English, French, German, Spanish or Italian. Split screen does not work yet.
-- **60 frames a second or more**: 120, 144, 240, up to 500. The game really computes each frame, at its original speed; nothing is interpolated.
+- **60 frames a second or more**: 120, 144, 240, up to 1000, or as many as your PC can draw. The game really computes each frame, at its original speed; nothing is interpolated.
 - **A sharper picture**: two or four times the PS2's resolution, smooth edges, a smooth HUD.
 - **Real 16:9**: the game draws a wider view, and the display of a race keeps its proportions. The field of view can be widened further.
 - **Your controller**: Xbox, PlayStation and most other gamepads, with vibration, or keyboard and mouse. The game shows the buttons of the device you use.
@@ -167,7 +167,7 @@ The file is in the installation folder (in a Git copy, at the root of the reposi
 | `stretched_hud` | false | in 16:9, `true` makes the display of a race a third wider, as the PS2 does |
 | `fullscreen` | false | borderless full screen |
 | `window_width`, `window_height` | 1280, 720 | the window's size at the start |
-| `refresh_rate` | 60 | frames the game computes a second: `50` or `60` as on a console, any number up to `1000`, or `unlimited`: as many as your PC can draw, measured in each race for the next one. More frames are more work for the processor. Applies at the game's next menu page, not during a race |
+| `refresh_rate` | 60 | frames the game computes a second: `50` or `60` as on a console, any number up to `1000`, or `unlimited`: as many as your PC can draw, measured in each race for the next one (from the menus for the first). More frames are more work for the processor. Applies at the game's next menu page, not during a race |
 | `vsync` | true | vertical sync |
 | `fps_limit` | 0 | most frames shown a second; `0` for no limit |
 | `show_fps` | false | frames a second in the corner |
@@ -202,7 +202,7 @@ The file is in the installation folder (in a Git copy, at the root of the reposi
 | `gs_thread` | true | the PS2's graphics work on a second processor core |
 | `fast_loading` | true | loading screens run faster than real time |
 | `video_skip` | true | holding Start for a second skips any video, and those that follow while you hold it |
-| `keep_speed` | true | when the PC cannot keep up, the game draws fewer frames instead of slowing down. Applies from the next race |
+| `keep_speed` | true | when the PC cannot keep up, the game draws fewer frames instead of slowing down. Always on with `refresh_rate = unlimited`. Applies from the next race |
 
 **Sound, language and controls**
 

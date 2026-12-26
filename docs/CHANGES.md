@@ -5,8 +5,10 @@ Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json
 ## More frame rates, a notice for save states (December 26, 2026)
 
 - `ps2xRuntime/src/lib/host_settings.cpp`, `src/lib/settings_menu.cpp`: `refresh_rate` goes up to 1000 instead of 500 and takes `unlimited`. The F1 menu offers 360, 480, *Unlimited* and *Custom*, whose number is the row below; the launcher has the same choices.
+- `ps2xRuntime/src/lib/Kernel/EeScheduler.cpp`: with `unlimited`, COP0 Count runs whatever `keep_speed` says: the host does not hold that rate, and every race would slow down.
+- `ps2xRuntime/include/runtime/adaptive_resolution.h`, `src/lib/gs/gs_parallel_backend.cpp`, `src/lib/gs/gs_hardware_backend.cpp`: the graphics card's time for a frame is measured with `unlimited` too (`g_gpuFrameSeconds`), and `adaptive_resolution` then only lowers the picture when the card could not draw 60 frames a second.
 - `ps2xRuntime/include/runtime/ee_scheduler.h`: `frameLoad()`, the host's work for a VBlank against its period, which fast loading already measured.
-- Outside the upstream tree, `src/burnout_frame_rate.cpp`: with `unlimited`, each race measures how many frames a second the host could draw, and the next menu page sets the rate a quarter above it (between 120 and 1000; a difference under 15% changes nothing). The first race of a session runs at 240. The rate does not change during a race: the game's clocks are frame counts times the step (FINDINGS E021).
+- Outside the upstream tree, `src/burnout_frame_rate.cpp`: with `unlimited`, each race measures how many frames a second the host could draw, and the next menu page sets the rate a quarter above it (between 120 and 1000; a difference under 15% changes nothing). Both the game thread and the graphics card count. The first race of a session takes 0.4 times what the menus could do, whose frames are lighter. The rate does not change during a race: the game's clocks are frame counts times the step (FINDINGS E021).
 - `ps2xRuntime/include/runtime/settings_menu.h`: `showNotice(text)`, a line in the corner of the window for two seconds, from any thread. `src/lib/ps2_save_state.cpp` says there that a state was saved or loaded, or why not.
 
 ## On Windows, Clang builds the game (December 26, 2026)

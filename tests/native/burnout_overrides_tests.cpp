@@ -287,7 +287,7 @@ void testFrameRate() {
     call(kPowf);
     check(g_seen.f13 == 1.2f, "other powf calls are unchanged");
 
-    check(burnout::unlimitedRate(0.0, 0) == 240, "an unlimited rate starts at 240");
+    check(burnout::unlimitedRate(0.0, 0) == 120, "an unlimited rate starts at 120");
     check(burnout::unlimitedRate(400.0, 240) == 500, "then follows what the last race could draw, a quarter above");
     check(burnout::unlimitedRate(380.0, 500) == 500, "a small difference changes nothing");
     check(burnout::unlimitedRate(60.0, 240) == 120 && burnout::unlimitedRate(5000.0, 240) == 1000, "between 120 and 1000");

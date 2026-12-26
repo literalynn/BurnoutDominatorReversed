@@ -940,6 +940,9 @@ void register_ps2_runtime_io_tests()
             t.IsTrue(seconds >= 120, "each step down doubles the wait before the next step up");
             t.Equals(a.update(0.1, 1.0, 0), 0, "fewer steps (a lower choice of the player) clamp the step");
             t.Equals(a.update(0.95, 0.0, 2), 0, "an empty window changes nothing");
+            t.IsTrue(ps2x::busyForUpdate(1.0, 1.0, 100, false) == 1.0, "a GPU that draws 100 of 144 frames is busy");
+            t.IsTrue(ps2x::busyForUpdate(1.0, 1.0, 100, true) == 0.6, "but not for an unlimited rate: it could draw 60");
+            t.IsTrue(ps2x::busyForUpdate(1.0, 1.0, 40, true) == 1.0, "one that draws 40 is");
         });
 
         tc.Run("car_lights scales the colour of the noted car light glows only", [](TestCase &t)

@@ -37,7 +37,9 @@ namespace ParallelGS
     extern bool bdr_smooth_ui; // patched into gs_interface.cpp
 }
 
-namespace
+// Named, not anonymous: Clang names what is in an anonymous namespace after the source's path, which a profile
+// recorded on another PC then does not know (cmake/ClangRelease.cmake).
+namespace parallel_backend
 {
     constexpr size_t VramSize = 4 * 1024 * 1024;
 
@@ -436,17 +438,19 @@ namespace
         Quality chooseQuality(const ps2x::HostSettings &settings)
         {
             const Quality chosen{settings.superSampling, settings.highResolution};
-            if (!settings.adaptiveResolution || !vulkan.device.get_gpu_properties().limits.timestampComputeAndGraphics)
+            const bool unlimited = settings.refreshRate == "unlimited";
+            if ((!settings.adaptiveResolution && !unlimited) || !vulkan.device.get_gpu_properties().limits.timestampComputeAndGraphics)
             {
                 adaptiveSince = {};
                 ps2x::g_adaptiveResolutionStep = 0;
+                ps2x::g_gpuFrameSeconds = 0.0;
                 return chosen;
             }
             Quality steps[3] = {chosen};
             int count = 0;
-            if (chosen.highResolution && chosen.samples > 4)
+            if (settings.adaptiveResolution && chosen.highResolution && chosen.samples > 4)
                 steps[++count] = Quality{4, true};
-            if (chosen.samples > 1)
+            if (settings.adaptiveResolution && chosen.samples > 1)
                 steps[++count] = Quality{1, false};
             const auto now = std::chrono::steady_clock::now();
             if (!(chosen == adaptiveFrom) || adaptiveSince == std::chrono::steady_clock::time_point{})
@@ -462,8 +466,9 @@ namespace
                 // The timed frames stand for all of them.
                 const double gpu = gpuSeconds(), wall = std::chrono::duration<double>(now - adaptiveSince).count();
                 const double busy = (gpu - adaptiveGpuSeconds) * adaptiveFrames / adaptiveTimedFrames;
+                ps2x::g_gpuFrameSeconds = busy / adaptiveFrames;
                 const int before = adaptive.step();
-                if (adaptive.update(busy, wall, count) != before)
+                if (adaptive.update(ps2x::busyForUpdate(busy, wall, adaptiveFrames, unlimited), wall, count) != before)
                     std::printf("[gs] adaptive resolution: %d sample%s a pixel%s (GPU busy %d%% of the last second)\n",
                                 steps[adaptive.step()].samples, steps[adaptive.step()].samples > 1 ? "s" : "",
                                 steps[adaptive.step()].highResolution ? ", high resolution" : "",
@@ -472,8 +477,9 @@ namespace
                 adaptiveGpuSeconds = gpu;
                 adaptiveFrames = adaptiveTimedFrames = 0;
             }
-            ps2x::g_adaptiveResolutionStep = adaptive.step();
-            return steps[adaptive.step()];
+            const int step = std::min(adaptive.step(), count); // adaptive_resolution may have been turned off
+            ps2x::g_adaptiveResolutionStep = step;
+            return steps[step];
         }
 
     public:
@@ -641,11 +647,11 @@ namespace
             gs.flush();
             const ps2x::HostSettings &settings = ps2x::hostSettings();
             // paraLLEl-GS times its passes only while something reads the times, and for
-            // adaptive_resolution one frame in four: each timestamp is driver work on this thread
+            // adaptive_resolution and an unlimited rate one frame in four: each timestamp is driver work on this thread
             // (timing every frame cost it 6% in a race). Granite returns no query on a GPU without
             // timestamps.
             static const bool gpuTimes = [] { const char *v = std::getenv("BDR_PGS_TIMESTAMPS"); return v && *v && *v != '0'; }();
-            const bool timed = (settings.adaptiveResolution || gpuTimes) &&
+            const bool timed = (settings.adaptiveResolution || settings.refreshRate == "unlimited" || gpuTimes) &&
                                vulkan.device.get_gpu_properties().limits.timestampComputeAndGraphics;
             const bool timestamps = timed && (gpuTimes || presents++ % 4 == 0);
             adaptiveFrames += timed;
@@ -977,6 +983,7 @@ namespace
         }
     };
 }
+using namespace parallel_backend;
 
 std::unique_ptr<GSRasterBackend> CreateParallelGSBackend(GSRegisters &registers)
 {
