@@ -420,6 +420,54 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(install.remove_old_game(build).resolve(), new.resolve())
         self.assertEqual([p.name for p in build.rglob("*") if p.is_file()], ["burnout_dominator.exe"])
 
+    def test_a_stopped_translation_or_a_moved_folder_installs_again(self):
+        build, generated = self.work / "build", self.work / "generated"
+        tool, game = build / "ps2xRecomp" / "ps2_recomp", build / "ps2xRuntime" / "burnout_dominator"
+        steps = []
+
+        def step(env, *arguments):
+            steps.append(" ".join(arguments[:2]) if arguments[1] == "--game" else arguments[0])
+            if arguments[0] == "build":
+                tool.parent.mkdir(parents=True, exist_ok=True)
+                tool.write_bytes(b"tool")
+            if arguments[0] == "configure":
+                cache(install.ROOT)
+            if arguments[0] == "generate":
+                generated.mkdir(exist_ok=True)
+                (generated / "generation.json").write_text("{}")
+
+        def cache(source):
+            build.mkdir(exist_ok=True)
+            (build / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={source.as_posix()}\n")
+
+        def installs() -> list[str]:
+            steps.clear()
+            tools = {"cmake": "cmake", "generator": [], "new_generator": ["--generator", "Ninja"], "path": [], "portable": None,
+                     "studio": None, "fresh": False}
+            with mock.patch.multiple(install, check_prerequisites=mock.Mock(return_value=tools), use_clang=mock.Mock(return_value=False),
+                                     disc_state=mock.Mock(return_value="ok"), choose_iso=mock.Mock(return_value=self.root / "a.iso"),
+                                     recorded_iso=mock.Mock(return_value=self.root / "a.iso"), verify_iso=mock.Mock(return_value=True),
+                                     required_space=mock.Mock(return_value=0), generation_changes=mock.Mock(return_value=[]),
+                                     project=step), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.dict(os.environ, BDR_WORK_DIR=str(self.work)):  # --work-dir would write work.json
+                self.assertEqual(install.main([]), 0)
+            return steps
+
+        game.parent.mkdir(parents=True)
+        game.write_bytes(b"game")
+        step({}, "build", "")
+        step({}, "generate", "")
+        cache(install.ROOT)
+        self.assertEqual(installs(), ["build", "configure --game", "build --game"])  # an ordinary update
+        (generated / "generation.json").unlink()  # stopped in the middle of the translation
+        self.assertEqual(installs()[0], "configure")
+        step({}, "generate", "")
+        cache(self.root / "old folder")
+        (build / "_deps" / "x-subbuild").mkdir(parents=True)
+        self.assertEqual(installs()[0], "configure")
+        self.assertFalse((build / "_deps").exists())
+        self.assertTrue(game.is_file())
+
     def test_a_terminal_shows_the_licence_before_the_download(self):
         out = io.StringIO()
         terminal = mock.Mock(isatty=mock.Mock(return_value=True))

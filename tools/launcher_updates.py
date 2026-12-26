@@ -97,7 +97,8 @@ def sync_zip(data: bytes, target: Path) -> tuple[int, int]:
     target = target.resolve()
     written, wanted = 0, set()
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        for entry in archive.infolist():
+        # The changelog last: it says which version is installed, and an update that stops halfway is not one.
+        for entry in sorted(archive.infolist(), key=lambda entry: entry.filename == "CHANGELOG.md"):
             if entry.is_dir():
                 continue
             path = (target / entry.filename).resolve()

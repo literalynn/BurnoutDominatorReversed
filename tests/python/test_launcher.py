@@ -228,6 +228,18 @@ class LauncherTests(unittest.TestCase):
                 updates.sync_zip(archive({"../outside.txt": "no"}), target)
             self.assertFalse((Path(temp) / "outside.txt").exists())
 
+    def test_an_update_that_stops_halfway_is_not_taken_for_installed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "source"
+            updates.sync_zip(archive({"CHANGELOG.md": "## 1.0.0", "tools/b.py": "one"}), target)
+            with mock.patch.object(Path, "write_bytes", side_effect=OSError(28, "No space left on device")), \
+                    self.assertRaises(OSError):
+                updates.sync_zip(archive({"CHANGELOG.md": "## 1.1.0", "tools/b.py": "two"}), target)
+            order = []
+            with mock.patch.object(Path, "write_bytes", lambda path, data: order.append(path.name)):
+                updates.sync_zip(archive({"CHANGELOG.md": "## 1.1.0", "tools/b.py": "two"}), target)
+            self.assertEqual(order, ["b.py", "CHANGELOG.md"])
+
     def test_a_portable_update_replaces_the_program_and_the_source(self):
         with tempfile.TemporaryDirectory() as temp:
             portable = Path(temp).resolve()

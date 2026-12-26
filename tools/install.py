@@ -599,9 +599,16 @@ def setup(args: argparse.Namespace) -> int:
         say("The system components are installed." if clang or not windows else "Clang is missing: try again later.")
         return 0 if clang or not windows else 1
     jobs = str(args.jobs or default_jobs(os.cpu_count(), physical_memory(), CLANG_JOB_BYTES if clang else JOB_BYTES))
-    if toolchain["fresh"]:
-        say("The build was made with another C++ compiler: building everything again")
+    foreign = foreign_source(build_dir)
+    if toolchain["fresh"] or foreign:
+        # A tree of another folder too: the dependencies' own trees in it hold that folder's paths, which CMake refuses.
+        if foreign:
+            say(f"The existing build comes from another copy of the project ({foreign}): "
+                "configuring again, then a full rebuild")
+        else:
+            say("The build was made with another C++ compiler: building everything again")
         empty_build(work)
+        toolchain["generator"] = toolchain["generator"] or toolchain["new_generator"]
     cmake = ["--cmake", toolchain["cmake"]]
 
     known_iso = recorded_iso(local)
@@ -620,11 +627,8 @@ def setup(args: argparse.Namespace) -> int:
 
     map_path = choose_function_map(local, args.function_map, SHIPPED_MAP)
     recompiler = find_recompiler(build_dir)
-    foreign = foreign_source(build_dir)
-    if foreign:
-        say(f"The existing build comes from another copy of the project ({foreign}): "
-            "configuring again, then a full rebuild")
-    if not recompiler or not (build_dir / "CMakeCache.txt").is_file() or foreign:
+    # Without a whole translation, a tree configured for the game stops at its missing sources: for the tools alone, then.
+    if not recompiler or not (build_dir / "CMakeCache.txt").is_file() or not (generated / "generation.json").is_file():
         say("Configuring the tools (downloading dependencies)")
         project(env, "configure", *cmake, *toolchain["generator"])
         toolchain["generator"] = []

@@ -49,6 +49,8 @@ def build(work: Path) -> None:
     import project
 
     tree = work / "launcher-build"
+    if project.configured_source(tree) not in (None, ROOT / "tools" / "launcher"):
+        shutil.rmtree(tree, ignore_errors=True)  # another copy of the project made it, and CMake refuses it
     tools = install.check_prerequisites(work, tree, 0)
     if tools["fresh"]:
         shutil.rmtree(tree, ignore_errors=True)  # made with another compiler
