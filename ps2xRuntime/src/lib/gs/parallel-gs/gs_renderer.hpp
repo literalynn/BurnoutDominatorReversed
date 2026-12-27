@@ -215,6 +215,7 @@ struct RenderPass
 
 	bool has_aa1;
 	bool has_scanmsk;
+	bool has_mipmaps;
 	bool has_trilinear;
 	bool allow_blend_demote;
 

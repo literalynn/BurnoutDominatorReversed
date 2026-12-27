@@ -2,6 +2,13 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## paraLLEl-GS shades a pass without the mip levels it does not use (December 27, 2026)
+
+- `gs_renderer.cpp/.hpp`, `gs_interface.cpp/.hpp`, `tools/pgs_shader.py`, `pgs_ubershader.spv.h`. Two more bits in the variant flags (see "shades a pass without the features it does not use" below): no texture of the pass has mip levels, so the level is not computed; and none blends two levels. That second one used to disqualify a pass from every lighter variant, which kept the general shader for the most frequent passes of the glacier track and of the crashes. The start-up compile makes 64 variants instead of 38.
+- In a 2560x1440 window on an RTX 5090, medians of six pairs of runs: 1.5% less time a frame on the first race and 3.3% on the glacier at 16 samples with high resolution, 3.0% on the glacier at 1. On a 2-CU Radeon iGPU, without the second bit, 8.15 s instead of 8.32 for 600 VBlanks.
+- A first start takes 0.5 more processor seconds at 1 sample and 9 at 16, during the introduction.
+- Every picture of six scenes at 1 and 16 samples on the RTX 5090, and of two on the Radeon, is identical apart from the end of each run.
+
 ## paraLLEl-GS's shading makes its powers of two without ldexp (December 27, 2026)
 
 - `tools/pgs_shader.py` (`POWERS_OF_TWO`), `pgs_ubershader.spv.h`. A textured sample scaled its coordinates, its texture's size and its clamp region by powers of two with eight `ldexp`, each several instructions on NVIDIA's cards. The power is now made from its exponent, for the same product.

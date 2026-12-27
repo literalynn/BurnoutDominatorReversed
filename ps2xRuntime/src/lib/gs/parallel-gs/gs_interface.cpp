@@ -286,6 +286,7 @@ void GSInterface::flush_render_pass(FlushReason reason)
 		// Affects shader variants.
 		rp.has_aa1 = render_pass.has_aa1;
 		rp.has_scanmsk = render_pass.has_scanmsk;
+		rp.has_mipmaps = render_pass.has_mipmaps;
 		rp.has_trilinear = render_pass.has_trilinear;
 
 		// Debug stuff
@@ -356,6 +357,7 @@ void GSInterface::flush_render_pass(FlushReason reason)
 	render_pass.feedback_mode = RenderPass::Feedback::None;
 	render_pass.has_aa1 = false;
 	render_pass.has_scanmsk = false;
+	render_pass.has_mipmaps = false;
 	render_pass.has_trilinear = false;
 	render_pass.has_hazardous_short_term_texture_caching = false;
 	render_pass.has_optimized_short_term_texture_caching = false;
@@ -1953,6 +1955,7 @@ void GSInterface::drawing_kick_update_state(FBFeedbackMode feedback_mode, const 
 			p.tex2 |= ctx.tex1.desc.L << TEX2_L_OFFSET;
 			p.tex2 |= ctx.tex1.desc.K << TEX2_K_OFFSET;
 			p.tex |= ctx.tex1.desc.MXL << TEX_MAX_MIP_LEVEL_OFFSET;
+			render_pass.has_mipmaps = render_pass.has_mipmaps || ctx.tex1.desc.MXL != 0;
 
 			switch (ctx.tex1.desc.MMIN)
 			{

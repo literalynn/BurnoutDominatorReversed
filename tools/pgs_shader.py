@@ -66,11 +66,12 @@ UNUSED_FEATURES = [
      "		state.combiner &= ~uint(COMBINER_FOG_BIT);\n"
      "	if ((VARIANT_FLAGS & (1u << 11)) != 0u)\n"
      "		state.combiner = bitfieldInsert(state.combiner, uint(COMBINER_MODULATE), COMBINER_MODE_OFFSET, COMBINER_MODE_BITS);\n"),
-    ("	if (fract_LOD != 0.0)\n", "	if ((VARIANT_FLAGS & (1u << 7)) == 0u && fract_LOD != 0.0)\n"),
+    ("	if (fract_LOD != 0.0)\n", "	if ((VARIANT_FLAGS & (1u << 13)) == 0u && fract_LOD != 0.0)\n"),
+    ("	int max_miplevel = int(", "	int max_miplevel = (VARIANT_FLAGS & (1u << 12)) != 0u ? 0 : int("),
 ]
 
 # ldexp by a level's number is several instructions a call, and a textured sample made eight of them: the power of two is
-# made from its exponent instead, for the same product (no level or factor here leaves the normal floats). 4% of a race
+# made from its exponent instead, for the same product (no level or factor here leaves the normal floats). 3% of a race
 # frame at 16 samples on an RTX 5090.
 POWERS_OF_TWO = [
     ("	vec2 scale_1 = ldexp(base_scale, ivec2(-LOD_1));\n"

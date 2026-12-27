@@ -57,11 +57,13 @@ static Vulkan::CommandBuffer::Type preparation_queue(const Vulkan::Device &devic
 // [Burnout] Variant flags of the ubershader after upstream's (data_structures.h): what no primitive of a pass uses, which
 // the shader then leaves out (UNUSED_FEATURES in tools/pgs_shader.py). The others only count with the first.
 static constexpr uint32_t VariantUnusedShift = 7;
-static constexpr uint32_t VariantPlainBit = 1u << 7; // destination alpha test, PABE, FBA, unclamped colours, trilinear
+static constexpr uint32_t VariantPlainBit = 1u << 7; // destination alpha test, PABE, FBA, unclamped colours
 static constexpr uint32_t VariantNoAlphaTestBit = 1u << 8;
 static constexpr uint32_t VariantNoDitheringBit = 1u << 9;
 static constexpr uint32_t VariantNoFogBit = 1u << 10;
 static constexpr uint32_t VariantModulateBit = 1u << 11; // no other texture function
+static constexpr uint32_t VariantNoMipmapsBit = 1u << 12;
+static constexpr uint32_t VariantNoTrilinearBit = 1u << 13;
 
 static uint32_t unused_features(const RenderPass &rp)
 {
@@ -72,13 +74,15 @@ static uint32_t unused_features(const RenderPass &rp)
 		clamped &= rp.states[i].blend_mode;
 		combiner |= rp.states[i].combiner;
 	}
-	if (rp.has_trilinear || !clamped || (blend & (BLEND_MODE_DATE_BIT | BLEND_MODE_PABE_BIT | BLEND_MODE_FB_ALPHA_BIT)) != 0)
+	if (!clamped || (blend & (BLEND_MODE_DATE_BIT | BLEND_MODE_PABE_BIT | BLEND_MODE_FB_ALPHA_BIT)) != 0)
 		return 0;
 	return VariantPlainBit |
 	       ((blend & BLEND_MODE_ATE_BIT) == 0 ? VariantNoAlphaTestBit : 0) |
 	       ((blend & BLEND_MODE_DTHE_BIT) == 0 ? VariantNoDitheringBit : 0) |
 	       ((combiner & COMBINER_FOG_BIT) == 0 ? VariantNoFogBit : 0) |
-	       ((combiner & (((1u << COMBINER_MODE_BITS) - 1u) << COMBINER_MODE_OFFSET)) == 0 ? VariantModulateBit : 0);
+	       ((combiner & (((1u << COMBINER_MODE_BITS) - 1u) << COMBINER_MODE_OFFSET)) == 0 ? VariantModulateBit : 0) |
+	       (rp.has_mipmaps ? 0 : VariantNoMipmapsBit) |
+	       (rp.has_trilinear ? 0 : VariantNoTrilinearBit);
 }
 
 // The key of a pass's pipelines in light_variants (a format has 6 bits, no depth 63).
@@ -741,25 +745,25 @@ void GSRenderer::kick_compilation_tasks()
 		// feedback texture of every pass the renderer shaded at 1, 4 and 16 samples a pixel in the front
 		// end, the car select, races on three tracks and the results, as a super-sampled session has them
 		// (reference bit, texture arrays). Then what these passes leave unused (unused_features, shifted).
-		static const struct { uint32_t color_psm, depth_psm, flags, feedback_psm, feedback_cpsm; uint8_t unused[6]; } burnout_keys[] = {
-			{ PSMCT32, UINT32_MAX, 16, 0, 0, { 0x1f, 0x1d, 0x1b } },
-			{ PSMCT32, UINT32_MAX, 80, 0, 0, { 0x1f, 0x1d, 0x1b, 0x19, 0x0f } },
-			{ PSMCT32, PSMZ32, 24, 0, 0, { 0x1d, 0x1b } },
-			{ PSMCT32, PSMZ32, 26, 0, 0, { 0x15 } },
-			{ PSMCT32, PSMZ32, 88, 0, 0, { 0x1f, 0x1d, 0x1b } },
-			{ PSMCT32, PSMZ32, 90, 0, 0, { 0x15 } },
-			{ PSMCT32, PSMZ24, 16, 0, 0, { 0x1f, 0x1d, 0x1b } },
-			{ PSMCT32, PSMZ24, 17, PSMT8H, PSMCT32, { 0x1f, 0x1d } },
-			{ PSMCT32, PSMZ24, 18, 0, 0, { 0x15 } },
-			{ PSMCT32, PSMZ24, 24, 0, 0, { 0x1d } },
-			{ PSMCT32, PSMZ24, 25, PSMT8H, PSMCT32, { 0x1f, 0x1d } },
-			{ PSMCT32, PSMZ24, 80, 0, 0, { 0x1f, 0x1d, 0x1b, 0x19, 0x0f } },
-			{ PSMCT32, PSMZ24, 82, 0, 0, { 0x15 } },
-			{ PSMCT32, PSMZ24, 88, 0, 0, { 0x1f, 0x1d, 0x0f } },
-			{ PSMCT16S, UINT32_MAX, 16, 0, 0, { 0x1b } },
-			{ PSMCT16S, UINT32_MAX, 80, 0, 0, { 0x1b, 0x19 } },
-			{ PSMCT16, UINT32_MAX, 80, 0, 0, { 0x0f } },
-			{ PSMZ24, PSMCT32, 80, 0, 0, { 0x1f } },
+		static const struct { uint32_t color_psm, depth_psm, flags, feedback_psm, feedback_cpsm; uint8_t unused[10]; } burnout_keys[] = {
+			{ PSMCT32, UINT32_MAX, 16, 0, 0, { 0x7f, 0x7d, 0x7b, 0x6f, 0x5d } },
+			{ PSMCT32, UINT32_MAX, 80, 0, 0, { 0x7f, 0x7d, 0x7b, 0x6f, 0x5d } },
+			{ PSMCT32, PSMZ32, 24, 0, 0, { 0x7f, 0x7b, 0x5d, 0x1d } },
+			{ PSMCT32, PSMZ32, 26, 0, 0, { 0x55, 0x15 } },
+			{ PSMCT32, PSMZ32, 88, 0, 0, { 0x7f, 0x7b, 0x5d, 0x1d } },
+			{ PSMCT32, PSMZ32, 90, 0, 0, { 0x55, 0x15 } },
+			{ PSMCT32, PSMZ24, 16, 0, 0, { 0x7f, 0x7d, 0x7b, 0x79, 0x6f, 0x5f, 0x5d, 0x59, 0x1d } },
+			{ PSMCT32, PSMZ24, 17, PSMT8H, PSMCT32, { 0x7f, 0x7d, 0x5d } },
+			{ PSMCT32, PSMZ24, 18, 0, 0, { 0x55, 0x15 } },
+			{ PSMCT32, PSMZ24, 24, 0, 0, { 0x7f, 0x7d, 0x6f, 0x5d } },
+			{ PSMCT32, PSMZ24, 25, PSMT8H, PSMCT32, { 0x7f, 0x5d } },
+			{ PSMCT32, PSMZ24, 80, 0, 0, { 0x7f, 0x7d, 0x7b, 0x79, 0x6f, 0x5d, 0x59, 0x1d } },
+			{ PSMCT32, PSMZ24, 82, 0, 0, { 0x55, 0x15 } },
+			{ PSMCT32, PSMZ24, 88, 0, 0, { 0x7f, 0x7d, 0x6f, 0x5d } },
+			{ PSMCT16S, UINT32_MAX, 16, 0, 0, { 0x7b, 0x79, 0x59 } },
+			{ PSMCT16S, UINT32_MAX, 80, 0, 0, { 0x7b, 0x79, 0x59 } },
+			{ PSMCT16, UINT32_MAX, 80, 0, 0, { 0x6f } },
+			{ PSMZ24, PSMCT32, 80, 0, 0, { 0x7f } },
 		};
 
 		cmd->set_program(shaders.ubershader[0][0]);
