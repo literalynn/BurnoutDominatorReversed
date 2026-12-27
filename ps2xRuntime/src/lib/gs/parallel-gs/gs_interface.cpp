@@ -181,8 +181,10 @@ void GSInterface::flush_render_pass(FlushReason reason)
 		else
 			rp.coarse_tile_size_log2 = 6;
 
+		// [Burnout] The largest passes take tiles two sizes smaller: with tiles of 32 pixels, the few that hold the
+		// player's car kept the GPU waiting.
 		if (sampling_rate_y_log2 != 0 && rp.coarse_tile_size_log2 > 3)
-			rp.coarse_tile_size_log2 -= 1;
+			rp.coarse_tile_size_log2 -= rp.coarse_tile_size_log2 == 6 ? 2 : 1;
 
 		for (uint32_t i = 0; i < render_pass.num_instances; i++)
 		{
@@ -195,7 +197,7 @@ void GSInterface::flush_render_pass(FlushReason reason)
 			// Just a mild performance optimization, will still work without this heuristic.
 			// TODO: Maybe expose something in Granite to make this less hard-coded.
 			VkDeviceSize primitive_list_size = coarse_tiles_width * coarse_tiles_height * rp.num_primitives * sizeof(uint16_t);
-			while (primitive_list_size > 48 * 1024 * 1024)
+			while (primitive_list_size > 56 * 1024 * 1024)
 			{
 				rp.coarse_tile_size_log2 += 1;
 				primitive_list_size /= 4;

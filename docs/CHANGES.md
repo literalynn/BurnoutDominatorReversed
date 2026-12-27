@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Smaller tiles for the largest passes with super sampling (December 27, 2026)
+
+- `gs_interface.cpp` (`flush_render_pass`). A pass of more than about 20,000 primitives over the whole picture was binned in tiles of 32 pixels, and the few that hold the player's car kept the GPU waiting for them. With super sampling these passes now take tiles of 16 pixels. The primitive list of such a pass grows from 13 to 51 MB, so its limit goes from 48 to 56 MiB, still under Granite's 64 MiB; above it the tiles grow again, as before.
+- In a 2560x1440 window at 16 samples with high resolution on an RTX 5090, medians of paired runs: 4.5% less time a frame on the first race, 0.3% on the glacier. Same peak of video memory (5.3 GB). Nothing changes without super sampling.
+- Every picture of six scenes at 1 and 16 samples on the RTX 5090, and of two on the Radeon, is identical apart from the end of each run. One run of the glacier did not record one picture; two more runs recorded all of them, identical and in the same order.
+
 ## The last tile of a pass is shaded first (December 27, 2026)
 
 - `tools/pgs_shader.py` (`LAST_TILE_FIRST`), `pgs_ubershader.spv.h`. Binning lists the tiles to shade from the top of the picture to the bottom, and the next pass waits for the last of them. The tiles of the player's car, at the bottom, have the most triangles: they started last, and the graphics queue was idle for 217 us of a 2.2 ms frame while they finished. The list is now read from its end: 44 us.
