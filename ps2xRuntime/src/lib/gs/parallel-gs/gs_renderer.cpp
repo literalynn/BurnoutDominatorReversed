@@ -1092,7 +1092,6 @@ bool GSRenderer::init(Vulkan::Device *device_, const GSOptions &options)
 	device = device_;
 	vram_size = options.vram_size;
 	next_clut_instance = 0;
-	base_clut_instance = 0;
 
 	buffers.ssbo_alignment =
 			std::max<VkDeviceSize>(16, device->get_gpu_properties().limits.minStorageBufferOffsetAlignment);
@@ -4127,6 +4126,32 @@ bool PaletteUploadDescriptor::fully_replaces_clut_upload(const PaletteUploadDesc
 	       is_8bit == old_is_8bit;
 }
 
+bool PaletteUploadDescriptor::replaces_whole_clut() const
+{
+	return tex0.desc.CSA == 0 && tex0.desc.CPSM == PSMCT32 && get_bits_per_pixel(tex0.desc.PSM) == 8;
+}
+
+// [Burnout] Most textures come from an image made before (texture_contents.hpp), and nothing reads the palettes loaded for
+// them. Left: the current palette, which a texture may still use, those of the textures to decode and of the shading, and
+// what these start from when they replace some of the colours only.
+void GSRenderer::drop_unread_palettes(uint32_t clut_instance)
+{
+	auto &read = shaded_clut_instances;
+	read.push_back(clut_instance);
+	for (auto &upload : texture_uploads)
+		if (is_palette_format(uint32_t(upload.desc.tex0.desc.PSM)))
+			read.push_back(upload.desc.palette_bank);
+	for (size_t i = palette_uploads.size(); i--;)
+	{
+		auto &palette = palette_uploads[i];
+		if (std::find(read.begin(), read.end(), palette.clut_instance) == read.end())
+			palette_uploads.erase(palette_uploads.begin() + i);
+		else if (!palette.replaces_whole_clut())
+			read.push_back(palette.incoming_clut_instance);
+	}
+	read.clear();
+}
+
 void GSRenderer::rewind_clut_instance(uint32_t index)
 {
 	assert(palette_uploads.empty());
@@ -4139,7 +4164,6 @@ void GSRenderer::rewind_clut_instance(uint32_t index)
 		tracker.invalidate_texture_cache(index);
 	}
 
-	base_clut_instance = index;
 	next_clut_instance = index;
 }
 
@@ -4151,11 +4175,13 @@ uint32_t GSRenderer::update_palette_cache(const PaletteUploadDescriptor &desc)
 		uint32_t old_incoming = palette_uploads.back().incoming_clut_instance;
 		palette_uploads.back() = desc;
 		palette_uploads.back().incoming_clut_instance = old_incoming;
+		palette_uploads.back().clut_instance = next_clut_instance;
 	}
 	else
 	{
 		next_clut_instance = (next_clut_instance + 1) % CLUTInstances;
 		palette_uploads.push_back(desc);
+		palette_uploads.back().clut_instance = next_clut_instance;
 		stats.num_palette_updates++;
 		check_flush_stats();
 	}
@@ -4412,7 +4438,7 @@ void GSRenderer::init_luts()
 	buffers.float_rcp_lut_view = device->create_buffer_view(view_info);
 }
 
-void GSRenderer::flush_palette_upload(const std::vector<PaletteUploadDescriptor> &uploads, uint32_t base_instance)
+void GSRenderer::flush_palette_upload(const std::vector<PaletteUploadDescriptor> &uploads)
 {
 	if (uploads.empty())
 		return;
@@ -4428,14 +4454,12 @@ void GSRenderer::flush_palette_upload(const std::vector<PaletteUploadDescriptor>
 
 	CLUTDescriptor clut_desc = {};
 
-	uint32_t instance = (base_instance + 1) % CLUTInstances;
-
 	for (auto &upload : uploads)
 	{
 		clut_desc.tex_format = uint32_t(upload.tex0.desc.PSM);
 		clut_desc.format = uint32_t(upload.tex0.desc.CPSM);
 		clut_desc.base_pointer = uint32_t(upload.tex0.desc.CBP);
-		clut_desc.instance = instance;
+		clut_desc.instance = upload.clut_instance;
 		clut_desc.co_uv = uint32_t(upload.texclut.desc.COU) | (uint32_t(upload.texclut.desc.COV) << 16);
 		clut_desc.cbw = uint32_t(upload.texclut.desc.CBW);
 		clut_desc.csa = uint32_t(upload.tex0.desc.CSA);
@@ -4460,7 +4484,6 @@ void GSRenderer::flush_palette_upload(const std::vector<PaletteUploadDescriptor>
 		}
 #endif
 
-		instance = (instance + 1) % CLUTInstances;
 		*desc++ = clut_desc;
 	}
 
@@ -4479,7 +4502,7 @@ void GSRenderer::flush_palette_upload(const std::vector<PaletteUploadDescriptor>
 		{
 			auto &upload = uploads[i];
 			insert_label(cmd, "Bank %u - 0x%x - %s - %u colors - CSA %u - CSM %u - COU/V %u, %u - S/B %.3f, %u, incoming %u",
-			             uint32_t(base_instance + 1 + i) % CLUTInstances,
+			             upload.clut_instance,
 			             uint32_t(upload.tex0.desc.CBP) * PGS_BLOCK_ALIGNMENT_BYTES,
 			             psm_to_str(uint32_t(upload.tex0.desc.CPSM)),
 			             ((uint32_t(upload.tex0.desc.PSM) == PSMT8 ||
@@ -4503,13 +4526,12 @@ void GSRenderer::flush_palette_upload(const std::vector<PaletteUploadDescriptor>
 
 	for (size_t i = 0, n = uploads.size(); i < n; i++)
 	{
-		auto &clut = uploads[i].tex0.desc;
+		bool full_replacement = uploads[i].replaces_whole_clut();
+		// [Burnout] Not from the palette before it, which is not always the instance before: some are left out. One that
+		// replaces everything reads none: no barrier.
+		bool out_of_order_read = i != 0 && !full_replacement && uploads[i].incoming_clut_instance != uploads[i - 1].clut_instance;
 
-		uint32_t write_clut_index = (base_instance + 1 + i) % CLUTInstances;
-		bool full_replacement = clut.CSA == 0 && clut.CPSM == PSMCT32 && get_bits_per_pixel(clut.PSM) == 8;
-		bool out_of_order_read = (uploads[i].incoming_clut_instance + 1) % CLUTInstances != write_clut_index;
-
-		assert(write_clut_index != uploads[i].incoming_clut_instance);
+		assert(uploads[i].clut_instance != uploads[i].incoming_clut_instance);
 
 		if (full_replacement || out_of_order_read)
 		{
@@ -4571,9 +4593,10 @@ void GSRenderer::flush_palette_upload(const std::vector<PaletteUploadDescriptor>
 }
 
 // [Burnout] Front end: hands the texture uploads, barriers and palettes to the render thread.
-void GSRenderer::flush_cache_upload()
+void GSRenderer::flush_cache_upload(uint32_t clut_instance)
 {
 	tracker.clear_cache_pages();
+	drop_unread_palettes(clut_instance);
 
 	auto task = std::make_shared<CacheUploadTask>();
 	task->uploads = std::move(texture_uploads);
@@ -4581,15 +4604,11 @@ void GSRenderer::flush_cache_upload()
 	task->pre_barriers = std::move(pre_image_barriers);
 	task->post_barriers = std::move(post_image_barriers);
 	task->palettes = std::move(palette_uploads);
-	task->base_clut_instance = base_clut_instance;
 	texture_uploads.clear();
 	replacement_uploads.clear();
 	pre_image_barriers.clear();
 	post_image_barriers.clear();
 	palette_uploads.clear();
-	// The CLUT instance the next palette writes start after (flush_palette_upload did it).
-	if (!task->palettes.empty())
-		base_clut_instance = next_clut_instance;
 
 	defer([this, task]() { rt_flush_cache_upload(*task); });
 }
@@ -4613,7 +4632,7 @@ void GSRenderer::rt_flush_cache_upload(CacheUploadTask &task)
 	// (both only read VRAM): 7% less GPU time in uploads and palettes at 16 samples, same pixels.
 	if (task.uploads.empty())
 	{
-		flush_palette_upload(task.palettes, task.base_clut_instance);
+		flush_palette_upload(task.palettes);
 		return;
 	}
 
@@ -4638,7 +4657,7 @@ void GSRenderer::rt_flush_cache_upload(CacheUploadTask &task)
 		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 		timestamps.push_back({ TimestampType::TextureUpload, std::move(start_ts), std::move(end_ts) });
 	}
-	flush_palette_upload(task.palettes, task.base_clut_instance);
+	flush_palette_upload(task.palettes);
 	if (enable_timestamps)
 		start_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 	for (auto &upload : task.uploads)

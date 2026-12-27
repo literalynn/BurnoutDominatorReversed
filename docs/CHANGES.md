@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Textures made once, palettes nobody reads left out (December 27, 2026)
+
+- `gs_interface.*`, `gs_renderer.*`, `cmake/ParallelGS.cmake`, `texture_contents.hpp`, `.cpp` (new). GS memory holds a few textures at a time, so the game sends the same ones again every frame, and the accurate engine decoded about 70 of them into images each time. It now remembers what each block of GS memory and each palette holds, as a hash of what the game sent, and a texture seen before takes the image it had, wherever it is this time. What the GPU draws or copies there is not known, nor are palettes in 16 bits: such textures are decoded as before, and so are those without a palette, the frames of the game's videos. Images nothing used for 600 frames go back to the pool, or for 2 frames above 128 MB; a race has about 20 MB.
+- `drop_unread_palettes`. The palettes of these textures were still loaded on the GPU, in batches of up to 16, for nobody. Left: the current one, those of the textures to decode and of the shading, and what they start from. Each has its CLUT instance with it now, since the ones left no longer follow each other.
+- `flush_palette_upload`. A palette that replaces all the colours does not read the one before it. It got a barrier all the same when the one before was not the instance before, which leaving some out makes common: it cost the race 8%, by delaying the preparation of the next submission to the end of the frame.
+- In a 2560x1440 full screen at 16 samples with high resolution on an RTX 5090, medians of paired runs: 4.4% less time a frame on the first race, 4.3% on the glacier, 5 to 6% on two other scenes. No change at 1 sample there. On a 2-CU Radeon iGPU at 1 sample: 6.4% less, and 7% less work for the render thread.
+- Every picture of six scenes at 1 and 16 samples on the RTX 5090, and of two on the Radeon, is identical apart from the end of each run.
+
 ## Smaller tiles for the largest passes with super sampling (December 27, 2026)
 
 - `gs_interface.cpp` (`flush_render_pass`). A pass of more than about 20,000 primitives over the whole picture was binned in tiles of 32 pixels, and the few that hold the player's car kept the GPU waiting for them. With super sampling these passes now take tiles of 16 pixels. The primitive list of such a pass grows from 13 to 51 MB, so its limit goes from 48 to 56 MiB, still under Granite's 64 MiB; above it the tiles grow again, as before.

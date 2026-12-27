@@ -137,7 +137,9 @@ struct PaletteUploadDescriptor
 	uint32_t csm1_reference_base;
 	uint32_t csm1_mask;
 	uint32_t incoming_clut_instance;
+	uint32_t clut_instance; // [Burnout] the one it writes
 	bool fully_replaces_clut_upload(const PaletteUploadDescriptor &old) const;
+	bool replaces_whole_clut() const;
 };
 
 struct CopyDescriptor
@@ -271,6 +273,8 @@ public:
 	// Caching stage.
 	uint32_t update_palette_cache(const PaletteUploadDescriptor &desc);
 	void mark_clut_read(uint32_t clut_instance);
+	// [Burnout] By a pass itself, not by the upload of a texture.
+	void mark_clut_read_by_shading(uint32_t clut_instance) { shaded_clut_instances.push_back(clut_instance); }
 	void rewind_clut_instance(uint32_t index);
 
 	Vulkan::ImageHandle create_cached_texture(const TextureDescriptor &desc);
@@ -292,7 +296,7 @@ public:
 	// It's not just about memory allocation.
 	void recycle_image_handle(Vulkan::ImageHandle image);
 	// Uploads to CLUT cache and texture cache. Only reads VRAM.
-	void flush_cache_upload();
+	void flush_cache_upload(uint32_t clut_instance);
 
 	// Copy stage.
 	void copy_vram(const CopyDescriptor &desc, const PageRect &damage_rect);
@@ -355,7 +359,7 @@ private:
 	Vulkan::CommandBufferHandle binning_cmd;
 	uint32_t vram_size = 0;
 	uint32_t next_clut_instance = 0;
-	uint32_t base_clut_instance = 0;
+	std::vector<uint32_t> shaded_clut_instances; // [Burnout] since the last flush_cache_upload
 
 	Vulkan::Semaphore timeline;
 	std::thread timeline_thread;
@@ -508,7 +512,8 @@ private:
 			ShadingDescriptor &push,
 			uint32_t base_primitive, uint32_t first_z_sensitive, uint32_t num_primitives);
 
-	void flush_palette_upload(const std::vector<PaletteUploadDescriptor> &uploads, uint32_t base_instance);
+	void drop_unread_palettes(uint32_t clut_instance);
+	void flush_palette_upload(const std::vector<PaletteUploadDescriptor> &uploads);
 
 	bool render_pass_instance_is_deduced_blur(const RenderPass &rp, uint32_t instance) const;
 
@@ -682,7 +687,6 @@ private:
 		std::vector<ReplacementUpload> replacements;
 		std::vector<VkImageMemoryBarrier2> pre_barriers, post_barriers;
 		std::vector<PaletteUploadDescriptor> palettes;
-		uint32_t base_clut_instance = 0;
 	};
 
 	struct CopyTask

@@ -2,6 +2,7 @@
 #include "runtime/texture_pack.h"
 #ifdef PS2X_GS_PARALLEL
 #include "gs_util.hpp"
+#include "texture_contents.hpp"
 #include "texture_replacement.hpp"
 #include <random>
 #endif
@@ -171,6 +172,62 @@ void register_ps2_texture_pack_tests()
             t.Equals(differ, 0, "uploads that differ");
         });
 
+        tc.Run("a texture is known by what it holds, wherever it is", [](TestCase &t)
+        {
+            using namespace ParallelGS;
+            TextureContents contents(4 * 1024 * 1024);
+            const auto send = [&](uint32_t psm, uint32_t base, uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint8_t fill) {
+                const std::vector<uint8_t> data(size_t(width) * height * get_bits_per_pixel(psm) / 8, fill);
+                CopyDescriptor copy = {};
+                copy.bitbltbuf.desc.DBP = base;
+                copy.bitbltbuf.desc.DBW = 1;
+                copy.bitbltbuf.desc.DPSM = psm;
+                copy.trxpos.desc.DSAX = x;
+                copy.trxpos.desc.DSAY = y;
+                copy.trxreg.desc.RRW = width;
+                copy.trxreg.desc.RRH = height;
+                copy.host_data = data.data();
+                copy.host_data_size = copy.host_data_size_required = data.size();
+                contents.upload(copy, {});
+            };
+            // A 16-colour texture of 32x32 at `base`, its palette loaded as CLUT instance 1.
+            const auto key = [&](uint32_t base, uint32_t palette, uint32_t csa = 0) {
+                TextureDescriptor desc = {};
+                desc.tex0.desc.TBP0 = base;
+                desc.tex0.desc.TBW = 1;
+                desc.tex0.desc.PSM = PSMT4;
+                desc.tex0.desc.CBP = palette;
+                desc.tex0.desc.CSA = csa;
+                desc.rect = {0, 0, 32, 32, 1};
+                desc.samples = 1;
+                desc.palette_bank = 1;
+                PaletteUploadDescriptor load = {};
+                load.tex0 = desc.tex0;
+                contents.load_palette(1, load);
+                return contents.key(desc);
+            };
+            t.IsTrue(key(64, 320) == 0, "not before it is sent");
+            send(PSMT4, 64, 0, 0, 32, 32, 0x21);
+            send(PSMCT32, 320, 0, 0, 8, 2, 0x40);
+            const uint64_t first = key(64, 320);
+            t.IsTrue(first != 0 && key(64, 320, 3) == first, "known, whichever part of the CLUT its colours go through");
+            send(PSMT4, 512, 0, 0, 32, 32, 0x21);
+            send(PSMCT32, 700, 0, 0, 8, 2, 0x40);
+            t.IsTrue(key(512, 700) == first, "the same at other addresses");
+            send(PSMCT32, 700, 0, 2, 8, 2, 0x55);
+            t.IsTrue(key(512, 700) == first, "the colours beside its own do not count");
+            send(PSMCT32, 700, 0, 0, 8, 2, 0x41);
+            t.IsTrue(key(512, 700) != 0 && key(512, 700) != first, "other colours");
+            send(PSMCT32, 700, 0, 0, 4, 2, 0x40);
+            t.IsTrue(key(512, 700) == 0, "a part of a column: not known");
+            send(PSMT4, 512, 0, 0, 32, 32, 0x22);
+            t.IsTrue(key(512, 320) != 0 && key(512, 320) != first, "other texels");
+            t.IsTrue(key(64, 320) == first, "the first is still there");
+            contents.forget({0, 1, 1, 1, 1u << (64 % 32), ~0u});
+            t.IsTrue(key(64, 320) == first, "another page is drawn");
+            contents.forget({2, 1, 1, 1, 1u, ~0u});
+            t.IsTrue(key(64, 320) == 0, "its own page is drawn");
+        });
         tc.Run("what is drawn beside a texture leaves it its name", [](TestCase &t)
         {
             using namespace ParallelGS;

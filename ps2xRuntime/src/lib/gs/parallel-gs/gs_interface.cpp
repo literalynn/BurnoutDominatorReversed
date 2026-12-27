@@ -6,6 +6,7 @@
 #include "page_tracker.hpp"
 #include "gs_interface.hpp"
 #include "gs_util.hpp"
+#include "texture_contents.hpp"
 #include "texture_replacement.hpp"
 #include "shaders/swizzle_utils.h"
 #include "muglm/muglm_impl.hpp"
@@ -57,6 +58,7 @@ void GSInterface::reset_context_state_registers()
 bool GSInterface::init(Vulkan::Device *device, const GSOptions &options)
 {
 	vram_size = options.vram_size;
+	contents.reset(new TextureContents(vram_size));
 	uint32_t num_pages = vram_size / PageSize;
 	tracker.set_num_pages(num_pages);
 	uint32_t num_pages_u32 = (num_pages + 31) / 32;
@@ -409,7 +411,7 @@ void GSInterface::flush(PageTrackerFlushFlags flags, FlushReason reason)
 	if ((flags & PAGE_TRACKER_FLUSH_CACHE_BIT) != 0)
 	{
 		TRACE_HEADER("FLUSH CACHE UPLOAD", Reg64<DummyBits>{0});
-		renderer.flush_cache_upload();
+		renderer.flush_cache_upload(render_pass.clut_instance);
 		// VRAM may have changed, so need to reset memoization state.
 		render_pass.num_memoized_palettes = 0;
 	}
@@ -765,6 +767,7 @@ void GSInterface::handle_clut_upload(uint32_t ctx_index)
 	}
 
 	render_pass.clut_instance = renderer.update_palette_cache(palette_desc);
+	contents->load_palette(render_pass.clut_instance, palette_desc);
 	if (replacement)
 		replacement->load_palette(render_pass.clut_instance, palette_desc);
 	bool replacing_clut = render_pass.latest_clut_instance == render_pass.clut_instance;
@@ -1330,7 +1333,7 @@ void GSInterface::recycle_image_handle(Vulkan::ImageHandle image)
 {
 	// If we're debugging we don't want the confusion of aliased image handles.
 	// It screws with debug label names.
-	if (!debug_mode.feedback_render_target)
+	if (!contents->release(*image) && !debug_mode.feedback_render_target)
 		renderer.recycle_image_handle(std::move(image));
 }
 
@@ -1372,7 +1375,10 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 
 		// Lock the current CLUT upload as sensitive.
 		if (is_palette_format(render_pass.feedback_psm))
+		{
 			renderer.mark_clut_read(render_pass.clut_instance);
+			renderer.mark_clut_read_by_shading(render_pass.clut_instance);
+		}
 
 		// Special index indicating on-tile feedback.
 		// We could add a different sentinel for depth feedback.
@@ -1818,9 +1824,17 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 			// coordinates, so the shaders need not know.
 			if (replacement)
 				image = replacement->find(desc, hasher.get());
+			// [Burnout] So does the image of a texture that held the same (texture_contents.hpp).
+			const uint64_t content = image || !long_term_cache_texture ? 0 : contents->key(desc);
+			if (content)
+				image = contents->find(content);
 			const bool replaced = bool(image);
 			if (!replaced)
+			{
 				image = renderer.create_cached_texture(desc);
+				if (content)
+					contents->keep(content, image);
+			}
 
 			// Long-term references can persist across render passes, and intended for normal resource textures.
 			// They will generally be invalidated when it's overwritten by a copy or FB write.
@@ -2961,6 +2975,7 @@ void GSInterface::drawing_kick_append()
 		auto fb_rect = compute_fb_rect();
 		fb_rect.write_mask &= fb_instance.color_write_mask;
 		tracker.mark_fb_write(fb_rect);
+		contents->forget(fb_rect);
 		if (replacement)
 			replacement->draw(fb_instance.frame.desc.FBP, fb_instance.frame.desc.FBW, fb_instance.frame.desc.PSM, current_bb,
 			                  fb_rect.write_mask >> 24 != 0 || get_bits_per_pixel(uint32_t(fb_instance.frame.desc.PSM)) == 16);
@@ -2971,6 +2986,7 @@ void GSInterface::drawing_kick_append()
 			if (fb_instance.z_write)
 			{
 				tracker.mark_fb_write(z_rect);
+				contents->forget(z_rect);
 				if (replacement)
 					replacement->draw(fb_instance.zbuf.desc.ZBP, fb_instance.frame.desc.FBW, fb_instance.zbuf.desc.PSM | ZBUFBits::PSM_MSB,
 					                  current_bb, z_rect.write_mask >> 24 != 0);
@@ -3276,6 +3292,7 @@ void GSInterface::flush_pending_transfer(bool keep_alive, const uint64_t *payloa
 				tracker.commit_host_write(dst_rect);
 		}
 
+		contents->upload(transfer_state.copy, dst_rect);
 		if (replacement)
 			replacement->upload(transfer_state.copy, dst_rect);
 
@@ -3351,6 +3368,7 @@ void GSInterface::init_transfer()
 
 		transfer_state.copy.needs_shadow_vram = tracker.mark_transfer_copy(dst_rect, src_rect);
 		// [Burnout] shortcut: a texture moved inside GS memory is no longer known to the texture packs.
+		contents->forget(dst_rect);
 		if (replacement)
 			replacement->forget(dst_rect);
 		tracker.invalidate_texture_cache(render_pass.clut_instance);
@@ -4638,6 +4656,7 @@ void GSInterface::end_vram_write(size_t offset, size_t size)
 	page_rect.block_mask = UINT32_MAX;
 	page_rect.write_mask = UINT32_MAX;
 
+	contents->forget_all();
 	if (replacement)
 		replacement->write(static_cast<const uint8_t *>(renderer.begin_host_vram_access()) + offset, offset, size);
 	renderer.end_host_write_vram_access();
@@ -5065,6 +5084,8 @@ void GSInterface::vsync(const VSyncInfo &info_, GSRenderer::ScanoutCallback done
 	// [Burnout] The next use of a texture whose replacement is there now takes it.
 	if (replacement)
 		replacement->take_loaded(renderer, [this](Util::Hash hash) { tracker.forget_cached_texture(hash); });
+	for (auto &image : contents->next_frame())
+		renderer.recycle_image_handle(std::move(image));
 
 	// Somewhat of a hack to avoid having to turn off force_progressive manually.
 	if (state_tracker.has_complex_scanmsk_timeout)

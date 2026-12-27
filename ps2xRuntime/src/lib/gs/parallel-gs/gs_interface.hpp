@@ -236,6 +236,7 @@ struct Hacks
 	bool allow_blend_demote = false;
 };
 
+class TextureContents;
 class TextureReplacement;
 
 class SignalInterface
@@ -659,5 +660,6 @@ private:
 
 	SignalInterface *signal_interface = nullptr;
 	std::unique_ptr<TextureReplacement> replacement; // [Burnout] none without a texture pack
+	std::unique_ptr<TextureContents> contents; // [Burnout] the images of the textures seen lately
 };
 }
