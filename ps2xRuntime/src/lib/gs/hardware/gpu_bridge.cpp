@@ -2137,6 +2137,7 @@ void ImagesDropped(Bridge& b) {
 void RecoverLostGpu(Bridge& b) {
     const u32 scale = b.renderer->Scale();
     std::fprintf(stderr, "[gs] the GPU's device was lost: the renderer is made again\n");
+    ps2gpu::StopShowing();              // [Burnout] (the window's OpenGL shows the frames from there on)
     b.renderer.reset();                 // (its thread joined: nothing of it left on the device)
     const auto now = std::chrono::steady_clock::now();
     b.losses.push_back(now);
@@ -2180,7 +2181,10 @@ GpuGs::GpuGs(ps2x::TexturePack* pack) : state_(std::make_unique<State>()) {
     b.pack = pack;
     b.gpu = ps2gpu::CreateGpu(&error);
     if (b.gpu) b.renderer = ps2gpu::CreateGsRenderer(*b.gpu, &error, b.pack != nullptr);
-    if (!b.renderer) throw std::runtime_error(error);
+    if (!b.renderer) {
+        ps2gpu::StopShowing();          // [Burnout] (the device goes with this: the window must not find it)
+        throw std::runtime_error(error);
+    }
     // Vulkan's recording on a thread of its own, beside the GS thread's.
     b.renderer = ps2gpu::MakeThreadedGsRenderer(std::move(b.renderer));
     gs::Gs& g = b.model;
@@ -2206,12 +2210,14 @@ void GpuGs::SetScale(u32 scale) {
     ImagesDropped(b);
 }
 
-std::shared_ptr<ps2gpu::GsPicture> GpuGs::ReadPicture(u32 fbp, u32 fbw, u32 psm, u32 x, u32 y, u32 width, u32 height) {
+std::shared_ptr<ps2gpu::GsPicture> GpuGs::ReadPicture(u32 fbp, u32 fbw, u32 psm, u32 x, u32 y, u32 width, u32 height,
+                                                      std::optional<ps2gpu::GsPicture::Shown> shown) {
     Bridge& b = *state_;
     if (ps2gpu::DeviceLost()) RecoverLostGpu(b);
     // As OnDraw makes a target: one the game draws and shows is one image.
     Use(b, fbp, fbw, psm, false, std::min(2048u, fbw * 64), Is16(psm) ? 1024 : 512, y + height);
     auto picture = std::make_shared<ps2gpu::GsPicture>();
+    picture->shown = shown;
     b.renderer->ReadTarget(fbp, fbw, psm, x, y, width, height, picture);
     return picture;
 }

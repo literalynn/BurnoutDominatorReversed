@@ -2,6 +2,13 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Fast engine: frames shown by Vulkan itself (December 27, 2026)
+
+- `hardware/gs_renderer.*` (`ShowTarget`), `gpu_bridge.*`, `gpu.cpp`, `gs_hardware_backend.cpp`, `direct_display.*`. The Fast engine read each frame back into host memory and the window's OpenGL sent it to the graphics card again: 18 MiB each way at four times the PS2's resolution. On Windows the picture is now copied on the GPU, to its place in a frame that `direct_display` shows. The few frames that blend two circuits, as the TV mode changes, are still made on the processor and sent from there.
+- A picture made on the processor (Linux, OpenGL) that lies a few pixels off, as all do in 50 Hz mode and at the start, is copied by rows instead of pixel by pixel: 1.5 ms instead of 17.8 at four times the resolution, the same in 1,550 frames.
+- In a 2560x1440 full screen on an RTX 5090, in real time at 480 Hz, two runs of 11 seconds of the glacier each: 378 frames a second instead of 245 at four times the resolution, 471 instead of 387 at the PS2's.
+- Dumped frames of a still scene are identical both ways.
+
 ## Frames shown by Vulkan itself (December 27, 2026)
 
 - New `runtime/direct_display.h`, `direct_display.cpp` and `src/lib/shaders/` (compiled by `tools/hardware_gs_shaders.py`); `gs_parallel_backend.cpp`, `ps2_runtime.cpp`, `settings_menu.*`, `video_skip.*`, `host_settings.*`, `gs_vulkan_common.h`. On Windows, with the accurate engine, the render thread now draws each finished frame into a Vulkan swapchain, in a child window that covers the game's: the FXAA, the picture's shape and filter, and what the menu draws over it, which raylib still draws, into a texture read back when it changes. The window's OpenGL drew the frame before, from a copy: at 16 samples its commands and its swap kept the GPU for about 0.45 ms a frame.

@@ -37,6 +37,7 @@
 #include <unordered_set>
 
 #include "gpu_internal.h"
+#include "runtime/direct_display.h"
 #include "shaders/gs_frag.spv.h"
 #include "shaders/gs_frag_single.spv.h"
 #include "shaders/gs_frag_blend.spv.h"
@@ -530,13 +531,15 @@ bool EdgeParts(const A* a, const B* b) {
     return false;
 }
 
-/* [Burnout] What a picture is copied into (ReadTarget): pictures hold it, longer than the renderer sometimes, and it
-   the device. */
+/* [Burnout] What a picture is copied into (ReadTarget), a buffer to read or an image to show: pictures hold it, longer
+   than the renderer sometimes, and it the device. */
 struct PictureBuffer {
     std::shared_ptr<Gpu> gpu;
     VkDevice device = VK_NULL_HANDLE;
     VkDeviceSize size = 0;
     VkBuffer buffer = VK_NULL_HANDLE;
+    VkExtent2D shown{};                 // the image's size; 0 for a buffer
+    VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     const std::uint8_t* pixels = nullptr;
@@ -876,7 +879,8 @@ private:
     GsDrawState state_;
     PendingVertices pending_;
     std::vector<std::shared_ptr<PictureBuffer>> picture_buffers_;   // written again once nothing else holds them
-    std::shared_ptr<PictureBuffer> FreePictureBuffer(VkDeviceSize size);
+    std::shared_ptr<PictureBuffer> FreePictureBuffer(VkDeviceSize size, VkExtent2D shown = {});
+    void ShowTarget(Image& t, VkOffset3D from, VkExtent3D size, GsPicture& picture);
     PendingRanges ranges_;          // empty, or as many as pending_ (RangesWanted)
     /* Whether a batch can read its ranges: textured on a target drawn larger,
        a sprite or a flat quad (DrawTriangles) - at the PS2's own resolution
@@ -2043,14 +2047,15 @@ void VulkanGsRenderer::MemoryPatch(const std::uint32_t* words, std::size_t count
 PictureBuffer::~PictureBuffer() {
     if (fence) vkDestroyFence(device, fence, nullptr);
     if (buffer) vkDestroyBuffer(device, buffer, nullptr);
+    if (image) vkDestroyImage(device, image, nullptr);
     if (memory) vkFreeMemory(device, memory, nullptr);
 }
 
-std::shared_ptr<PictureBuffer> VulkanGsRenderer::FreePictureBuffer(VkDeviceSize size) {
+std::shared_ptr<PictureBuffer> VulkanGsRenderer::FreePictureBuffer(VkDeviceSize size, VkExtent2D shown) {
     for (auto it = picture_buffers_.begin(); it != picture_buffers_.end();) {
         if (it->use_count() != 1) {
             ++it;
-        } else if ((*it)->size != size) {           // (another resolution's)
+        } else if ((*it)->size != size || (*it)->shown.width != shown.width) {      // (another resolution's)
             it = picture_buffers_.erase(it);
         } else {
             // (With the release of the last to hold it: its reads, then the GPU's writes.)
@@ -2065,9 +2070,28 @@ std::shared_ptr<PictureBuffer> VulkanGsRenderer::FreePictureBuffer(VkDeviceSize 
     made->size = size;
     const VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     void* mapped = nullptr;
-    if (vkCreateFence(g_.device, &fci, nullptr, &made->fence) != VK_SUCCESS ||
-        !Buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &made->buffer, &made->memory, &mapped))
+    if (vkCreateFence(g_.device, &fci, nullptr, &made->fence) != VK_SUCCESS) return nullptr;
+    if (shown.width) {
+        made->shown = shown;
+        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ici.extent = {shown.width, shown.height, 1};
+        ici.mipLevels = ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (vkCreateImage(g_.device, &ici, nullptr, &made->image) != VK_SUCCESS) return nullptr;
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(g_.device, made->image, &req);
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = g_.FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (mai.memoryTypeIndex == ~0u || vkAllocateMemory(g_.device, &mai, nullptr, &made->memory) != VK_SUCCESS ||
+            vkBindImageMemory(g_.device, made->image, made->memory, 0) != VK_SUCCESS)
+            return nullptr;
+    } else if (!Buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &made->buffer, &made->memory, &mapped)) {
         return nullptr;
+    }
     made->pixels = static_cast<const std::uint8_t*>(mapped);
     picture_buffers_.push_back(made);
     return made;
@@ -2082,7 +2106,9 @@ void VulkanGsRenderer::ReadTarget(std::uint32_t fbp, std::uint32_t fbw, std::uin
         Image& t = found->second;
         const VkOffset3D from{std::int32_t(x * t.scale), std::int32_t(y * t.scale), 0};
         const VkExtent3D size{std::min(width, t.width - x) * t.scale, std::min(height, t.height - y) * t.scale, 1};
-        if (auto buffer = FreePictureBuffer(VkDeviceSize(size.width) * size.height * 4)) {
+        if (picture->shown) {
+            ShowTarget(t, from, size, *picture);
+        } else if (auto buffer = FreePictureBuffer(VkDeviceSize(size.width) * size.height * 4)) {
             g_.Record([&](VkCommandBuffer cmd) {
                 Transition(cmd, t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
                            VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -2117,6 +2143,66 @@ void VulkanGsRenderer::ReadTarget(std::uint32_t fbp, std::uint32_t fbw, std::uin
     }
     picture->handed_over = true;
     picture->handed_over.notify_all();
+}
+
+/* [Burnout] `size` pixels of `t` at `from`, in their place in a frame that Vulkan shows (GsPicture::Shown). */
+void VulkanGsRenderer::ShowTarget(Image& t, VkOffset3D from, VkExtent3D size, GsPicture& picture) {
+    const GsPicture::Shown& shown = *picture.shown;
+    const VkExtent2D frame{shown.width * t.scale, shown.height * t.scale};
+    auto kept = FreePictureBuffer(VkDeviceSize(frame.width) * frame.height * 4, frame);
+    if (!kept) return;
+    const std::int32_t scale = std::int32_t(t.scale), left = shown.left * scale, top = shown.top * scale;
+    VkImageCopy copy{};
+    copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.srcOffset = {from.x + std::max(0, -left), from.y + std::max(0, -top), 0};
+    copy.dstOffset = {std::max(0, left), std::max(0, top), 0};
+    const std::int32_t wide = std::min(std::int32_t(size.width) + left, std::int32_t(frame.width)) - copy.dstOffset.x;
+    const std::int32_t high = std::min(std::int32_t(size.height) + top, std::int32_t(frame.height)) - copy.dstOffset.y;
+    const bool whole = wide == std::int32_t(frame.width) && high == std::int32_t(frame.height);
+    g_.Record([&](VkCommandBuffer cmd) {
+        Transition(cmd, t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = kept->image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &b);
+        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        if (!whole) {
+            const VkClearColorValue behind{{float(shown.background & 0xFF) / 255.0f, float(shown.background >> 8 & 0xFF) / 255.0f,
+                                            float(shown.background >> 16 & 0xFF) / 255.0f, 1.0f}};
+            vkCmdClearColorImage(cmd, kept->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &behind, 1, &b.subresourceRange);
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                                 nullptr, 1, &b);
+        }
+        if (wide > 0 && high > 0) {
+            copy.extent = {std::uint32_t(wide), std::uint32_t(high), 1};
+            vkCmdCopyImage(cmd, t.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, kept->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        }
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &b);
+        g_.Mark(cmd, kProfReadback);
+    });
+    if (!g_.Flush()) return;
+    {
+        std::lock_guard<std::mutex> hold(g_queue_lock);
+        const VkResult result = vkQueueSubmit(g_.queue, 0, nullptr, kept->fence);       // (as ReadTarget's)
+        NoteResult(result);
+        if (result != VK_SUCCESS) return;
+    }
+    picture.width = frame.width;
+    picture.height = frame.height;
+    picture.copied = [kept]() -> const std::uint8_t* {
+        static constexpr std::uint8_t kDrawn = 0;
+        return WaitForFence(kept->device, kept->fence, "a picture") == VK_SUCCESS ? &kDrawn : nullptr;
+    };
+    ps2x::direct_display::show({kept->image, frame.width, frame.height, kept, nullptr});
 }
 
 void VulkanGsRenderer::MemoryRead(std::uint32_t begin, std::uint32_t end, std::uint8_t* bytes) {

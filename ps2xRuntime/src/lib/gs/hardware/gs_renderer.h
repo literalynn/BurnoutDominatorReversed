@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,8 @@ public:
     virtual std::string Describe() const = 0;
 };
 std::shared_ptr<Gpu> CreateGpu(std::string* error);
+/* [Burnout] Before the device goes: the window shows no frame of its any more (runtime/direct_display.h). */
+void StopShowing();
 
 /* A vertex as the GS has it after XYOFFSET: position in pixels (the GS samples
    at whole pixel coordinates), colour 0-255, and the texture coordinate as
@@ -195,6 +198,13 @@ struct GsShuffle {
 
 /* [Burnout] A picture on its way back from the GPU (GsRenderer::ReadTarget). */
 struct GsPicture {
+    /* Where it lies in a frame of `width` by `height`, in GS pixels, over a colour (BGCOLOR): the renderer then hands
+       that frame to runtime/direct_display.h, and nothing comes back but the word that the GPU has drawn it. */
+    struct Shown {
+        std::int32_t left, top;
+        std::uint32_t width, height, background;
+    };
+    std::optional<Shown> shown;
     /* Once the renderer has handed the copy to the GPU: the picture's size,
        the internal resolution's, and what waits for the copy. */
     std::uint32_t width = 0, height = 0;
@@ -202,7 +212,8 @@ struct GsPicture {
     std::atomic<bool> handed_over{false};
     /* The picture's RGBA rows, the first at the top, once the GPU has copied
        them - from any thread; null when there are none (no such target, the
-       device lost). They stay as long as this does. */
+       device lost). They stay as long as this does. (A shown one: not null
+       once drawn, and nothing to read there.) */
     const std::uint8_t* Wait() const {
         handed_over.wait(false);
         return copied ? copied() : nullptr;

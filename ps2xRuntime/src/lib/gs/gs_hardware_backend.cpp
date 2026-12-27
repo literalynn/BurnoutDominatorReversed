@@ -9,6 +9,7 @@
 #include "gs_vulkan_common.h"
 #include "gs_interface.hpp" // paraLLEl-GS's register state, which save states hold
 #include "hardware/gpu_bridge.h"
+#include "runtime/direct_display.h" // after the Vulkan headers: the backend's side too
 
 #include <algorithm>
 #include <array>
@@ -47,6 +48,19 @@ namespace hardware_backend
         uint32_t alpha = 0; // PMODE's ALP
         Circuit circuits[2];
         bool pending = false;
+        int direct = -1; // the circuit that Vulkan shows itself (runtime/direct_display.h); none: the picture comes back
+
+        // Circuit 1 hides what is behind it.
+        bool opaque() const { return !blendCircuit1 || (constantAlpha && alpha == 255u); }
+
+        // The circuit that alone makes the picture, on its background: circuit 1 over nothing or whole, or circuit 2.
+        int alone() const
+        {
+            const int i = circuits[0].on ? 0 : 1;
+            const Circuit &c = circuits[i];
+            const bool whole = c.left <= 0 && c.top <= 0 && c.left + c.shownWidth >= int(width) && c.top + c.shownHeight >= int(height);
+            return c.on && (i == 1 || (opaque() && (whole || !circuits[1].on))) && c.shownWidth == int(c.width) && c.shownHeight == int(c.height) ? i : -1;
+        }
     };
 
     class HardwareBackend final : public GSRasterBackend, public GSDeferredReadback
@@ -173,15 +187,17 @@ namespace hardware_backend
             PresentationFrame frame;
             const uint8_t *pixels[2] = {};
             for (int i = 0; i < 2; ++i)
-                if (picture.circuits[i].on && !(pixels[i] = picture.circuits[i].pixels->Wait()))
+                if (picture.circuits[i].pixels && !(pixels[i] = picture.circuits[i].pixels->Wait()))
                     return {}; // the GPU was lost: the frontend keeps the last frame
             frame.width = picture.width * picture.scale;
             frame.height = picture.height * picture.scale;
+            if (picture.direct >= 0)
+                return frame; // its size alone: the pixels stay on the GPU
             for (int i = 0; i < 2; ++i)
             {
                 // The usual: one circuit is the whole picture, which then refers to the readback buffer.
                 const Circuit &c = picture.circuits[i];
-                const bool alone = i == 0 ? !picture.blendCircuit1 || (picture.constantAlpha && picture.alpha == 255u) : !picture.circuits[0].on;
+                const bool alone = i == 0 ? picture.opaque() : !picture.circuits[0].on;
                 if (pixels[i] && alone && c.left == 0 && c.top == 0 && c.shownWidth == int(picture.width) &&
                     c.shownHeight == int(picture.height) && c.pixels->width == frame.width && c.pixels->height == frame.height)
                 {
@@ -199,9 +215,18 @@ namespace hardware_backend
                 if (!pixels[i] || c.shownWidth <= 0 || c.shownHeight <= 0)
                     continue;
                 const int scale = int(picture.scale), wide = c.shownWidth * scale, high = c.shownHeight * scale;
+                const bool copied = c.shownWidth == int(c.width) && (i == 1 || picture.opaque());
                 for (int y = std::max(0, -c.top * scale); y < high && y + c.top * scale < int(frame.height); ++y)
                 {
                     const uint32_t row = uint32_t(uint64_t(y) * c.height * picture.scale / uint32_t(high));
+                    if (copied) // most pictures that come here: the usual one, a few pixels off
+                    {
+                        const int x = std::max(0, -c.left * scale), end = std::min({wide, int(c.pixels->width), int(frame.width) - c.left * scale});
+                        if (row < c.pixels->height && x < end)
+                            std::memcpy(&frame.pixels[(size_t(y + c.top * scale) * frame.width + size_t(x + c.left * scale)) * 4],
+                                        pixels[i] + (size_t(row) * c.pixels->width + size_t(x)) * 4, size_t(end - x) * 4);
+                        continue;
+                    }
                     for (int x = std::max(0, -c.left * scale); x < wide && x + c.left * scale < int(frame.width); ++x)
                     {
                         const uint32_t column = uint32_t(uint64_t(x) * c.width * picture.scale / uint32_t(wide));
@@ -256,6 +281,8 @@ namespace hardware_backend
             };
             std::printf("[gs] hardware renderer on %s\n", gpu.Describe().c_str());
         }
+
+        ~HardwareBackend() override { ps2x::direct_display::clearDevice(); }
 
         bool UsesRawCommands() const override { return true; }
 
@@ -346,10 +373,18 @@ namespace hardware_backend
             current = {};
             current.scale = scale;
             current.pending = layOut(request, current);
+            const bool direct = ps2x::direct_display::inUse();
+            if (current.pending && direct)
+                current.direct = current.alone();
             if (current.pending)
-                for (Circuit &c : current.circuits)
-                    if (c.on)
-                        c.pixels = gpu.ReadPicture(c.fbp, c.fbw, c.psm, c.x, c.y, c.width, c.height);
+                for (int i = 0; i < 2; ++i)
+                    if (Circuit &c = current.circuits[i]; c.on && (current.direct < 0 || current.direct == i))
+                    {
+                        std::optional<ps2gpu::GsPicture::Shown> shown;
+                        if (current.direct == i)
+                            shown = {c.left, c.top, current.width, current.height, current.background};
+                        c.pixels = gpu.ReadPicture(c.fbp, c.fbw, c.psm, c.x, c.y, c.width, c.height, shown);
+                    }
             gpu.EndFrame();
             scale = chooseScale(ps2x::hostSettings()); // from the next frame on
             gpu.SetScale(scale);
@@ -360,7 +395,19 @@ namespace hardware_backend
             if (!current.pending)
                 return {};
             pictureIndex ^= 1u;
-            if (ps2x::vblankRate() != 0u)
+            if (direct && current.direct < 0)
+            {
+                // Two circuits blended, a few frames as the TV mode changes: made here, for Vulkan to show.
+                PresentationFrame frame = finishPicture(current);
+                if (frame.width)
+                {
+                    auto kept = std::make_shared<PresentationFrame>(frame);
+                    ps2x::direct_display::show({VK_NULL_HANDLE, frame.width, frame.height, kept, kept->view ? kept->view.get() : kept->pixels.data()});
+                }
+                return frame;
+            }
+            // Vulkan shows it as soon as it is drawn: waiting for the one before keeps the game within a frame of the GPU.
+            if (direct || ps2x::vblankRate() != 0u)
                 return previous.pending ? finishPicture(previous) : PresentationFrame{};
             if (deferred)
             {

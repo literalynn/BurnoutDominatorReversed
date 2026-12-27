@@ -72,8 +72,8 @@ namespace direct_display_impl
             VkCommandBuffer cmd = VK_NULL_HANDLE;
             VkFence fence = VK_NULL_HANDLE; // signalled while the slot is free
             VkDescriptorSet sets[kInputs] = {};
-            Buffer upload;                 // the overlay's pixels on their way
-            Image retired;                 // an overlay image replaced while the GPU may read it
+            Buffer uploads[2];             // pixels on their way (upload)
+            Image retired[2];              // images replaced while the GPU may read them
             std::shared_ptr<void> keep;    // the frame, and a view of it
             VkImageView view = VK_NULL_HANDLE;
         };
@@ -105,14 +105,14 @@ namespace direct_display_impl
         VkFence acquired = VK_NULL_HANDLE;
         int target = -1;
 
-        Image fxaaImage, overlayImage;
+        Image fxaaImage, overlayImage, pixelsImage; // the last holds a frame that came in host memory
         std::vector<uint8_t> overlayPixels;
         VkExtent2D overlaySize{};
-        bool overlayChanged = false;
+        Frame frame{};
+        bool overlayChanged = false, pixelsChanged = false;
 
     public:
         Look look;
-        Frame frame{};
         uint64_t frames = 0; // shown so far
         bool frameNew = false, changed = true; // what update() has left to show: a black window first
         Clock::time_point nextFrame{};
@@ -144,6 +144,14 @@ namespace direct_display_impl
         Presenter(const Presenter &) = delete;
         Presenter &operator=(const Presenter &) = delete;
 
+        const Frame &shown() const { return frame; }
+        void setFrame(Frame next)
+        {
+            frame = std::move(next);
+            frameNew = true;
+            pixelsChanged = frame.pixels != nullptr;
+        }
+
         void setOverlay(const uint8_t *pixels, int width, int height)
         {
             if (!pixels)
@@ -174,15 +182,18 @@ namespace direct_display_impl
             wait(slot.fence);
             vkDestroyImageView(d.device, std::exchange(slot.view, VkImageView(VK_NULL_HANDLE)), nullptr);
             slot.keep = frame.keep;
-            if (frame.image)
-                slot.view = makeView(frame.image, VK_FORMAT_R8G8B8A8_UNORM); // the backend's own may not exist (descriptor heaps)
-            destroyImage(slot.retired);
+            for (Image &retired : slot.retired)
+                destroyImage(retired);
             check(vkResetCommandPool(d.device, slot.pool, 0), "vkResetCommandPool");
             VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             check(vkBeginCommandBuffer(slot.cmd, &begin), "vkBeginCommandBuffer");
-            if (overlayChanged)
-                uploadOverlay(slot);
+            if (std::exchange(overlayChanged, false) && !overlayPixels.empty())
+                upload(slot, 0, overlayImage, overlaySize, overlayPixels.data());
+            if (std::exchange(pixelsChanged, false))
+                upload(slot, 1, pixelsImage, {frame.width, frame.height}, frame.pixels);
+            if (const VkImage image = frame.pixels ? pixelsImage.image : frame.image)
+                slot.view = makeView(image, VK_FORMAT_R8G8B8A8_UNORM); // the backend's own may not exist (descriptor heaps)
             record(slot);
             check(vkEndCommandBuffer(slot.cmd), "vkEndCommandBuffer");
 
@@ -218,13 +229,15 @@ namespace direct_display_impl
 
         bool readFrame(std::vector<uint8_t> &pixels)
         {
+            const size_t bytes = size_t(frame.width) * frame.height * 4;
+            if (frame.pixels)
+                pixels.assign(frame.pixels, frame.pixels + bytes);
             if (!frame.image)
-                return false;
+                return frame.pixels != nullptr;
             Slot &slot = slots[slotIndex];
             slotIndex = (slotIndex + 1) % kSlots;
             wait(slot.fence);
             check(vkResetCommandPool(d.device, slot.pool, 0), "vkResetCommandPool");
-            const size_t bytes = size_t(frame.width) * frame.height * 4;
             Buffer buffer;
             try
             {
@@ -642,29 +655,29 @@ namespace direct_display_impl
             vkCmdPipelineBarrier(cmd, fromStage, toStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
         }
 
-        void uploadOverlay(Slot &slot)
+        // Pixels of that size into an image of their own; `which`: the slot's buffer for them.
+        void upload(Slot &slot, int which, Image &image, VkExtent2D size, const uint8_t *pixels)
         {
-            overlayChanged = false;
-            if (overlayPixels.empty())
-                return;
-            if (overlayImage.width != overlaySize.width || overlayImage.height != overlaySize.height)
+            Buffer &buffer = slot.uploads[which];
+            const size_t bytes = size_t(size.width) * size.height * 4;
+            if (image.width != size.width || image.height != size.height)
             {
-                slot.retired = std::exchange(overlayImage, Image{});
-                makeImage(overlayImage, overlaySize.width, overlaySize.height, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                slot.retired[which] = std::exchange(image, Image{});
+                makeImage(image, size.width, size.height, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             }
-            if (slot.upload.size < overlayPixels.size())
+            if (buffer.size < bytes)
             {
-                destroyBuffer(slot.upload);
-                makeBuffer(slot.upload, overlayPixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+                destroyBuffer(buffer);
+                makeBuffer(buffer, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
             }
-            std::memcpy(slot.upload.mapped, overlayPixels.data(), overlayPixels.size());
-            transition(slot.cmd, overlayImage.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+            std::memcpy(buffer.mapped, pixels, bytes);
+            transition(slot.cmd, image.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
             VkBufferImageCopy copy{};
             copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            copy.imageExtent = {overlaySize.width, overlaySize.height, 1};
-            vkCmdCopyBufferToImage(slot.cmd, slot.upload.buffer, overlayImage.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-            transition(slot.cmd, overlayImage.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            copy.imageExtent = {size.width, size.height, 1};
+            vkCmdCopyBufferToImage(slot.cmd, buffer.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            transition(slot.cmd, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
         }
 
@@ -736,10 +749,13 @@ namespace direct_display_impl
             vkDestroySurfaceKHR(d.instance, surface, nullptr);
             destroyImage(fxaaImage);
             destroyImage(overlayImage);
+            destroyImage(pixelsImage);
             for (Slot &slot : slots)
             {
-                destroyBuffer(slot.upload);
-                destroyImage(slot.retired);
+                for (Buffer &buffer : slot.uploads)
+                    destroyBuffer(buffer);
+                for (Image &retired : slot.retired)
+                    destroyImage(retired);
                 vkDestroyImageView(d.device, slot.view, nullptr);
                 vkDestroyFence(d.device, slot.fence, nullptr);
                 vkDestroyCommandPool(d.device, slot.pool, nullptr);
@@ -913,8 +929,7 @@ namespace ps2x::direct_display
         std::lock_guard<std::mutex> lock(g_mutex);
         if (!g_active)
             return;
-        g_presenter->frame = std::move(frame);
-        g_presenter->frameNew = true;
+        g_presenter->setFrame(std::move(frame));
         present(false);
     }
 
@@ -938,8 +953,8 @@ namespace ps2x::direct_display
         WindowLock lock;
         if (!g_presenter)
             return 0;
-        width = g_presenter->frame.width;
-        height = g_presenter->frame.height;
+        width = g_presenter->shown().width;
+        height = g_presenter->shown().height;
         return g_presenter->frames;
     }
 
@@ -950,8 +965,8 @@ namespace ps2x::direct_display
         {
             if (!g_active || !g_presenter->readFrame(pixels))
                 return false;
-            width = g_presenter->frame.width;
-            height = g_presenter->frame.height;
+            width = g_presenter->shown().width;
+            height = g_presenter->shown().height;
             return true;
         }
         catch (const std::exception &e)

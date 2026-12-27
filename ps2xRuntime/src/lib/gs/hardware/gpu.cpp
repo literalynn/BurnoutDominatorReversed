@@ -13,6 +13,9 @@
 #include <string>
 #include <vector>
 
+#include "runtime/direct_display.h"
+#include "runtime/host_settings.h"
+
 namespace ps2gpu {
 
 bool VulkanGpu::Init(std::string* error) {
@@ -31,9 +34,22 @@ bool VulkanGpu::Init(std::string* error) {
     ici.pApplicationInfo = &app;
     std::vector<const char*> instance_extensions;
     VkDebugExtensions(&instance_extensions);
+    // [Burnout] To show the frames in the window (runtime/direct_display.h), where the driver can.
+    bool presents = false;
+    const std::size_t without = instance_extensions.size();
+#ifdef _WIN32
+    presents = ps2x::hostSettings().directDisplay;
+    if (presents) instance_extensions.insert(instance_extensions.end(), {"VK_KHR_surface", "VK_KHR_win32_surface"});
+#endif
     ici.enabledExtensionCount = std::uint32_t(instance_extensions.size());
     ici.ppEnabledExtensionNames = instance_extensions.data();
-    if ((r = vkCreateInstance(&ici, nullptr, &instance)) != VK_SUCCESS) return fail("vkCreateInstance", r);
+    r = vkCreateInstance(&ici, nullptr, &instance);
+    if (r == VK_ERROR_EXTENSION_NOT_PRESENT && presents) {
+        presents = false;
+        ici.enabledExtensionCount = std::uint32_t(without);
+        r = vkCreateInstance(&ici, nullptr, &instance);
+    }
+    if (r != VK_SUCCESS) return fail("vkCreateInstance", r);
     volkLoadInstance(instance);
     VkDebugStart(instance);
 
@@ -96,9 +112,16 @@ bool VulkanGpu::Init(std::string* error) {
     dci.pNext = &setup.features;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
+    if (presents) setup.extensions.push_back("VK_KHR_swapchain");
     dci.enabledExtensionCount = std::uint32_t(setup.extensions.size());
     dci.ppEnabledExtensionNames = setup.extensions.data();
-    if ((r = vkCreateDevice(gpu, &dci, nullptr, &device)) != VK_SUCCESS) return fail("vkCreateDevice", r);
+    r = vkCreateDevice(gpu, &dci, nullptr, &device);
+    if (r == VK_ERROR_EXTENSION_NOT_PRESENT && presents) {
+        presents = false;
+        --dci.enabledExtensionCount;
+        r = vkCreateDevice(gpu, &dci, nullptr, &device);
+    }
+    if (r != VK_SUCCESS) return fail("vkCreateDevice", r);
     g_load_op_none = setup.load_none != nullptr;
     VkUseLegacyFunctions(path, baked);
     // Device functions stay the loader's (volkLoadInstance): they dispatch by
@@ -125,8 +148,13 @@ bool VulkanGpu::Init(std::string* error) {
     for (VkFence& f : fences)
         if ((r = vkCreateFence(device, &fci, nullptr, &f)) != VK_SUCCESS) return fail("vkCreateFence", r);
     MakeTimestamps();
+    if (presents)
+        ps2x::direct_display::setDevice({instance, gpu, device, queue, family, [](void*) { g_queue_lock.lock(); },
+                                         [](void*) { g_queue_lock.unlock(); }, nullptr});
     return true;
 }
+
+void StopShowing() { ps2x::direct_display::clearDevice(); }
 
 void VulkanGpu::MakeTimestamps() {
     // Only where the queue keeps time (timestampValidBits) and says how fast.

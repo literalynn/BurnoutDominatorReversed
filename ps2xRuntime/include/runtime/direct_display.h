@@ -46,9 +46,12 @@ namespace ps2x::direct_display
     };
     struct Frame
     {
-        VkImage image; // R8G8B8A8, in the shader-read layout for the fragment shader, its commands handed to the queue
+        // R8G8B8A8, sampled and copied from, in the shader-read layout for the fragment shader, its commands handed to the
+        // queue. None: `pixels`, in host memory.
+        VkImage image;
         uint32_t width, height;
-        std::shared_ptr<void> keep; // held until the GPU has drawn it
+        std::shared_ptr<void> keep; // holds either as long as it is needed
+        const uint8_t *pixels = nullptr;
     };
 #ifdef _WIN32
     void setDevice(const Device &device); // before startWindow

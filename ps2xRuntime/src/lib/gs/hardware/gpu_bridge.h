@@ -29,10 +29,12 @@ public:
     void SetScale(std::uint32_t scale);
     /* [Burnout] The picture of `width` by `height` pixels at (x, y) in the
        buffer at FBP (pages), FBW wide, on its way back (GsPicture::Wait),
-       drawn there or only in local memory (a film's). `psm`: a colour format. */
+       drawn there or only in local memory (a film's). `psm`: a colour format.
+       With `shown`, Vulkan shows it instead (GsPicture::shown). */
     std::shared_ptr<ps2gpu::GsPicture> ReadPicture(std::uint32_t fbp, std::uint32_t fbw, std::uint32_t psm,
                                                    std::uint32_t x, std::uint32_t y, std::uint32_t width,
-                                                   std::uint32_t height);
+                                                   std::uint32_t height,
+                                                   std::optional<ps2gpu::GsPicture::Shown> shown = {});
     /* What was drawn goes to the GPU. A lost device is made again here
        (std::runtime_error when it cannot be). */
     void EndFrame();
