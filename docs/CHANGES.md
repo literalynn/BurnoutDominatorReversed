@@ -2,6 +2,11 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## VK_EXT_descriptor_heap only on Windows (December 27, 2026)
+
+- `gs_parallel_backend.cpp`. With Mesa 26.2.8 in Freedesktop's SDK 25.08, on its software driver, the accurate engine crashed inside the driver's compiled shaders within seconds in six runs of six with this extension, and in none of three without it. Mesa's lowering of descriptor heaps is shared by its drivers, AMD's included, which turns the extension on by default since 26.2: not tried on such a card. The device is now created without it outside Windows, NVIDIA's included, and paraLLEl-GS falls back on `VK_EXT_descriptor_buffer`.
+- Built in that SDK, three runs of a minute reach their time limit. Nothing changes on Windows.
+
 ## paraLLEl-GS shades a pass without the mip levels it does not use (December 27, 2026)
 
 - `gs_renderer.cpp/.hpp`, `gs_interface.cpp/.hpp`, `tools/pgs_shader.py`, `pgs_ubershader.spv.h`. Two more bits in the variant flags (see "shades a pass without the features it does not use" below): no texture of the pass has mip levels, so the level is not computed; and none blends two levels. That second one used to disqualify a pass from every lighter variant, which kept the general shader for the most frequent passes of the glacier track and of the crashes. The start-up compile makes 64 variants instead of 38.

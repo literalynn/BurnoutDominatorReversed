@@ -125,10 +125,14 @@ namespace parallel_backend
                 throw std::runtime_error("Vulkan loader unavailable");
             // Two recording threads: GsSubmit (index 0) and paraLLEl-GS's render thread (index 1).
             context.set_num_thread_indices(2);
-            if (!context.init_instance_and_device(nullptr, 0, nullptr, 0,
-                                                  Vulkan::CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT |
-                                                      Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_HEAP_BIT |
-                                                      Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_BUFFER_BIT))
+            Vulkan::ContextCreationFlags flags = Vulkan::CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT |
+                                                 Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_BUFFER_BIT;
+#ifdef _WIN32
+            // shortcut: no driver gets VK_EXT_descriptor_heap elsewhere, try again with a Mesa newer than 26.2: with it the
+            // game crashed within seconds on Mesa 26.2's software driver (docs/CHANGES.md).
+            flags |= Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_HEAP_BIT;
+#endif
+            if (!context.init_instance_and_device(nullptr, 0, nullptr, 0, flags))
                 throw std::runtime_error("Vulkan instance or device initialization failed");
             device.set_context(context);
             // paraLLEl-GS moves to the next frame context at every submission, and FINISH
