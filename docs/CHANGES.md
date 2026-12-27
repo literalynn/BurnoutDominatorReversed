@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## paraLLEl-GS's binning shares the crowded tiles between all its threads (December 27, 2026)
+
+- `ps2xRuntime/src/lib/gs/shaders/pgs_binning.comp` (new, upstream's `binning.comp` with another hierarchical path), `pgs_binning.spv.h`, `pgs_triangle_setup.spv.h`, `tools/pgs_shader.py`, `gs_renderer.cpp`. A race draws most of its scene in one pass of 28,000 to 50,000 primitives, and the player's car puts thousands of them in one tile. Each of a workgroup's 16 subgroups binned its own tile, 32 primitives at a time, each read waiting for the one before, so the whole card waited for the car's tile. Triangle setup now also writes the box round every 64 primitives, before their own packed boxes. Binning skips the 64 whose box misses its area, takes the others 4,096 at a time, tests each against the tiles its box meets with all the workgroup's threads, and marks it in a bit mask a tile; then each subgroup writes its tile's list from the mask, in order. The lists are the same.
+- Small passes take this path too: those of four tiles or fewer on a side were left to the simple one, which tests every primitive for every tile. Burnout draws three of 128x128 pixels a frame, with up to 10,000 primitives each.
+- The shared memory no longer grows with the number of primitives, so 14 of the 16 hierarchical variants of each kind are gone from the start-up compile.
+- Measured on an RTX 5090 in a window, with GPU timestamps after the barrier that ends binning: `BDR_PGS_TIMESTAMPS` takes its own before it, and shows a seventh of the time. The pass of 50,000 primitives at 16 samples with high resolution: 102 us instead of 435; the one of 28,000 at 1 sample: 56 us instead of 189. All binning: 0.22 ms a frame instead of 0.44 at 16 samples, 0.17 instead of 0.35 at 1. On a 2-CU Radeon iGPU the race takes the same time (9.04 s for 600 VBlanks, before and after).
+- Every picture of six scenes (race, crash, glacier race, race start, results, car select) is identical at 1 and at 16 samples on the RTX 5090, and of two on the Radeon at 1, apart from the end of each run, where two runs of one program differ too. `ps2x_tests` passes.
+
 ## The launcher says whether Discord shows the game (December 26, 2026)
 
 - Outside the upstream tree. The Discord status failed without a word: nothing told a closed Discord from one that took the activity but does not share it. `tools/discord_presence.py` now reports each change, and the launcher writes it to its console. The setting's help says that the status needs the game running, not the launcher alone, and Discord's permission to share the activity.

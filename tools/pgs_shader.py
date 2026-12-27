@@ -2,8 +2,8 @@
 pgs_sample_circuit.spv.h from pgs_sample_circuit.frag, pgs_triangle_setup.spv.h from the checkout's
 gs/shaders/triangle_setup.comp with the changes below, pgs_ubershader.spv.h from its ubershader.comp with primitive
 attributes readonly and the change below for texture packs (glslangValidator without spirv-opt: AMD's and NVIDIA's drivers run it faster than upstream's
-optimized build), pgs_sampler_feedback.spv.h from its sampler_feedback.comp and pgs_binning.spv.h from its
-binning.comp, with the changes below.
+optimized build), pgs_sampler_feedback.spv.h from its sampler_feedback.comp, with the change below, and
+pgs_binning.spv.h from pgs_binning.comp.
 
 usage: python tools/pgs_shader.py --glslang <glslangValidator> --pgs <paraLLEl-GS checkout>
 
@@ -56,56 +56,59 @@ SAMPLER_FEEDBACK_CHANGE = (
     "    uint mask = 1u << (linear_block & 31u);\n    if ((bitmask_va.data[linear_block / 32] & mask) != 0u)\n"
     "        return;\n    uint old_mask = atomicOr(")
 
-# Binning's coarse loop tests every primitive of a render pass against each workgroup's area, reading the
-# primitive's state and its 80-byte setup for it. Triangle setup also writes each primitive's bounding box, clamped
-# to [-1, 32767] and packed in 16 bits a coordinate, into a buffer of its own (binding 23, gs_renderer.cpp), and the
-# coarse loop reads that 8-byte box first: a box that misses the area fails bin_primitive's own box test, so state
-# and setup are only read for the others. The clamped box meets the area exactly when the full one does while the
-# area lies within [0, 32766]; outside it the loop reads every state as before. Binning takes 40 to 50% less time on
-# a 2-CU Radeon iGPU.
+# Hierarchical binning first tested every primitive of a render pass against each workgroup's area, reading its state and
+# its 80-byte setup. Triangle setup also writes each primitive's bounding box, clamped to [-1, 32767] and packed in 16
+# bits a coordinate, into a buffer of its own (binding 23, gs_renderer.cpp), with the box round every 64 of them before
+# them: pgs_binning.comp skips the 64 at once, then reads the 8-byte boxes, and the setup only for the fine test. The
+# clamped box meets an area exactly when the full one does while the area lies within [0, 32766].
 PRIMITIVE_BOXES = """#include "data_buffers.h"
-layout(set = 0, binding = 23, std430) {q} buffer BdrPrimitiveBoxes
-{{
+layout(set = 0, binding = 23, std430) writeonly buffer BdrPrimitiveBoxes
+{
     uvec2 data[];
-}} bdr_boxes;
+} bdr_boxes;
+
+// The box round the workgroup's 64 primitives: the least x and y, and the greatest ones negated.
+shared int bdr_chunk[4];
+ivec4 bdr_chunk_box = ivec4(32767, 32767, 1, 1);
 """
 TRIANGLE_SETUP_BOXES = [
-    ('#include "data_buffers.h"\n', PRIMITIVE_BOXES.format(q="writeonly")),
+    ("#extension GL_EXT_scalar_block_layout : require\n",
+     "#extension GL_EXT_scalar_block_layout : require\n#extension GL_KHR_shader_subgroup_arithmetic : require\n"),
+    ('#include "data_buffers.h"\n', PRIMITIVE_BOXES),
     ("\nvoid main_inner(uint index)", """
-uvec2 bdr_pack_box(ivec4 bb)
+void bdr_write_box(uint element, ivec4 bb)
+{
+    bdr_boxes.data[element] = uvec2((uint(bb.x) & 0xffffu) | (uint(bb.y) << 16u), (uint(bb.z) & 0xffffu) | (uint(bb.w) << 16u));
+}
+
+void bdr_primitive_box(uint index, ivec4 bb)
 {
     bb = clamp(bb, ivec4(-1), ivec4(32767));
-    return uvec2((uint(bb.x) & 0xffffu) | (uint(bb.y) << 16u), (uint(bb.z) & 0xffffu) | (uint(bb.w) << 16u));
+    bdr_write_box(index + index / 64u + 1u, bb);
+    if (all(greaterThanEqual(bb.zw, bb.xy)))
+        bdr_chunk_box = ivec4(bb.xy, -bb.zw);
 }
 
 void main_inner(uint index)"""),
     ("        primitive_setup.data[index].bb = ivec4(0, 0, -1, -1);\n",
      "        primitive_setup.data[index].bb = ivec4(0, 0, -1, -1);\n"
-     "        bdr_boxes.data[index] = bdr_pack_box(ivec4(0, 0, -1, -1));\n"),
+     "        bdr_primitive_box(index, ivec4(0, 0, -1, -1));\n"),
     ("    primitive_setup.data[index].bb = packed_bb;\n",
-     "    primitive_setup.data[index].bb = packed_bb;\n    bdr_boxes.data[index] = bdr_pack_box(packed_bb);\n"),
-]
-BINNING_BOXES = [
-    ('#include "data_buffers.h"\n', PRIMITIVE_BOXES.format(q="readonly")),
-    ("""    if (HIER_CULLING_SIZE > 1)
-    {
-        init_shared();
-""", """    if (HIER_CULLING_SIZE > 1)
-    {
-        init_shared();
-        // The clamped boxes give the same overlap as the full ones while the area lies within [0, 32766].
-        bool bdr_full_test = any(lessThan(full_tile_lo, ivec2(0))) || any(greaterThan(full_tile_hi, ivec2(32766)));
+     "    primitive_setup.data[index].bb = packed_bb;\n    bdr_primitive_box(index, packed_bb);\n"),
+    ("    if (index < registers.num_primitives)\n        main_inner(index);\n",
+     """    if (gl_LocalInvocationIndex < 4u)
+        bdr_chunk[gl_LocalInvocationIndex] = 32767;
+    barrier();
+    if (index < registers.num_primitives)
+        main_inner(index);
+    ivec4 bdr_least = subgroupMin(bdr_chunk_box);
+    if (subgroupElect())
+        for (int i = 0; i < 4; i++)
+            atomicMin(bdr_chunk[i], bdr_least[i]);
+    barrier();
+    if (gl_LocalInvocationIndex == 0u)
+        bdr_write_box(gl_WorkGroupID.x * 65u, ivec4(bdr_chunk[0], bdr_chunk[1], -bdr_chunk[2], -bdr_chunk[3]));
 """),
-    ("""            uint s = primitive_attr.data[i].state;
-            if (bitfieldExtract(s,""", """            uvec2 bdr_box = bdr_boxes.data[i];
-            ivec4 bdr_bb = ivec4(bitfieldExtract(int(bdr_box.x), 0, 16), bitfieldExtract(int(bdr_box.x), 16, 16),
-                                 bitfieldExtract(int(bdr_box.y), 0, 16), bitfieldExtract(int(bdr_box.y), 16, 16));
-            bdr_bb = clip_bounding_box(bdr_bb, ivec4(full_tile_lo, full_tile_hi));
-            // A box that misses the area fails bin_primitive's own box test: its state is not needed.
-            uint s = ~0u;
-            if (bdr_full_test || all(greaterThanEqual(bdr_bb.zw, bdr_bb.xy)))
-                s = primitive_attr.data[i].state;
-            if (bitfieldExtract(s,"""),
 ]
 
 # The super-sampled texture upload writes up to 5 layers of its texel from one invocation instead of one workgroup a
@@ -176,8 +179,7 @@ def main():
                    ["-DFEEDBACK_COLOR=0", "-DFEEDBACK_DEPTH=0"])
     compile_pinned(args.glslang, args.pgs, "sampler_feedback.comp", "pgs_sampler_feedback",
                    "paraLLEl-GS gs/shaders/sampler_feedback.comp, blocks already marked skip the atomic", [SAMPLER_FEEDBACK_CHANGE])
-    compile_pinned(args.glslang, args.pgs, "binning.comp", "pgs_binning",
-                   "paraLLEl-GS gs/shaders/binning.comp, coarse loop reads the packed boxes first", BINNING_BOXES)
+    compile_header(args.glslang, args.pgs, SHADERS / "pgs_binning.comp", "pgs_binning", "pgs_binning.comp")
     compile_pinned(args.glslang, args.pgs, "upload.comp", "pgs_upload_ssaa",
                    "paraLLEl-GS gs/shaders/upload.comp (SUPER_SAMPLED=1), up to 5 layers of a texel an invocation",
                    UPLOAD_LAYERS, ["-DSUPER_SAMPLED=1"])

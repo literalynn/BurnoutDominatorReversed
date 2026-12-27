@@ -36,9 +36,10 @@
 
 namespace ParallelGS
 {
-// [Burnout] Triangle setup also writes each primitive's bounding box, packed, to a buffer at this binding, and
-// binning's coarse loop reads it before the primitive's state and setup (tools/pgs_shader.py). Both programs get the
-// binding added to the layout of the program they replace.
+// [Burnout] Triangle setup also writes each primitive's bounding box, packed, to a buffer at this binding, with the box
+// round every 64 of them before them, and hierarchical binning reads those before the primitive's state and setup
+// (tools/pgs_shader.py, shaders/pgs_binning.comp). Both programs get the binding added to the layout of the program
+// they replace.
 static constexpr unsigned BindingPrimitiveBoxes = 23;
 // [Burnout] Layers of a super-sampled texture one upload invocation writes (UPLOAD_LAYERS in tools/pgs_shader.py).
 static constexpr uint32_t UploadLayersPerInvocation = 5;
@@ -848,29 +849,22 @@ void GSRenderer::kick_compilation_tasks()
 		Vulkan::DeferredPipelineCompile deferred = {};
 		auto cmd = device->request_command_buffer();
 		cmd->set_program(shaders.binning);
-		cmd->set_specialization_constant_mask(0x1f);
+		cmd->set_specialization_constant_mask(0xf);
 		cmd->enable_subgroup_size_control(true);
 
 		for (uint32_t hier_binning_size = 1; hier_binning_size <= 4; hier_binning_size *= 2)
 		{
 			for (uint32_t sampling_rate_non_zero = 0; sampling_rate_non_zero < 2; sampling_rate_non_zero++)
 			{
-				for (uint32_t prim_size = 1; prim_size <= 64; prim_size *= 2)
+				set_hierarchical_binning_subgroup_config(*cmd, hier_binning_size);
+				cmd->set_specialization_constant(2, sampling_rate_non_zero);
+				cmd->set_specialization_constant(3, hier_binning_size);
+
+				for (uint32_t feedback = 0; feedback < 2; feedback++)
 				{
-					if (prim_size != 1 && hier_binning_size == 1)
-						continue;
-
-					set_hierarchical_binning_subgroup_config(*cmd, hier_binning_size);
-					cmd->set_specialization_constant(2, sampling_rate_non_zero);
-					cmd->set_specialization_constant(3, hier_binning_size);
-					cmd->set_specialization_constant(4, prim_size);
-
-					for (uint32_t feedback = 0; feedback < 2; feedback++)
-					{
-						cmd->set_specialization_constant(1, feedback);
-						cmd->extract_pipeline_state(deferred);
-						tasks.push_back(deferred);
-					}
+					cmd->set_specialization_constant(1, feedback);
+					cmd->extract_pipeline_state(deferred);
+					tasks.push_back(deferred);
 				}
 			}
 		}
@@ -969,8 +963,8 @@ bool GSRenderer::init(Vulkan::Device *device_, const GSOptions &options)
 	// time on an AMD iGPU, same blocks.
 	shaders.sampler_feedback = device_->request_program(pgs_sampler_feedback_spirv, sizeof(pgs_sampler_feedback_spirv),
 		&shaders.sampler_feedback->get_shader(Vulkan::ShaderStage::Compute)->get_layout());
-	// [Burnout] Binning's coarse loop reads the packed boxes first (BindingPrimitiveBoxes): 40 to 50% less binning
-	// time on an AMD iGPU, same tile lists.
+	// [Burnout] Hierarchical binning skips 64 primitives at once and reads the packed boxes first
+	// (BindingPrimitiveBoxes), same tile lists.
 	shaders.binning = device_->request_program(pgs_binning_spirv, sizeof(pgs_binning_spirv),
 		with_primitive_boxes(shaders.binning, boxes_layout));
 	// [Burnout] The super-sampled texture upload writes up to UploadLayersPerInvocation layers of a texel from one
@@ -2173,8 +2167,8 @@ void GSRenderer::allocate_scratch_buffers(Vulkan::CommandBuffer &cmd, const Rend
 	binning_cmd->set_storage_buffer(0, BINDING_PRIMITIVE_SETUP,
 	                                *buffers.device_scratch.buffer, primitive_setup_offset, primitive_setup_size);
 
-	// [Burnout] The packed primitive boxes (BindingPrimitiveBoxes): two 32-bit words a primitive.
-	VkDeviceSize primitive_boxes_size = 2 * sizeof(uint32_t) * rp.num_primitives;
+	// [Burnout] The packed primitive boxes (BindingPrimitiveBoxes): two 32-bit words a primitive, and two for every 64.
+	VkDeviceSize primitive_boxes_size = 2 * sizeof(uint32_t) * (rp.num_primitives + (rp.num_primitives + 63) / 64);
 	auto primitive_boxes_offset = allocate_device_scratch(primitive_boxes_size, buffers.device_scratch, nullptr);
 	triangle_setup_cmd->set_storage_buffer(0, BindingPrimitiveBoxes,
 	                                       *buffers.device_scratch.buffer, primitive_boxes_offset, primitive_boxes_size);
@@ -2227,9 +2221,9 @@ uint32_t GSRenderer::get_target_hierarchical_binning(
 	if (num_primitives < 256)
 		return 1;
 
-	// Small resolution, we won't really be able to go wide anyway.
-	if (coarse_tiles_width <= 4 || coarse_tiles_height <= 4)
-		return 1;
+	// [Burnout] Small render passes too: upstream left those of 4 coarse tiles or fewer on a side to the simple path,
+	// which reads every primitive's setup for every tile, one after the other. Burnout draws three of 128x128 pixels
+	// a frame with up to 10,000 primitives each.
 
 	// [Burnout] 4x4 coarse tiles a workgroup from 256 primitives on, not from 4096: every workgroup first tests
 	// each primitive against its whole area, so fewer, larger workgroups do fewer tests. Binning takes 10% less
@@ -2527,7 +2521,7 @@ void GSRenderer::dispatch_binning(Vulkan::CommandBuffer &cmd, const RenderPass &
 			num_primitives, inst.coarse_tiles_width, inst.coarse_tiles_height);
 
 	cmd.enable_subgroup_size_control(true);
-	cmd.set_specialization_constant_mask(0x1f);
+	cmd.set_specialization_constant_mask(0xf);
 	cmd.set_specialization_constant(1, uint32_t(rp.feedback_color || rp.feedback_depth));
 	cmd.set_specialization_constant(2, uint32_t(inst.sampling_rate_y_log2 != 0));
 	cmd.set_specialization_constant(3, hier_binning);
@@ -2543,20 +2537,7 @@ void GSRenderer::dispatch_binning(Vulkan::CommandBuffer &cmd, const RenderPass &
 				allow_blend_demote = false;
 	}
 
-	if (hier_binning > 1)
-	{
-		// Hierarchical binning is a bit more special.
-		// Use POT sized shared memory to not have too many shader variants.
-		// We mostly just want to avoid swarming the GPU with large LDS buffers for mid-sized render passes.
-		uint32_t clamped_num_primitives = Util::next_pow2(num_primitives);
-		uint32_t clamped_num_primitives_1024 = (clamped_num_primitives + 1023u) / 1024u;
-		cmd.set_specialization_constant(4, clamped_num_primitives_1024);
-	}
-	else
-	{
-		cmd.set_specialization_constant(4, 1u);
-	}
-
+	// [Burnout] The shared memory no longer depends on the number of primitives (shaders/pgs_binning.comp).
 	set_hierarchical_binning_subgroup_config(cmd, hier_binning);
 
 	struct Push

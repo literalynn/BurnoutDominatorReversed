@@ -1,0 +1,368 @@
+#version 450
+
+// paraLLEl-GS's binning.comp with another hierarchical path, for Burnout's passes of up to 50,000 small triangles
+// (tools/pgs_shader.py compiles it against the pinned checkout's headers). The tile lists are upstream's to the bit.
+// SPDX-FileCopyrightText: 2024 Arntzen Software AS
+// SPDX-FileContributor: Hans-Kristian Arntzen
+// SPDX-FileContributor: Runar Heyer
+// SPDX-License-Identifier: LGPL-3.0+
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+layout(local_size_x_id = 0) in;
+
+#define CONSTEXPR const
+#define PRIMITIVE_LIST_QUALIFIER writeonly
+#define PRIMITIVE_SETUP_QUALIFIER readonly
+#define NEED_CONSTANTS
+#define NEED_PRIMITIVE_SETUP
+#define NEED_PRIMITIVE_LIST
+#define NEED_PRIMITIVE_COUNTS
+#define NEED_PRIMITIVE_ATTRIBUTE
+#include "data_structures.h"
+#include "data_buffers.h"
+#include "intersect.h"
+#include "swizzle_utils.h"
+#include "utils.h"
+
+layout(push_constant) uniform Registers
+{
+    ivec2 pixel_offset;
+    int base_primitive;
+    uint instance;
+    int end_primitives;
+    uint num_samples;
+    int force_super_sample;
+    int allow_blend_demote;
+} registers;
+
+layout(std430, set = 1, binding = 0) buffer SingleSampledWork
+{
+    uint dispatch[3];
+    layout(offset = 256) uvec2 work_items[];
+} single_sampled;
+
+layout(std430, set = 1, binding = 1) buffer SuperSampledWork
+{
+    uint dispatch[3];
+    layout(offset = 256) uvec2 work_items[];
+} super_sampled;
+
+layout(constant_id = 1) const bool FEEDBACK_FORCE_WORK = false;
+layout(constant_id = 2) const bool SUPER_SAMPLED = false;
+layout(constant_id = 3) const int HIER_CULLING_SIZE = 1;
+
+// Each primitive's bounding box, clamped to [-1, 32767] and packed, and before every 64 of them the box round
+// them all (a chunk), as triangle setup writes them (tools/pgs_shader.py).
+layout(set = 0, binding = 23, std430) readonly buffer BdrPrimitiveBoxes
+{
+    uvec2 data[];
+} boxes;
+
+const uint MAX_CHUNKS = 1025u; // 65,536 primitives, and one more when the first is not a multiple of 64
+const uint CHUNK_WORDS = 33u;
+const uint BATCH_CHUNKS = 64u; // chunks binned at a time
+const uint TILE_WORDS = BATCH_CHUNKS * 2u;
+
+shared uint shared_chunk_mask[CHUNK_WORDS];
+shared uint shared_chunk_list[MAX_CHUNKS];
+shared uint shared_chunk_count;
+// For each fine tile, the primitives of the batch that meet it. 8 KiB with 4x4 tiles.
+shared uint shared_tile_mask[HIER_CULLING_SIZE * HIER_CULLING_SIZE * TILE_WORDS];
+// What update_heuristics says of each fine tile's primitives.
+shared uint shared_tile_flags[HIER_CULLING_SIZE * HIER_CULLING_SIZE];
+
+ivec4 load_box(int index)
+{
+    uvec2 box = boxes.data[index];
+    return ivec4(bitfieldExtract(int(box.x), 0, 16), bitfieldExtract(int(box.x), 16, 16),
+                 bitfieldExtract(int(box.y), 0, 16), bitfieldExtract(int(box.y), 16, 16));
+}
+
+bool bin_primitive(ivec2 lo, ivec2 hi, uint primitive_index)
+{
+    uint state = primitive_attr.data[primitive_index].state;
+    if (bitfieldExtract(state,
+        STATE_VERTEX_RENDER_PASS_INSTANCE_OFFSET,
+        STATE_VERTEX_RENDER_PASS_INSTANCE_COUNT) != registers.instance)
+        return false;
+
+    ivec3 a = primitive_setup.data[primitive_index].a;
+    ivec3 b = primitive_setup.data[primitive_index].b;
+    ivec3 c = primitive_setup.data[primitive_index].c;
+    ivec4 bb = ivec4(primitive_setup.data[primitive_index].bb);
+    bb = clip_bounding_box(bb, ivec4(lo, hi));
+
+    bool multisampled_tri = state_is_multisample(state) && !state_is_line(state);
+    return triangle_setup_intersects_tile(a, b, c, bb, multisampled_tri);
+}
+
+void update_heuristics(
+    uint primitive_index,
+    inout bool requires_super_sample,
+    inout bool requires_super_sample_when_z_writes,
+    inout bool has_z_write)
+{
+    const uint FULLY_OPAQUE_MASK =
+        (1u << STATE_BIT_SNAP_RASTER) |
+        (1u << STATE_BIT_Z_TEST) |
+        (1u << STATE_BIT_OPAQUE);
+
+    const uint COLOR_OPAQUE_MASK =
+        (1u << STATE_BIT_SNAP_RASTER) |
+        (1u << STATE_BIT_OPAQUE);
+
+    const uint FULLY_OPAQUE =
+        (1u << STATE_BIT_SNAP_RASTER) |
+        (1u << STATE_BIT_OPAQUE);
+
+    // If Z is in no danger of being falsely decayed into single-sample,
+    // we can be a little looser in algorithm.
+    // Common for fog resolve passes where we test Z, but only intend to update alpha or something.
+    // Technically we risk weird Z testing here, but this heuristic
+    // fixes far more SSAA problem than it creates.
+    // Also a speed increase since more passes can run at single sampled without
+    // unnecessary pixel duplication.
+
+    uint s = primitive_attr.data[primitive_index].state;
+    if ((s & FULLY_OPAQUE_MASK) != FULLY_OPAQUE)
+        requires_super_sample_when_z_writes = true;
+    if ((s & COLOR_OPAQUE_MASK) != COLOR_OPAQUE_MASK)
+        requires_super_sample = true;
+    if ((s & (1u << STATE_BIT_Z_WRITE)) != 0)
+        has_z_write = true;
+
+    uint t = primitive_attr.data[primitive_index].tex;
+    if ((t & TEX_PER_SAMPLE_BIT) != 0)
+        requires_super_sample = true;
+}
+
+void main()
+{
+    // Every workgroup works on 4x4 coarse tiles to amortize binning cost.
+    ivec2 coarse_tile = ivec2(gl_WorkGroupID.xy) * ivec2(HIER_CULLING_SIZE);
+    ivec2 coarse_tile_base = coarse_tile << constants.coarse_tile_size_log2;
+
+    // Bounds for the jumbo tile.
+    ivec2 full_tile_lo = coarse_tile_base + registers.pixel_offset;
+    ivec2 full_tile_hi = full_tile_lo + ivec2(HIER_CULLING_SIZE) * (1 << constants.coarse_tile_size_log2) - 1;
+
+    ivec2 fine_tile_lo, fine_tile_hi;
+    int local_tile_x, local_tile_y;
+
+    if (HIER_CULLING_SIZE > 1)
+    {
+        local_tile_x = int(gl_SubgroupID) % HIER_CULLING_SIZE;
+        local_tile_y = int(gl_SubgroupID) / HIER_CULLING_SIZE;
+
+        // Bounds for the fine tile that we output at the end.
+        fine_tile_lo = full_tile_lo + ivec2(local_tile_x, local_tile_y) * (1 << constants.coarse_tile_size_log2);
+        fine_tile_hi = fine_tile_lo + (1 << constants.coarse_tile_size_log2) - 1;
+    }
+    else
+    {
+        local_tile_x = 0;
+        local_tile_y = 0;
+        fine_tile_lo = full_tile_lo;
+        fine_tile_hi = full_tile_hi;
+    }
+
+    ivec2 coarse_tile_fine = coarse_tile + ivec2(local_tile_x, local_tile_y);
+    int coarse_tile_linear = coarse_tile_fine.y * constants.coarse_fb_width + coarse_tile_fine.x;
+    int coarse_primitive_list_offset = coarse_tile_linear * constants.coarse_primitive_list_stride;
+
+    uint write_offset = 0;
+    bool requires_super_sample = registers.force_super_sample != 0;
+    bool requires_super_sample_when_z_writes = false;
+    bool has_z_write = false;
+
+    if (HIER_CULLING_SIZE > 1)
+    {
+        // The clamped boxes give the same overlap as the full ones while the area lies within [0, 32766].
+        bool every_tile = any(lessThan(full_tile_lo, ivec2(0))) || any(greaterThan(full_tile_hi, ivec2(32766)));
+        int first_chunk = registers.base_primitive >> 6;
+        int end_chunk = (registers.end_primitives + 63) >> 6;
+
+        // The chunks whose box meets the workgroup's area.
+        for (uint i = gl_LocalInvocationIndex; i < CHUNK_WORDS; i += gl_WorkGroupSize.x)
+            shared_chunk_mask[i] = 0u;
+        for (uint i = gl_LocalInvocationIndex; i < HIER_CULLING_SIZE * HIER_CULLING_SIZE; i += gl_WorkGroupSize.x)
+            shared_tile_flags[i] = 0u;
+        barrier();
+        for (int chunk = first_chunk + int(gl_LocalInvocationIndex); chunk < end_chunk; chunk += int(gl_WorkGroupSize.x))
+        {
+            ivec4 bb = clip_bounding_box(load_box(chunk * 65), ivec4(full_tile_lo, full_tile_hi));
+            if (every_tile || all(greaterThanEqual(bb.zw, bb.xy)))
+            {
+                uint offset = uint(chunk - first_chunk);
+                atomicOr(shared_chunk_mask[offset / 32u], 1u << (offset & 31u));
+            }
+        }
+        barrier();
+
+        // The same as a list, in order.
+        for (uint word = gl_LocalInvocationIndex; word < CHUNK_WORDS; word += gl_WorkGroupSize.x)
+        {
+            uint offset = 0u;
+            for (uint i = 0u; i < word; i++)
+                offset += bitCount(shared_chunk_mask[i]);
+            uint mask = shared_chunk_mask[word];
+            while (mask != 0u)
+            {
+                shared_chunk_list[offset++] = word * 32u + findLSB(mask);
+                mask &= mask - 1u;
+            }
+            if (word == CHUNK_WORDS - 1u)
+                shared_chunk_count = offset;
+        }
+        barrier();
+
+        uint num_chunks = shared_chunk_count;
+        for (uint batch = 0u; batch < num_chunks; batch += BATCH_CHUNKS)
+        {
+            for (uint i = gl_LocalInvocationIndex; i < HIER_CULLING_SIZE * HIER_CULLING_SIZE * TILE_WORDS; i += gl_WorkGroupSize.x)
+                shared_tile_mask[i] = 0u;
+            barrier();
+
+            // Each primitive of these chunks marks the fine tiles it meets: every invocation works for all the tiles,
+            // since one tile (a car's) may hold most of the primitives.
+            uint num_items = min(num_chunks - batch, BATCH_CHUNKS) * 64u;
+            for (uint item = gl_LocalInvocationIndex; item < num_items; item += gl_WorkGroupSize.x)
+            {
+                int i = (first_chunk + int(shared_chunk_list[batch + item / 64u])) * 64 + int(item & 63u);
+                if (i < registers.base_primitive || i >= registers.end_primitives)
+                    continue;
+
+                ivec4 bb = ivec4(full_tile_lo, full_tile_hi);
+                if (!every_tile)
+                    bb = clip_bounding_box(load_box(i + (i >> 6) + 1), bb);
+                if (any(lessThan(bb.zw, bb.xy)))
+                    continue;
+
+                ivec4 tiles = (bb - full_tile_lo.xyxy) >> constants.coarse_tile_size_log2;
+                for (int y = tiles.y; y <= tiles.w; y++)
+                {
+                    for (int x = tiles.x; x <= tiles.z; x++)
+                    {
+                        ivec2 tile_lo = full_tile_lo + (ivec2(x, y) << constants.coarse_tile_size_log2);
+                        if (!bin_primitive(tile_lo, tile_lo + (1 << constants.coarse_tile_size_log2) - 1, i))
+                            continue;
+
+                        uint tile = uint(y * HIER_CULLING_SIZE + x);
+                        atomicOr(shared_tile_mask[tile * TILE_WORDS + item / 32u], 1u << (item & 31u));
+                        if (SUPER_SAMPLED)
+                        {
+                            bool super_sample = false, super_sample_when_z_writes = false, z_write = false;
+                            update_heuristics(i, super_sample, super_sample_when_z_writes, z_write);
+                            uint flags = uint(super_sample) | (uint(super_sample_when_z_writes) << 1) | (uint(z_write) << 2);
+                            if ((shared_tile_flags[tile] & flags) != flags)
+                                atomicOr(shared_tile_flags[tile], flags);
+                        }
+                    }
+                }
+            }
+            barrier();
+
+            // Each subgroup writes its fine tile's list, in order. More subgroups than tiles can happen if we cannot
+            // control the subgroup size properly.
+            for (uint first_word = 0u; first_word < TILE_WORDS && gl_SubgroupID < HIER_CULLING_SIZE * HIER_CULLING_SIZE;
+                 first_word += gl_SubgroupSize)
+            {
+                uint word = first_word + gl_SubgroupInvocationID;
+                uint mask = word < TILE_WORDS ? shared_tile_mask[gl_SubgroupID * TILE_WORDS + word] : 0u;
+                uint count = bitCount(mask);
+                uint offset = coarse_primitive_list_offset + write_offset + subgroupExclusiveAdd(count);
+                write_offset += subgroupAdd(count);
+
+                while (mask != 0u)
+                {
+                    uint primitive_index = (uint(first_chunk) + shared_chunk_list[batch + word / 2u]) * 64u +
+                                           (word & 1u) * 32u + findLSB(mask);
+                    coarse_primitive_list.data[offset++] = uint16_t(primitive_index);
+                    mask &= mask - 1u;
+                }
+            }
+            barrier();
+        }
+
+        if (gl_SubgroupID >= HIER_CULLING_SIZE * HIER_CULLING_SIZE)
+            return;
+
+        uint flags = shared_tile_flags[gl_SubgroupID];
+        requires_super_sample = requires_super_sample || (flags & 1u) != 0u;
+        requires_super_sample_when_z_writes = (flags & 2u) != 0u;
+        has_z_write = (flags & 4u) != 0u;
+    }
+    else
+    {
+        // Simple non-hierarchical path.
+        // Ensure wave uniform loop to make subgroup ops valid without maximal reconvergence.
+        for (int i = registers.base_primitive; i < registers.end_primitives; i += int(gl_SubgroupSize))
+        {
+            int primitive_index = i + int(gl_SubgroupInvocationID);
+            bool binned = false;
+
+            if (primitive_index < registers.end_primitives)
+            {
+                binned = bin_primitive(fine_tile_lo, fine_tile_hi, primitive_index);
+                if (SUPER_SAMPLED && binned)
+                    update_heuristics(primitive_index, requires_super_sample, requires_super_sample_when_z_writes, has_z_write);
+            }
+
+            uvec4 ballot = subgroupBallot(binned);
+            uint ballot_bit = subgroupBallotExclusiveBitCount(ballot);
+            uint total = subgroupBallotBitCount(ballot);
+            if (binned)
+                coarse_primitive_list.data[coarse_primitive_list_offset + write_offset + ballot_bit] = uint16_t(primitive_index);
+            write_offset += total;
+        }
+    }
+
+    requires_super_sample_when_z_writes = subgroupAny(requires_super_sample_when_z_writes);
+    requires_super_sample = subgroupAny(requires_super_sample);
+    has_z_write = subgroupAny(has_z_write);
+
+    if (subgroupElect())
+    {
+        // Speed hack for extreme blending passes. If we have a ton of primitives intersecting, but
+        // no primitives writing to Z, we're probably doing some ridiculous post processing pass
+        // with tons of overlapping geometry. Just force single sampled for this tile and pray it'll work out.
+        if (write_offset >= registers.allow_blend_demote && registers.allow_blend_demote != 0 && !has_z_write)
+            requires_super_sample = false;
+
+        coarse_primitive_counts.data[coarse_tile_linear] = int(write_offset);
+
+        if (all(equal(gl_WorkGroupID.xy, uvec2(0))))
+        {
+            single_sampled.dispatch[0] = 1u;
+            single_sampled.dispatch[1] = 1u << (2 * (constants.coarse_tile_size_log2 - 3));
+
+            if (SUPER_SAMPLED)
+            {
+                super_sampled.dispatch[0] = registers.num_samples;
+                super_sampled.dispatch[1] = 1u << (2 * (constants.coarse_tile_size_log2 - 3));
+            }
+        }
+
+        if (write_offset != 0 || FEEDBACK_FORCE_WORK)
+        {
+            requires_super_sample = requires_super_sample || (requires_super_sample_when_z_writes && has_z_write);
+
+            if (SUPER_SAMPLED && requires_super_sample)
+            {
+                uint offset = atomicAdd(super_sampled.dispatch[2], 1u);
+                super_sampled.work_items[offset] = uvec2((fine_tile_lo.x & 0xffff) | (fine_tile_lo.y << 16), coarse_tile_linear);
+            }
+            else
+            {
+                uint offset = atomicAdd(single_sampled.dispatch[2], 1u);
+                single_sampled.work_items[offset] = uvec2((fine_tile_lo.x & 0xffff) | (fine_tile_lo.y << 16), coarse_tile_linear);
+            }
+        }
+    }
+}
