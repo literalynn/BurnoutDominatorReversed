@@ -286,6 +286,7 @@ void GSInterface::flush_render_pass(FlushReason reason)
 		// Affects shader variants.
 		rp.has_aa1 = render_pass.has_aa1;
 		rp.has_scanmsk = render_pass.has_scanmsk;
+		rp.has_trilinear = render_pass.has_trilinear;
 
 		// Debug stuff
 		rp.feedback_color = debug_mode.feedback_render_target;
@@ -355,6 +356,7 @@ void GSInterface::flush_render_pass(FlushReason reason)
 	render_pass.feedback_mode = RenderPass::Feedback::None;
 	render_pass.has_aa1 = false;
 	render_pass.has_scanmsk = false;
+	render_pass.has_trilinear = false;
 	render_pass.has_hazardous_short_term_texture_caching = false;
 	render_pass.has_optimized_short_term_texture_caching = false;
 	state_tracker.dirty_flags = STATE_DIRTY_ALL_BITS;
@@ -1959,12 +1961,14 @@ void GSInterface::drawing_kick_update_state(FBFeedbackMode feedback_mode, const 
 				break;
 			case TEX1Bits::NEAREST_MIPMAP_LINEAR:
 				p.tex |= TEX_SAMPLER_MIPMAP_LINEAR_BIT;
+				render_pass.has_trilinear = true;
 				break;
 			case TEX1Bits::LINEAR_MIPMAP_NEAREST:
 				p.tex |= TEX_SAMPLER_MIN_LINEAR_BIT;
 				break;
 			case TEX1Bits::LINEAR_MIPMAP_LINEAR:
 				p.tex |= TEX_SAMPLER_MIN_LINEAR_BIT | TEX_SAMPLER_MIPMAP_LINEAR_BIT;
+				render_pass.has_trilinear = true;
 				break;
 			default:
 				break;

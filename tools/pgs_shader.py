@@ -1,7 +1,7 @@
 """Compiles the paraLLEl-GS shaders the runtime replaces into SPIR-V headers in ps2xRuntime/src/lib/gs/shaders:
 pgs_sample_circuit.spv.h from pgs_sample_circuit.frag, pgs_triangle_setup.spv.h from the checkout's
 gs/shaders/triangle_setup.comp with the changes below, pgs_ubershader.spv.h from its ubershader.comp with primitive
-attributes readonly and the change below for texture packs (glslangValidator without spirv-opt: AMD's and NVIDIA's drivers run it faster than upstream's
+attributes readonly and the changes below for texture packs and lighter passes (glslangValidator without spirv-opt: AMD's and NVIDIA's drivers run it faster than upstream's
 optimized build), pgs_sampler_feedback.spv.h from its sampler_feedback.comp, with the change below, and
 pgs_binning.spv.h from pgs_binning.comp.
 
@@ -45,6 +45,28 @@ REPLACED_LEVEL = [
     *(("textureLod(sampler2D(bindless_textures[tex_index], %s_sampler), uv_%d, LOD_%d)" % (kind, n, n),
        "textureLod(sampler2D(bindless_textures[tex_index], %s_sampler), uv_%d, LOD_%d + further)" % (kind, n, n))
       for kind in ("linear", "nearest") for n in (1, 2)),
+]
+
+# What the console can do and a pass does not use: the shader's branches on it cost time even when no pixel takes them (10%
+# of a race frame at 16 samples on an RTX 5090). gs_renderer.cpp sets these variant flags (unused_features) for the
+# passes whose states allow it: the values below are then the state's own, known when the pipeline compiles.
+UNUSED_FEATURES = [
+    ("	StateVector state = state_vectors.data[state_index];\n",
+     "	StateVector state = state_vectors.data[state_index];\n"
+     "	if ((VARIANT_FLAGS & (1u << 7)) != 0u)\n"
+     "	{\n"
+     "		state.blend_mode &= ~uint(BLEND_MODE_DATE_BIT | BLEND_MODE_PABE_BIT | BLEND_MODE_FB_ALPHA_BIT);\n"
+     "		state.blend_mode |= uint(BLEND_MODE_COLCLAMP_BIT);\n"
+     "	}\n"
+     "	if ((VARIANT_FLAGS & (1u << 8)) != 0u)\n"
+     "		state.blend_mode &= ~uint(BLEND_MODE_ATE_BIT);\n"
+     "	if ((VARIANT_FLAGS & (1u << 9)) != 0u)\n"
+     "		state.blend_mode &= ~uint(BLEND_MODE_DTHE_BIT);\n"
+     "	if ((VARIANT_FLAGS & (1u << 10)) != 0u)\n"
+     "		state.combiner &= ~uint(COMBINER_FOG_BIT);\n"
+     "	if ((VARIANT_FLAGS & (1u << 11)) != 0u)\n"
+     "		state.combiner = bitfieldInsert(state.combiner, uint(COMBINER_MODULATE), COMBINER_MODE_OFFSET, COMBINER_MODE_BITS);\n"),
+    ("	if (fract_LOD != 0.0)\n", "	if ((VARIANT_FLAGS & (1u << 7)) == 0u && fract_LOD != 0.0)\n"),
 ]
 
 # The texture analysis marks the 8x8 blocks each primitive's texture reads with an atomicOr per block, though
@@ -174,8 +196,8 @@ def main():
     assert header.count(ATTRIBUTES_READONLY[0]) == 1, "data_buffers.h does not match the pinned paraLLEl-GS"
     compile_pinned(args.glslang, args.pgs, "ubershader.comp", "pgs_ubershader",
                    "paraLLEl-GS gs/shaders/ubershader.comp (FEEDBACK_COLOR=0, FEEDBACK_DEPTH=0), primitive attributes readonly, "
-                   "the level of a texture pack's image",
-                   [('#include "data_buffers.h"\n', header.replace(*ATTRIBUTES_READONLY) + "\n")] + REPLACED_LEVEL,
+                   "the level of a texture pack's image, features a pass does not use left out",
+                   [('#include "data_buffers.h"\n', header.replace(*ATTRIBUTES_READONLY) + "\n")] + REPLACED_LEVEL + UNUSED_FEATURES,
                    ["-DFEEDBACK_COLOR=0", "-DFEEDBACK_DEPTH=0"])
     compile_pinned(args.glslang, args.pgs, "sampler_feedback.comp", "pgs_sampler_feedback",
                    "paraLLEl-GS gs/shaders/sampler_feedback.comp, blocks already marked skip the atomic", [SAMPLER_FEEDBACK_CHANGE])

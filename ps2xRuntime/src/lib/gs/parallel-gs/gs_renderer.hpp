@@ -19,6 +19,7 @@
 #include <thread>
 #include <functional>
 #include <memory>
+#include <unordered_set>
 
 namespace ps2x
 {
@@ -214,6 +215,7 @@ struct RenderPass
 
 	bool has_aa1;
 	bool has_scanmsk;
+	bool has_trilinear;
 	bool allow_blend_demote;
 
 	// For debugging. Aids capture tools.
@@ -573,6 +575,9 @@ private:
 	void kick_compilation_tasks();
 	std::atomic_bool compilation_tasks_active;
 	std::vector<std::future<void>> compilation_tasks;
+	// [Burnout] The lighter shading variants compiled at start (light_variant), usable once nothing is left to compile.
+	std::unordered_set<uint64_t> light_variants;
+	std::atomic<size_t> compilation_tasks_left{0};
 
 	uint64_t query_timeline(const Vulkan::SemaphoreHolder &sem) const;
 

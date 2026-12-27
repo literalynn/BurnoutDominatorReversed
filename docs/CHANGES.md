@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## paraLLEl-GS shades a pass without the features it does not use (December 27, 2026)
+
+- `gs_renderer.cpp/.hpp`, `gs_interface.cpp/.hpp`, `tools/pgs_shader.py`, `pgs_ubershader.spv.h`. One shader does everything the GS can: destination alpha test, dithering, fog, four texture functions, blending between two mip levels. Its branches on them cost time even when no pixel takes them. A pass whose states never ask for some of them now runs a variant compiled without (`unused_features`, five more bits in the variant flags). The states' values are the same, only known when the pipeline compiles.
+- The start-up compile makes these variants after the general ones, for the combinations seen in the boot, the car select, three races, the crashes and the results. They serve once all are compiled; until then, and for a combination that has none, the general shader does, so nothing compiles in the middle of a race.
+- Same frames of a race in a 2560x1440 window: 2.29 ms a frame instead of 2.75 at 16 samples with high resolution on an RTX 5090 (three runs each), 0.98 instead of 0.99 at 1. On a 2-CU Radeon iGPU 600 VBlanks take 8.25 s instead of 8.71.
+- The first start compiles more, on half the processor's threads during the introduction: 16.5 processor seconds in all instead of 11.2 at 1 sample, 42 instead of 20 at 16.
+- Every picture of six scenes at 1 and 16 samples on the RTX 5090, and of two on the Radeon, is identical apart from the end of each run.
+
 ## paraLLEl-GS prepares a submission on the compute queue (December 27, 2026)
 
 - `ps2xRuntime/src/lib/gs/parallel-gs/gs_renderer.cpp`. A submission first prepares its primitives (clears, triangle setup, single-sample heuristic, texture analysis, binning), then shades them. A race's largest pass ends with a few crowded tiles, and the rest of the card waited for them before it started the next submission's preparation, which reads and writes only buffers of its own. The preparation now goes to the compute queue where the device has one apart from the graphics queue (`preparation_queue`), and runs meanwhile; the shading waits for it with a semaphore. Upstream had tried it and left it out.

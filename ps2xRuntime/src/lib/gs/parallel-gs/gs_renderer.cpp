@@ -54,6 +54,41 @@ static Vulkan::CommandBuffer::Type preparation_queue(const Vulkan::Device &devic
 	       Vulkan::CommandBuffer::Type::AsyncCompute : Vulkan::CommandBuffer::Type::Generic;
 }
 
+// [Burnout] Variant flags of the ubershader after upstream's (data_structures.h): what no primitive of a pass uses, which
+// the shader then leaves out (UNUSED_FEATURES in tools/pgs_shader.py). The others only count with the first.
+static constexpr uint32_t VariantUnusedShift = 7;
+static constexpr uint32_t VariantPlainBit = 1u << 7; // destination alpha test, PABE, FBA, unclamped colours, trilinear
+static constexpr uint32_t VariantNoAlphaTestBit = 1u << 8;
+static constexpr uint32_t VariantNoDitheringBit = 1u << 9;
+static constexpr uint32_t VariantNoFogBit = 1u << 10;
+static constexpr uint32_t VariantModulateBit = 1u << 11; // no other texture function
+
+static uint32_t unused_features(const RenderPass &rp)
+{
+	uint32_t blend = 0, clamped = BLEND_MODE_COLCLAMP_BIT, combiner = 0;
+	for (uint32_t i = 0; i < rp.num_states; i++)
+	{
+		blend |= rp.states[i].blend_mode;
+		clamped &= rp.states[i].blend_mode;
+		combiner |= rp.states[i].combiner;
+	}
+	if (rp.has_trilinear || !clamped || (blend & (BLEND_MODE_DATE_BIT | BLEND_MODE_PABE_BIT | BLEND_MODE_FB_ALPHA_BIT)) != 0)
+		return 0;
+	return VariantPlainBit |
+	       ((blend & BLEND_MODE_ATE_BIT) == 0 ? VariantNoAlphaTestBit : 0) |
+	       ((blend & BLEND_MODE_DTHE_BIT) == 0 ? VariantNoDitheringBit : 0) |
+	       ((combiner & COMBINER_FOG_BIT) == 0 ? VariantNoFogBit : 0) |
+	       ((combiner & (((1u << COMBINER_MODE_BITS) - 1u) << COMBINER_MODE_OFFSET)) == 0 ? VariantModulateBit : 0);
+}
+
+// The key of a pass's pipelines in light_variants (a format has 6 bits, no depth 63).
+static uint64_t light_variant(uint32_t rate_x_log2, uint32_t rate_y_log2, uint32_t color_psm, uint32_t depth_psm,
+                              uint32_t flags, uint32_t feedback_psm, uint32_t feedback_cpsm)
+{
+	return uint64_t(flags) << 32 | feedback_cpsm << 24 | feedback_psm << 18 | (depth_psm & 63u) << 12 |
+	       color_psm << 6 | rate_y_log2 << 2 | rate_x_log2;
+}
+
 static const Vulkan::ResourceLayout *with_primitive_boxes(Vulkan::Program *program, Vulkan::ResourceLayout &layout)
 {
 	layout = program->get_shader(Vulkan::ShaderStage::Compute)->get_layout();
@@ -623,7 +658,9 @@ bool GSRenderer::can_potentially_super_sample() const
 // size range of its rate (upstream had [16, 64], [8, 64] and [4, 64] invocations for every rate), at
 // the configured rate, single sampling and adaptive resolution's 4 samples; and to the triangle
 // setups, PSMT8H uploads and the uploads' fourth constant. The copy, upload and binning shaders come
-// first, and each thread takes every n-th task (they had slices, the remainder left out).
+// first, and each thread takes every n-th task (they had slices, the remainder left out). The lighter variants of
+// Burnout's passes (unused_features) come last, and serve once all are there: until then, and for a pass that has
+// none, the general ones do.
 static GSOptions bdr_precompile_options; // set by init
 
 void GSRenderer::kick_compilation_tasks()
@@ -637,7 +674,9 @@ void GSRenderer::kick_compilation_tasks()
 
 	// Pre-prime all potential shader variants early.
 	std::vector<Vulkan::DeferredPipelineCompile> tasks;
+	std::vector<Vulkan::DeferredPipelineCompile> light_tasks;
 	size_t bdr_ubershader_end = 0;
+	light_variants.clear();
 	compilation_tasks_active = true;
 
 	{
@@ -701,15 +740,26 @@ void GSRenderer::kick_compilation_tasks()
 		// Burnout's passes: colour and depth formats (UINT32_MAX: no depth test), variant flags and
 		// feedback texture of every pass the renderer shaded at 1, 4 and 16 samples a pixel in the front
 		// end, the car select, races on three tracks and the results, as a super-sampled session has them
-		// (reference bit, texture arrays).
-		static const struct { uint32_t color_psm, depth_psm, flags, feedback_psm, feedback_cpsm; } burnout_keys[] = {
-			{ PSMCT32, UINT32_MAX, 16, 0, 0 }, { PSMCT32, UINT32_MAX, 80, 0, 0 },
-			{ PSMCT32, PSMZ32, 24, 0, 0 }, { PSMCT32, PSMZ32, 26, 0, 0 }, { PSMCT32, PSMZ32, 88, 0, 0 }, { PSMCT32, PSMZ32, 90, 0, 0 },
-			{ PSMCT32, PSMZ24, 16, 0, 0 }, { PSMCT32, PSMZ24, 17, PSMT8H, PSMCT32 }, { PSMCT32, PSMZ24, 18, 0, 0 },
-			{ PSMCT32, PSMZ24, 24, 0, 0 }, { PSMCT32, PSMZ24, 25, PSMT8H, PSMCT32 }, { PSMCT32, PSMZ24, 80, 0, 0 },
-			{ PSMCT32, PSMZ24, 82, 0, 0 }, { PSMCT32, PSMZ24, 88, 0, 0 },
-			{ PSMCT16S, UINT32_MAX, 16, 0, 0 }, { PSMCT16S, UINT32_MAX, 80, 0, 0 }, { PSMCT16, UINT32_MAX, 80, 0, 0 },
-			{ PSMZ24, PSMCT32, 80, 0, 0 },
+		// (reference bit, texture arrays). Then what these passes leave unused (unused_features, shifted).
+		static const struct { uint32_t color_psm, depth_psm, flags, feedback_psm, feedback_cpsm; uint8_t unused[6]; } burnout_keys[] = {
+			{ PSMCT32, UINT32_MAX, 16, 0, 0, { 0x1f, 0x1d, 0x1b } },
+			{ PSMCT32, UINT32_MAX, 80, 0, 0, { 0x1f, 0x1d, 0x1b, 0x19, 0x0f } },
+			{ PSMCT32, PSMZ32, 24, 0, 0, { 0x1d, 0x1b } },
+			{ PSMCT32, PSMZ32, 26, 0, 0, { 0x15 } },
+			{ PSMCT32, PSMZ32, 88, 0, 0, { 0x1f, 0x1d, 0x1b } },
+			{ PSMCT32, PSMZ32, 90, 0, 0, { 0x15 } },
+			{ PSMCT32, PSMZ24, 16, 0, 0, { 0x1f, 0x1d, 0x1b } },
+			{ PSMCT32, PSMZ24, 17, PSMT8H, PSMCT32, { 0x1f, 0x1d } },
+			{ PSMCT32, PSMZ24, 18, 0, 0, { 0x15 } },
+			{ PSMCT32, PSMZ24, 24, 0, 0, { 0x1d } },
+			{ PSMCT32, PSMZ24, 25, PSMT8H, PSMCT32, { 0x1f, 0x1d } },
+			{ PSMCT32, PSMZ24, 80, 0, 0, { 0x1f, 0x1d, 0x1b, 0x19, 0x0f } },
+			{ PSMCT32, PSMZ24, 82, 0, 0, { 0x15 } },
+			{ PSMCT32, PSMZ24, 88, 0, 0, { 0x1f, 0x1d, 0x0f } },
+			{ PSMCT16S, UINT32_MAX, 16, 0, 0, { 0x1b } },
+			{ PSMCT16S, UINT32_MAX, 80, 0, 0, { 0x1b, 0x19 } },
+			{ PSMCT16, UINT32_MAX, 80, 0, 0, { 0x0f } },
+			{ PSMZ24, PSMCT32, 80, 0, 0, { 0x1f } },
 		};
 
 		cmd->set_program(shaders.ubershader[0][0]);
@@ -747,9 +797,21 @@ void GSRenderer::kick_compilation_tasks()
 					// At one sample a pixel the textures have no samples either (no texture array).
 					for (uint32_t array = 0; array < (rate_log2 ? 1u : 2u); array++)
 					{
-						cmd->set_specialization_constant(5, array ? flags & ~VARIANT_FLAG_HAS_TEXTURE_ARRAY_BIT : flags);
+						const uint32_t array_flags = array ? flags & ~VARIANT_FLAG_HAS_TEXTURE_ARRAY_BIT : flags;
+						cmd->set_specialization_constant(5, array_flags);
 						cmd->extract_pipeline_state(deferred);
 						tasks.push_back(deferred);
+						for (uint32_t unused : key.unused)
+						{
+							if (!unused)
+								break;
+							const uint32_t light_flags = array_flags | unused << VariantUnusedShift;
+							cmd->set_specialization_constant(5, light_flags);
+							cmd->extract_pipeline_state(deferred);
+							light_tasks.push_back(deferred);
+							light_variants.insert(light_variant(pass_rates.sample_x, pass_rates.sample_y, key.color_psm,
+							                                    key.depth_psm, light_flags, key.feedback_psm, key.feedback_cpsm));
+						}
 					}
 				}
 			}
@@ -886,10 +948,12 @@ void GSRenderer::kick_compilation_tasks()
 	// wave64 every rate has the same subgroup size); each thread takes every target_threads-th task,
 	// so that they all follow that order.
 	std::rotate(tasks.begin(), tasks.begin() + bdr_ubershader_end, tasks.end());
+	tasks.insert(tasks.end(), light_tasks.begin(), light_tasks.end());
 	std::unordered_set<Util::Hash> seen;
 	tasks.erase(std::remove_if(tasks.begin(), tasks.end(), [&](const Vulkan::DeferredPipelineCompile &task) {
 		return !seen.insert(task.hash).second;
 	}), tasks.end());
+	compilation_tasks_left = tasks.size();
 	size_t target_threads = std::max<size_t>(1, (std::thread::hardware_concurrency() + 1) / 2);
 
 	for (size_t thread_index = 0; thread_index < target_threads; thread_index++)
@@ -909,6 +973,7 @@ void GSRenderer::kick_compilation_tasks()
 					break;
 				Vulkan::CommandBuffer::build_compute_pipeline(
 						device, task, Vulkan::CommandBuffer::CompileMode::AsyncThread);
+				compilation_tasks_left.fetch_sub(1, std::memory_order_release);
 			}
 		});
 
@@ -3051,6 +3116,15 @@ void GSRenderer::dispatch_shading(Vulkan::CommandBuffer &cmd, const RenderPass &
 	if (bound_texture_has_array)
 		variant_flags |= VARIANT_FLAG_HAS_TEXTURE_ARRAY_BIT;
 
+	if (compilation_tasks_left.load(std::memory_order_acquire) == 0)
+	{
+		const bool feedback = rp.feedback_mode != RenderPass::Feedback::None;
+		const uint32_t light_flags = variant_flags | unused_features(rp);
+		if (light_variants.count(light_variant(inst.sampling_rate_x_log2, inst.sampling_rate_y_log2, color_psm,
+		                                       inst.z_sensitive ? depth_psm : UINT32_MAX, light_flags,
+		                                       feedback ? rp.feedback_texture_psm : 0, feedback ? rp.feedback_texture_cpsm : 0)))
+			variant_flags = light_flags;
+	}
 	cmd.set_specialization_constant(5, variant_flags);
 
 	assert(inst.sampling_rate_x_log2 <= 2);

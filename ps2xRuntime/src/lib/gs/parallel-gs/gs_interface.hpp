@@ -446,6 +446,7 @@ private:
 		RenderPass::Feedback feedback_mode = RenderPass::Feedback::None;
 		bool has_aa1 = false;
 		bool has_scanmsk = false;
+		bool has_trilinear = false; // [Burnout] (unused_features, gs_renderer.cpp)
 		bool has_hazardous_short_term_texture_caching = false;
 		bool has_optimized_short_term_texture_caching = false;
 		bool field_aware_rendering = false;
