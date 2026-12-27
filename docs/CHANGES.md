@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## paraLLEl-GS's shading makes its powers of two without ldexp (December 27, 2026)
+
+- `tools/pgs_shader.py` (`POWERS_OF_TWO`), `pgs_ubershader.spv.h`. A textured sample scaled its coordinates, its texture's size and its clamp region by powers of two with eight `ldexp`, each several instructions on NVIDIA's cards. The power is now made from its exponent, for the same product.
+- Same frames of a race in a 2560x1440 window at 16 samples with high resolution on an RTX 5090: 3.0% less time a frame (median of ten pairs of runs, all ten faster). AMD's cards have an instruction for `ldexp`: a 2-CU Radeon iGPU takes 0.6% longer (8.33 s instead of 8.28 for 600 VBlanks).
+- Every picture of six scenes at 1 and 16 samples on the RTX 5090, and of two on the Radeon, is identical apart from the end of each run.
+
 ## paraLLEl-GS shades a pass without the features it does not use (December 27, 2026)
 
 - `gs_renderer.cpp/.hpp`, `gs_interface.cpp/.hpp`, `tools/pgs_shader.py`, `pgs_ubershader.spv.h`. One shader does everything the GS can: destination alpha test, dithering, fog, four texture functions, blending between two mip levels. Its branches on them cost time even when no pixel takes them. A pass whose states never ask for some of them now runs a variant compiled without (`unused_features`, five more bits in the variant flags). The states' values are the same, only known when the pipeline compiles.

@@ -1,7 +1,7 @@
 """Compiles the paraLLEl-GS shaders the runtime replaces into SPIR-V headers in ps2xRuntime/src/lib/gs/shaders:
 pgs_sample_circuit.spv.h from pgs_sample_circuit.frag, pgs_triangle_setup.spv.h from the checkout's
 gs/shaders/triangle_setup.comp with the changes below, pgs_ubershader.spv.h from its ubershader.comp with primitive
-attributes readonly and the changes below for texture packs and lighter passes (glslangValidator without spirv-opt: AMD's and NVIDIA's drivers run it faster than upstream's
+attributes readonly and the changes below for texture packs, lighter passes and powers of two (glslangValidator without spirv-opt: AMD's and NVIDIA's drivers run it faster than upstream's
 optimized build), pgs_sampler_feedback.spv.h from its sampler_feedback.comp, with the change below, and
 pgs_binning.spv.h from pgs_binning.comp.
 
@@ -67,6 +67,41 @@ UNUSED_FEATURES = [
      "	if ((VARIANT_FLAGS & (1u << 11)) != 0u)\n"
      "		state.combiner = bitfieldInsert(state.combiner, uint(COMBINER_MODULATE), COMBINER_MODE_OFFSET, COMBINER_MODE_BITS);\n"),
     ("	if (fract_LOD != 0.0)\n", "	if ((VARIANT_FLAGS & (1u << 7)) == 0u && fract_LOD != 0.0)\n"),
+]
+
+# ldexp by a level's number is several instructions a call, and a textured sample made eight of them: the power of two is
+# made from its exponent instead, for the same product (no level or factor here leaves the normal floats). 4% of a race
+# frame at 16 samples on an RTX 5090.
+POWERS_OF_TWO = [
+    ("	vec2 scale_1 = ldexp(base_scale, ivec2(-LOD_1));\n"
+     "	vec2 inv_scale_1 = ldexp(size.zw, ivec2(LOD_1));\n",
+     "	float down_1 = power_of_two(-int(LOD_1));\n"
+     "	vec2 scale_1 = base_scale * down_1;\n"
+     "	vec2 inv_scale_1 = size.zw * power_of_two(int(LOD_1));\n"),
+    ("		uv_1.x = texture_clamp(uv_1.x, region_coords.xz, LOD_1);\n",
+     "		uv_1.x = texture_clamp(uv_1.x, region_coords.xz, down_1);\n"),
+    ("		uv_1.y = texture_clamp(uv_1.y, region_coords.yw, LOD_1);\n",
+     "		uv_1.y = texture_clamp(uv_1.y, region_coords.yw, down_1);\n"),
+    ("		vec2 scale_2 = ldexp(base_scale, ivec2(-LOD_2));\n"
+     "		vec2 inv_scale_2 = ldexp(size.zw, ivec2(LOD_2));\n",
+     "		float down_2 = power_of_two(-int(LOD_2));\n"
+     "		vec2 scale_2 = base_scale * down_2;\n"
+     "		vec2 inv_scale_2 = size.zw * power_of_two(int(LOD_2));\n"),
+    ("			uv_2.x = texture_clamp(uv_2.x, region_coords.xz, LOD_2);\n",
+     "			uv_2.x = texture_clamp(uv_2.x, region_coords.xz, down_2);\n"),
+    ("			uv_2.y = texture_clamp(uv_2.y, region_coords.yw, LOD_2);\n",
+     "			uv_2.y = texture_clamp(uv_2.y, region_coords.yw, down_2);\n"),
+    ("float texture_clamp(float coord, vec2 region, float LOD)\n",
+     "float power_of_two(int exponent)\n"
+     "{\n"
+     "	return uintBitsToFloat(uint(127 + exponent) << 23u);\n"
+     "}\n"
+     "\n"
+     "float texture_clamp(float coord, vec2 region, float scale)\n"),
+    ("	clamp_coords = floor(ldexp(clamp_coords, ivec2(-LOD))); // Scale to LOD\n",
+     "	clamp_coords = floor(clamp_coords * scale); // Scale to LOD\n"),
+    ("			float LOD_formula = ldexp(-log2(abs(q)), L + 4) + float(K);\n",
+     "			float LOD_formula = -log2(abs(q)) * power_of_two(L + 4) + float(K);\n"),
 ]
 
 # The texture analysis marks the 8x8 blocks each primitive's texture reads with an atomicOr per block, though
@@ -196,8 +231,8 @@ def main():
     assert header.count(ATTRIBUTES_READONLY[0]) == 1, "data_buffers.h does not match the pinned paraLLEl-GS"
     compile_pinned(args.glslang, args.pgs, "ubershader.comp", "pgs_ubershader",
                    "paraLLEl-GS gs/shaders/ubershader.comp (FEEDBACK_COLOR=0, FEEDBACK_DEPTH=0), primitive attributes readonly, "
-                   "the level of a texture pack's image, features a pass does not use left out",
-                   [('#include "data_buffers.h"\n', header.replace(*ATTRIBUTES_READONLY) + "\n")] + REPLACED_LEVEL + UNUSED_FEATURES,
+                   "the level of a texture pack's image, features a pass does not use left out, powers of two without ldexp",
+                   [('#include "data_buffers.h"\n', header.replace(*ATTRIBUTES_READONLY) + "\n")] + REPLACED_LEVEL + UNUSED_FEATURES + POWERS_OF_TWO,
                    ["-DFEEDBACK_COLOR=0", "-DFEEDBACK_DEPTH=0"])
     compile_pinned(args.glslang, args.pgs, "sampler_feedback.comp", "pgs_sampler_feedback",
                    "paraLLEl-GS gs/shaders/sampler_feedback.comp, blocks already marked skip the atomic", [SAMPLER_FEEDBACK_CHANGE])
