@@ -12,6 +12,7 @@ namespace launcher
         enum Part { kFolded, kNewProfile, kDisc, kPurge };
         Part g_open = kFolded; // the part of the page that is unfolded
         Field g_newName, g_newSaves;
+        bool g_newUnlocked;
 
         void unfold(Part part) { g_open = g_open == part ? kFolded : part; }
 
@@ -221,13 +222,19 @@ namespace launcher
             h += rich(runs(tr("To bring saves from elsewhere, give their folder: a save folder (it holds icon.sys), the folder above it, or a profile's "
                               "folder (another installation's `save\\Default`, or its `work\\local`). They are copied; the originals stay where they are.")),
                       fSmall, x, y + h, w, kMute, kMute) + u(12);
+            h += row(x, y + h, w, tr("Everything unlocked"), tr("All the cars, tracks and events, with their gold medals. It starts from a copy of the saves above, or of the "
+                                                                "selected profile's when there are none; the originals do not change."),
+                     u(kToggleW), u(kToggleH), [](float cx, float cy) { g_newUnlocked ^= toggle("new-unlocked", cx, cy, g_newUnlocked); }) + u(12);
             if (button(x, y + h, tr("Create the profile"), kPrimary, given(g_newName)) || entered)
             {
-                const bool copied = given(g_newSaves);
-                act("new-profile", body({{"name", g_newName.text}, {"saves", g_newSaves.text}}), [copied](const Json &) {
-                    if (copied)
+                const bool copied = given(g_newSaves), unlocked = g_newUnlocked;
+                act("new-profile", body({{"name", g_newName.text}, {"saves", g_newSaves.text}, {"unlocked", unlocked ? "true" : "false"}}), [copied, unlocked](const Json &) {
+                    if (unlocked)
+                        toast(std::string(tr("Everything is unlocked in the new profile.")));
+                    else if (copied)
                         toast(std::string(tr("The saves were copied into the new profile.")));
                     g_newName = g_newSaves = Field{};
+                    g_newUnlocked = false;
                     g_open = kFolded;
                     g_focus = nullptr;
                 });

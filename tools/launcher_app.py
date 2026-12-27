@@ -29,6 +29,7 @@ import launcher_window
 import portable_toolchain
 import processes
 from project import DEFAULT_PROFILE, PROFILE_NAME, adopt_saves, profile_dir, profiles_root, settings_file
+from unlock_save import unlock_card
 import versions
 
 SETTINGS = settings_file()
@@ -66,22 +67,25 @@ def profiles(folder: Path) -> list[str]:
     return [DEFAULT_PROFILE, *(name for name in names if name != DEFAULT_PROFILE)]
 
 
-def copy_saves(source: Path, profile: Path) -> None:
+def copy_saves(source: Path, profile: Path, unlocked: bool = False) -> None:
     """Copy the saves a player points at into a new profile's folder. `source` is a profile or work folder (it has
-    "saves"), a memory card folder (it holds save folders) or one save folder (it holds icon.sys)."""
-    if not source.is_dir():
+    "saves"), a memory card folder (it holds save folders) or one save folder (it holds icon.sys). `unlocked`: with
+    every event, car and track, and without the save states, which would bring the old progress back."""
+    if not source.is_dir() and not unlocked:
         raise ValueError("This folder does not exist.")
     if (source / "saves").is_dir():
-        for part in ("saves", "saves_slot1", "states"):
+        for part in ("saves", "saves_slot1", "states")[:2 if unlocked else 3]:
             if (source / part).is_dir():
                 shutil.copytree(source / part, profile / part)
     elif (source / "icon.sys").is_file():
         shutil.copytree(source, profile / "saves" / source.name)
-    elif any((entry / "icon.sys").is_file() for entry in source.iterdir() if entry.is_dir()):
+    elif any(source.glob("*/icon.sys")):
         shutil.copytree(source, profile / "saves")
-    else:
+    elif not unlocked:
         raise ValueError("No PS2 save in this folder. Choose a save folder (it holds icon.sys), the folder above it, "
                          "or a profile's folder.")
+    if unlocked and not unlock_card(profile / "saves"):
+        raise ValueError("There is no save of the game to unlock. Start the game, create a profile there and let it save, then try again.")
 
 
 def tool(name: str, *arguments: str) -> list[str]:
@@ -415,15 +419,17 @@ class Launcher:
         if profile in self.profiles() and self.local.is_dir():
             self.remember(profile=profile)
 
-    def new_profile(self, name: str, saves: str = "") -> None:
-        """A new profile, empty or holding a copy of the saves in the folder `saves`."""
+    def new_profile(self, name: str, saves: str = "", unlocked: bool = False) -> None:
+        """A new profile, empty or holding a copy of the saves in the folder `saves`; `unlocked`, with everything
+        unlocked in the copy, of the selected profile's saves when `saves` is empty."""
         name = name.strip()
         if not PROFILE_NAME.fullmatch(name) or name in self.profiles():
             raise ValueError("Use a new name made of letters, digits, spaces, - and _ (40 at most).")
         target = profile_dir(name, self.local, self.root)
-        if saves.strip():
+        source = Path(saves.strip().strip('"')) if saves.strip() else profile_dir(self.profile(), self.local, self.root) if unlocked else None
+        if source:
             try:
-                copy_saves(Path(saves.strip().strip('"')), target)
+                copy_saves(source, target, unlocked)
             except (ValueError, OSError):
                 shutil.rmtree(target, ignore_errors=True)  # no half-copied profile
                 raise
@@ -557,7 +563,7 @@ class Launcher:
             "stop": self.stop,
             "front": self.show_window,
             "select": lambda: self.select(given("profile")),
-            "new-profile": lambda: self.new_profile(given("name"), given("saves")),
+            "new-profile": lambda: self.new_profile(given("name"), given("saves"), given("unlocked") == "true"),
             "open-profile": lambda: self.open_profile(given("profile")),
             "settings": lambda: self.save_settings(dict(body.get("values", {}))),
             "download-mod": lambda: self.download_mod(given("mod")),

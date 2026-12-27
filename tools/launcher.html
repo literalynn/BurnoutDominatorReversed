@@ -62,6 +62,7 @@ main { flex: 1; min-width: 0; overflow: auto; padding: var(--margin); scrollbar-
 .what b { display: block; font-weight: 400; }
 .what small { display: block; margin-top: 2px; }
 .fold { margin: 14px 0 18px; }
+.fold .set { margin: 12px 0; }
 
 input[type=text], input[type=number], select { height: 38px; min-width: 0; padding: 0 12px; font: inherit; color: var(--text); background: var(--back); border: 1px solid var(--line);
                                                border-radius: var(--corner); outline: none; transition: border-color var(--fast), background var(--fast); }
@@ -259,6 +260,10 @@ code { background: var(--raised); border-radius: 5px; padding: 1px 5px; font: 12
         <div class="line"><input type="text" id="new-name" placeholder="Name of the new profile" maxlength="40" style="width:280px"></div>
         <div class="line"><input type="text" class="wide" id="new-saves" placeholder="Optional: a folder of saves to copy into it" spellcheck="false"><button class="btn" id="browse-saves">Browse</button></div>
         <p class="hint" id="saves-hint"></p>
+        <div class="set">
+          <div class="what"><b>Everything unlocked</b><small>All the cars, tracks and events, with their gold medals. It starts from a copy of the saves above, or of the selected profile's when there are none; the originals do not change.</small></div>
+          <label class="switch"><input type="checkbox" id="new-unlocked" aria-label="Everything unlocked"><i></i></label>
+        </div>
         <div class="line"><button class="btn primary" id="create-profile" disabled>Create the profile</button></div>
       </div>
       <div class="set">
@@ -815,10 +820,12 @@ $("stop").addEventListener("click", () => act("stop"));
 $("profile").addEventListener("change", () => act("select", {profile: $("profile").value}));
 $("new-profile").addEventListener("click", () => { unfold("new-fold"); if (!$("new-fold").hidden) $("new-name").focus(); });
 $("create-profile").addEventListener("click", async () => {
-  const saves = $("new-saves").value.trim();
-  if (!await act("new-profile", {name: $("new-name").value, saves})) return;
-  if (saves) toast(t("The saves were copied into the new profile."));
+  const saves = $("new-saves").value.trim(), unlocked = $("new-unlocked").checked;
+  if (!await act("new-profile", {name: $("new-name").value, saves, unlocked: String(unlocked)})) return;
+  if (unlocked) toast(t("Everything is unlocked in the new profile."));
+  else if (saves) toast(t("The saves were copied into the new profile."));
   $("new-name").value = $("new-saves").value = "";
+  $("new-unlocked").checked = false;
   $("create-profile").disabled = true;
   unfold(null);
 });

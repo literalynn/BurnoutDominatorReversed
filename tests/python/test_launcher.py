@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,7 @@ import launcher_settings  # noqa: E402
 import launcher_updates as updates  # noqa: E402
 import launcher_window  # noqa: E402
 import project  # noqa: E402
+import unlock_save  # noqa: E402
 
 SETTINGS = """# Burnout Dominator Reversed settings.
 
@@ -186,6 +188,49 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 app.new_profile("Broken", str(temp / "nowhere"))
             self.assertEqual(app.profiles(), ["Default", "Imported"])
+
+    def test_a_new_profile_can_have_everything_unlocked(self):
+        def progress(save: bytes, slot: int) -> tuple:
+            at = unlock_save.SLOTS[slot] + unlock_save.PROGRESS
+            return struct.unpack_from("<I", save, at)[0], save[at + 4:at + 92], save[at + 0x103:at + 0x106], save[at + 0x108:at + 0x10C], \
+                save[at + 0x15C:at + 0x164], struct.unpack_from("<50Q", save, at + 0x3700)
+        self.assertEqual(unlock_save.track_id("RK_25_V1"), 0xB21CBE5B6B9D4000)  # as in the game's memory
+        # A file with a profile in its first and third places, the first with two awards and a track already met.
+        met = unlock_save.track_id("RK_04_V2")
+        save = bytearray(unlock_save.HEADER[1])
+        struct.pack_into("<4I", save, 0, *unlock_save.HEADER)
+        for slot in (0, 2):
+            struct.pack_into("<I", save, unlock_save.SLOTS[slot], 0x2F)
+        struct.pack_into("<Q", save, unlock_save.SLOTS[0] + unlock_save.PROGRESS + 0x128, 0b11)
+        struct.pack_into("<Q", save, unlock_save.SLOTS[0] + unlock_save.PROGRESS + 0x3700, met)
+        with self.assertRaises(ValueError):
+            unlock_save.unlock(bytes(save))  # its checksums are wrong
+        for at, start, end in ((0x10, 0x1C, 0xDC), (0x14, 0xDC, None), (0x18, 0, 0x18)):
+            struct.pack_into("<I", save, at, unlock_save.checksum(save[start:end]))
+        with tempfile.TemporaryDirectory() as temp:
+            app = launcher.Launcher("token")
+            app.local = Path(temp) / "local"
+            app.local.mkdir()
+            with self.assertRaisesRegex(ValueError, "no save of the game"):
+                app.new_profile("Too soon", "", True)
+            card = app.local / "saves" / "BESLES-54627-BD"
+            card.mkdir(parents=True)
+            (app.local / "states").mkdir()
+            (card / "icon.sys").write_bytes(b"icon")
+            (card / card.name).write_bytes(save)
+            app.command("new-profile", {"name": "All", "saves": "", "unlocked": "true"})
+            self.assertEqual(app.profiles(), ["Default", "All"])
+            self.assertEqual((card / card.name).read_bytes(), save)  # the player's own is as it was
+            self.assertFalse((app.local / "profiles" / "All" / "states").exists())
+            made = (app.local / "profiles" / "All" / "saves" / card.name / card.name).read_bytes()
+        self.assertTrue(unlock_save.is_save(made))
+        for slot, points in ((0, 7540), (2, 7500)):
+            self.assertEqual(struct.unpack_from("<I", made, unlock_save.SLOTS[slot] + 0x38F8)[0], unlock_save.slot_sum(made, unlock_save.SLOTS[slot]))
+            total, events, shown, cars, tracks, ids = progress(made, slot)
+            self.assertEqual((total, events, shown, cars, tracks), (points, b"\x06" * 88, bytes((75, 88, 88)), b"\xff\xff\xff\x3f", b"\xff\xff\xff" + bytes(5)))
+            self.assertEqual(set(ids), {0, *map(unlock_save.track_id, unlock_save.TRACKS)})
+        self.assertEqual(progress(made, 0)[5][0], met)  # the list keeps its order
+        self.assertEqual(made[unlock_save.SLOTS[1]:unlock_save.SLOTS[2]], bytes(unlock_save.SLOT_SIZE))  # no profile there
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_update_check_reads_a_real_git_remote(self):

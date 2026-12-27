@@ -111,7 +111,7 @@ Linux is built automatically for every change and played by contributors, but te
 | **Updates** | New versions and what they change. |
 | **Console** | What the installation and the game print, for when something goes wrong. |
 
-A **save profile** has its own memory card and save states. **+** creates one, empty or with a copy of saves you already have. **Free up disk space** deletes the build files (1 to 5 GB): the game still plays, but the next update builds it all again.
+A **save profile** has its own memory card and save states. **+** creates one, empty or with a copy of saves you already have. *Everything unlocked* opens all the cars, tracks and events in that copy, with their gold medals; it needs a profile the game has saved once. **Free up disk space** deletes the build files (1 to 5 GB): the game still plays, but the next update builds it all again.
 
 Closing the launcher does not stop the game.
 
