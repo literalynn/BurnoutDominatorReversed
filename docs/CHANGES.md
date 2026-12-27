@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Blending that copies the source is not blended (December 27, 2026)
+
+- `gs_interface.cpp` (`blend_copies_source`). Burnout draws most of its 3D with the blend (Cs - Cd) * 0x80 / 128 + Cd, and some with (0 - 0) * C / 128 + Cs. The ubershader has whole numbers in Cs and Cd, so both give Cs to the bit. Such primitives already counted as opaque; their state no longer asks for blending either, so the shader skips it. AA1 keeps it, since it changes what the blend bit means.
+- In a 2560x1440 window at 16 samples with high resolution on an RTX 5090, medians of paired runs: 3.5% less time a frame on the first race, 1.6% on the glacier. On a 2-CU Radeon iGPU, 8.07 s instead of 8.17 for 600 VBlanks.
+- Every picture of six scenes at 1 and 16 samples on the RTX 5090, and of two on the Radeon, is identical apart from the end of each run.
+
 ## The compute queue: GPU time counted once, scan-out after an upload (December 27, 2026)
 
 - `gs_renderer.cpp/.hpp`, `gs_interface.cpp/.hpp`, `gs_parallel_backend.cpp`. `adaptive_resolution` and the unlimited frame rate took the GPU's busy time as the sum of its passes. Since the preparation runs on the compute queue while the previous submission is shaded, that counted the overlap twice: 84.7% where 81.5% of the second was busy, in a race at 16 samples on an RTX 5090. The time is now that of the union of the passes (`get_gpu_busy_time`).

@@ -1122,6 +1122,15 @@ uint32_t GSInterface::find_or_place_unique_state_vector(const StateVector &state
 	return state_index;
 }
 
+// [Burnout] Whether blending gives the source: (Cs - Cd) * FIX / 128 + Cd with FIX 0x80, which Burnout draws most of its
+// 3D with, or (0 - 0) * C / 128 + Cs. The ubershader has whole numbers in Cs and Cd: the result is Cs to the bit.
+static bool blend_copies_source(const ALPHABits &alpha)
+{
+	return (alpha.A == BLEND_RGB_SOURCE && alpha.B == BLEND_RGB_DEST && alpha.C == BLEND_ALPHA_FIX && alpha.FIX == 0x80 &&
+	        alpha.D == BLEND_RGB_DEST) ||
+	       (alpha.A == alpha.B && alpha.D == BLEND_RGB_SOURCE);
+}
+
 uint32_t GSInterface::drawing_kick_update_state_vector()
 {
 	if (!get_and_clear_dirty_flag(STATE_DIRTY_STATE_BIT))
@@ -1159,7 +1168,7 @@ uint32_t GSInterface::drawing_kick_update_state_vector()
 	state.blend_mode |= ctx.test.desc.DATM ? BLEND_MODE_DATM_BIT : 0;
 
 	// Enabling AA1 seems to imply alpha blending?
-	if (prim.desc.ABE || prim.desc.AA1)
+	if ((prim.desc.ABE && !blend_copies_source(ctx.alpha.desc)) || prim.desc.AA1)
 	{
 		state.blend_mode |= ctx.alpha.desc.A << BLEND_MODE_A_MODE_OFFSET;
 		state.blend_mode |= ctx.alpha.desc.B << BLEND_MODE_B_MODE_OFFSET;
@@ -1167,7 +1176,7 @@ uint32_t GSInterface::drawing_kick_update_state_vector()
 		state.blend_mode |= ctx.alpha.desc.D << BLEND_MODE_D_MODE_OFFSET;
 	}
 
-	if (prim.desc.ABE)
+	if (prim.desc.ABE && (prim.desc.AA1 || !blend_copies_source(ctx.alpha.desc)))
 	{
 		state.blend_mode |= BLEND_MODE_ABE_BIT;
 		state.blend_mode |= registers.pabe.desc.PABE ? BLEND_MODE_PABE_BIT : 0;
@@ -2014,15 +2023,13 @@ void GSInterface::drawing_kick_update_state(FBFeedbackMode feedback_mode, const 
 
 	bool color_write_needs_previous_pixels = false;
 
-	// [Burnout] Burnout draws most of its 3D with the blend (Cs - Cd) * FIX / 128 + Cd and FIX 0x80, which
-	// the ubershader computes as floor(Cs - Cd) + Cd = floor(Cs) whatever the integer Cd: such
-	// primitives are opaque, so a layer hidden by a later one is no longer shaded. Only when they test
-	// and write Z: their tiles are super-sampled then with or without the opaque bit (binning.comp).
+	// [Burnout] Primitives whose blending copies the source are opaque, so a layer hidden by a later one is no longer
+	// shaded. Only when they test and write Z: their tiles are super-sampled then with or without the opaque bit
+	// (binning.comp).
 	// AA1 implies alpha-blending of some sort.
 	const uint32_t bdr_z_test_write = (1u << STATE_BIT_Z_TEST) | (1u << STATE_BIT_Z_WRITE);
 	const bool bdr_blend_copies_source = !prim.desc.AA1 && (p.state & bdr_z_test_write) == bdr_z_test_write &&
-		ctx.alpha.desc.A == BLEND_RGB_SOURCE && ctx.alpha.desc.B == BLEND_RGB_DEST &&
-		ctx.alpha.desc.C == BLEND_ALPHA_FIX && ctx.alpha.desc.FIX == 0x80 && ctx.alpha.desc.D == BLEND_RGB_DEST;
+		blend_copies_source(ctx.alpha.desc);
 	if ((prim.desc.ABE || prim.desc.AA1) && !bdr_blend_copies_source)
 	{
 		// If any of the blend factors use dst color, it's not opaque.
