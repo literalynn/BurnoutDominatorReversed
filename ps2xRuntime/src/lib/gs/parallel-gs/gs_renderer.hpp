@@ -332,6 +332,7 @@ public:
 	FlushStats consume_flush_stats();
 
 	double get_accumulated_timestamps(TimestampType type) const;
+	double get_gpu_busy_time() const; // [Burnout] seconds a queue at least was in a timed pass
 	void set_enable_timestamps(bool enable);
 
 	void invalidate_super_sampling_state(uint32_t sampling_rate_x_log2, uint32_t sampling_rate_y_log2);
@@ -556,6 +557,8 @@ private:
 	};
 	std::vector<Timestamp> timestamps;
 	void log_timestamps();
+	double gpu_busy_time = 0.0;
+	uint64_t gpu_busy_until = 0; // device ticks
 	double timestamp_total_time[int(TimestampType::Count)] = {};
 
 	FlushStats stats = {}, total_stats = {};

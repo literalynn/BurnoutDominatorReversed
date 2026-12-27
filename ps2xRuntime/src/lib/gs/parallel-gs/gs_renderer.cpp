@@ -1646,6 +1646,24 @@ void GSRenderer::log_timestamps()
 				itr->ts_start->get_timestamp_ticks(), itr->ts_end->get_timestamp_ticks());
 		timestamp_total_time[int(itr->type)] += t;
 	}
+
+	// [Burnout] The compute queue prepares a submission while the graphics queue shades the previous one: the time both
+	// are busy counts once.
+	const auto seconds = [this](uint64_t from, uint64_t to) { return device->convert_device_timestamp_delta(from, to); };
+	std::sort(timestamps.begin(), itr, [&](const Timestamp &a, const Timestamp &b) {
+		return seconds(a.ts_start->get_timestamp_ticks(), b.ts_start->get_timestamp_ticks()) > 0.0;
+	});
+	for (auto pass = timestamps.begin(); pass != itr; ++pass)
+	{
+		const uint64_t start = pass->ts_start->get_timestamp_ticks(), end = pass->ts_end->get_timestamp_ticks();
+		if (gpu_busy_until == 0 || seconds(gpu_busy_until, start) > 0.0)
+			gpu_busy_until = start;
+		if (const double t = seconds(gpu_busy_until, end); t > 0.0)
+		{
+			gpu_busy_time += t;
+			gpu_busy_until = end;
+		}
+	}
 	timestamps.erase(timestamps.begin(), itr);
 }
 
@@ -1659,6 +1677,13 @@ FlushStats GSRenderer::consume_flush_stats()
 void GSRenderer::set_enable_timestamps(bool enable)
 {
 	defer([this, enable]() { enable_timestamps = enable; });
+}
+
+double GSRenderer::get_gpu_busy_time() const
+{
+	double value = 0.0;
+	const_cast<GSRenderer *>(this)->run_sync([&]() { value = gpu_busy_time; });
+	return value;
 }
 
 double GSRenderer::get_accumulated_timestamps(TimestampType type) const
@@ -5047,6 +5072,11 @@ ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInf
 		cpu_start_ts = device->write_calibrated_timestamp();
 
 	cmd.begin_region("vsync");
+
+	// [Burnout] The scan-out reads VRAM in fragment shaders. After a render pass a barrier made its writes visible there;
+	// without one since the last upload or copy (a loaded save state), nothing did.
+	cmd.barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+	            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 
 	auto image_info = Vulkan::ImageCreateInfo::immutable_2d_image(1, 1, VK_FORMAT_R8G8B8A8_UNORM);
 	image_info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;

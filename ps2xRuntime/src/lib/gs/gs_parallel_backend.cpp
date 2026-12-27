@@ -436,10 +436,7 @@ namespace parallel_backend
                 const double n = value ? std::atof(value) : 0.0;
                 return n > 0.0 ? n : 1.0;
             }();
-            double total = 0.0;
-            for (int type = 0; type < int(ParallelGS::TimestampType::Count); ++type)
-                total += gs.get_accumulated_timestamps(ParallelGS::TimestampType(type));
-            return total * scale;
+            return gs.get_gpu_busy_time() * scale;
         }
 
         // The player's resolution, or with adaptive_resolution a step below it while the GPU cannot

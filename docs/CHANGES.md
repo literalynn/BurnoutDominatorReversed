@@ -2,6 +2,11 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The compute queue: GPU time counted once, scan-out after an upload (December 27, 2026)
+
+- `gs_renderer.cpp/.hpp`, `gs_interface.cpp/.hpp`, `gs_parallel_backend.cpp`. `adaptive_resolution` and the unlimited frame rate took the GPU's busy time as the sum of its passes. Since the preparation runs on the compute queue while the previous submission is shaded, that counted the overlap twice: 84.7% where 81.5% of the second was busy, in a race at 16 samples on an RTX 5090. The time is now that of the union of the passes (`get_gpu_busy_time`).
+- `rt_vsync` starts with a barrier from compute writes to fragment reads. The wait on the transfer queue names compute shaders only since that change, and the barrier after a render pass covers the scan-out; a picture shown after an upload without any drawing, as when a save state is loaded, had neither.
+
 ## VK_EXT_descriptor_heap only on Windows (December 27, 2026)
 
 - `gs_parallel_backend.cpp`. With Mesa 26.2.8 in Freedesktop's SDK 25.08, on its software driver, the accurate engine crashed inside the driver's compiled shaders within seconds in six runs of six with this extension, and in none of three without it. Mesa's lowering of descriptor heaps is shared by its drivers, AMD's included, which turns the extension on by default since 26.2: not tried on such a card. The device is now created without it outside Windows, NVIDIA's included, and paraLLEl-GS falls back on `VK_EXT_descriptor_buffer`.

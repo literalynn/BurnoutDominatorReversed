@@ -310,6 +310,7 @@ public:
 
 	FlushStats consume_flush_stats();
 	double get_accumulated_timestamps(TimestampType type) const;
+	double get_gpu_busy_time() const;
 
 	void read_transfer_fifo(void *data, uint32_t num_128b_words);
 

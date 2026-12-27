@@ -5127,6 +5127,11 @@ FlushStats GSInterface::consume_flush_stats()
 	return renderer.consume_flush_stats();
 }
 
+double GSInterface::get_gpu_busy_time() const
+{
+	return renderer.get_gpu_busy_time();
+}
+
 double GSInterface::get_accumulated_timestamps(TimestampType type) const
 {
 	return renderer.get_accumulated_timestamps(type);
