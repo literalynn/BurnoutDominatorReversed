@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## paraLLEl-GS prepares a submission on the compute queue (December 27, 2026)
+
+- `ps2xRuntime/src/lib/gs/parallel-gs/gs_renderer.cpp`. A submission first prepares its primitives (clears, triangle setup, single-sample heuristic, texture analysis, binning), then shades them. A race's largest pass ends with a few crowded tiles, and the rest of the card waited for them before it started the next submission's preparation, which reads and writes only buffers of its own. The preparation now goes to the compute queue where the device has one apart from the graphics queue (`preparation_queue`), and runs meanwhile; the shading waits for it with a semaphore. Upstream had tried it and left it out.
+- Same frames of a race in a 2560x1440 window on an RTX 5090: 2.37 ms a frame instead of 2.52 at 16 samples with high resolution, 0.96 instead of 0.99 at 1. On a 2-CU Radeon iGPU 600 VBlanks take 8.72 s instead of 9.04.
+- Every picture of six scenes at 1 and 16 samples on the RTX 5090, and of two on the Radeon, is identical apart from the end of each run.
+
 ## paraLLEl-GS's binning shares the crowded tiles between all its threads (December 27, 2026)
 
 - `ps2xRuntime/src/lib/gs/shaders/pgs_binning.comp` (new, upstream's `binning.comp` with another hierarchical path), `pgs_binning.spv.h`, `pgs_triangle_setup.spv.h`, `tools/pgs_shader.py`, `gs_renderer.cpp`. A race draws most of its scene in one pass of 28,000 to 50,000 primitives, and the player's car puts thousands of them in one tile. Each of a workgroup's 16 subgroups binned its own tile, 32 primitives at a time, each read waiting for the one before, so the whole card waited for the car's tile. Triangle setup now also writes the box round every 64 primitives, before their own packed boxes. Binning skips the 64 whose box misses its area, takes the others 4,096 at a time, tests each against the tiles its box meets with all the workgroup's threads, and marks it in a bit mask a tile; then each subgroup writes its tile's list from the mask, in order. The lists are the same.

@@ -44,6 +44,16 @@ static constexpr unsigned BindingPrimitiveBoxes = 23;
 // [Burnout] Layers of a super-sampled texture one upload invocation writes (UPLOAD_LAYERS in tools/pgs_shader.py).
 static constexpr uint32_t UploadLayersPerInvocation = 5;
 
+// [Burnout] The queue that prepares a submission's primitives (clears, triangle setup, heuristic, texture analysis,
+// binning): the compute queue where the device has one apart. A race's largest pass ends with a few crowded tiles
+// while the rest of the GPU idles, and the next submission's preparation only needs its own buffers: it runs meanwhile.
+static Vulkan::CommandBuffer::Type preparation_queue(const Vulkan::Device &device)
+{
+	const auto &queues = device.get_queue_info().queues;
+	return queues[Vulkan::QUEUE_INDEX_COMPUTE] != queues[Vulkan::QUEUE_INDEX_GRAPHICS] ?
+	       Vulkan::CommandBuffer::Type::AsyncCompute : Vulkan::CommandBuffer::Type::Generic;
+}
+
 static const Vulkan::ResourceLayout *with_primitive_boxes(Vulkan::Program *program, Vulkan::ResourceLayout &layout)
 {
 	layout = program->get_shader(Vulkan::ShaderStage::Compute)->get_layout();
@@ -1456,10 +1466,22 @@ void GSRenderer::rt_flush_submit(SubmitTask &task, uint64_t value)
 		Vulkan::Semaphore sem;
 		async_transfer_cmd->end_region();
 		device->submit(async_transfer_cmd, nullptr, 1, &sem);
-		device->add_wait_semaphore(Vulkan::CommandBuffer::Type::Generic, std::move(sem),
-		                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, true);
+		device->add_wait_semaphore(clear_cmd ? preparation_queue(*device) : Vulkan::CommandBuffer::Type::Generic, std::move(sem),
+		                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, true);
 	}
 
+	// [Burnout] The last one of the preparation lets the direct commands go, which wait for the transfers through it.
+	auto submit_preparation = [this](Vulkan::CommandBufferHandle &cmd, bool last) {
+		if (!last || cmd->get_command_buffer_type() == Vulkan::CommandBuffer::Type::Generic)
+		{
+			device->submit(cmd);
+			return;
+		}
+		Vulkan::Semaphore sem;
+		device->submit(cmd, nullptr, 1, &sem);
+		device->add_wait_semaphore(Vulkan::CommandBuffer::Type::Generic, std::move(sem),
+		                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, true);
+	};
 	if (clear_cmd)
 	{
 		clear_cmd->barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -1468,7 +1490,7 @@ void GSRenderer::rt_flush_submit(SubmitTask &task, uint64_t value)
 		                   VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
 
 		clear_cmd->end_region();
-		device->submit(clear_cmd);
+		submit_preparation(clear_cmd, !binning_cmd);
 	}
 
 	if (triangle_setup_cmd)
@@ -1493,7 +1515,7 @@ void GSRenderer::rt_flush_submit(SubmitTask &task, uint64_t value)
 		binning_cmd->barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
 		                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
 		                     VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-		device->submit(binning_cmd);
+		submit_preparation(binning_cmd, true);
 	}
 
 	if (direct_cmd)
@@ -3736,9 +3758,8 @@ PrimitiveAttribute *GSRenderer::get_reserved_primitive_attributes() const
 
 void GSRenderer::ensure_clear_cmd()
 {
-	// Attempted async compute here for binning, etc, but it's not very useful in practice.
 	bool first_clear_cmd = !clear_cmd;
-	ensure_command_buffer(clear_cmd, Vulkan::CommandBuffer::Type::Generic);
+	ensure_command_buffer(clear_cmd, preparation_queue(*device));
 	if (first_clear_cmd)
 		clear_cmd->begin_region("clear-memory");
 }
@@ -3814,19 +3835,19 @@ void GSRenderer::rt_flush_rendering(const RenderPass &rp)
 
 	ensure_clear_cmd();
 
-	ensure_command_buffer(triangle_setup_cmd, Vulkan::CommandBuffer::Type::Generic);
+	ensure_command_buffer(triangle_setup_cmd, preparation_queue(*device));
 	bool needs_single_sample_heuristic = false;
 	for (uint32_t i = 0; i < rp.num_instances; i++)
 	{
 		if (rp.instances[i].sampling_rate_y_log2 != 0)
 		{
-			ensure_command_buffer(heuristic_cmd, Vulkan::CommandBuffer::Type::Generic);
+			ensure_command_buffer(heuristic_cmd, preparation_queue(*device));
 			needs_single_sample_heuristic = true;
 			break;
 		}
 	}
 
-	ensure_command_buffer(binning_cmd, Vulkan::CommandBuffer::Type::Generic);
+	ensure_command_buffer(binning_cmd, preparation_queue(*device));
 	ensure_command_buffer(direct_cmd, Vulkan::CommandBuffer::Type::Generic);
 	auto &cmd = *direct_cmd;
 
