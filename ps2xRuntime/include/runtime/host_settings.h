@@ -36,6 +36,7 @@ namespace ps2x
         int detailDistance = 100;    // where cars and scenery change to simpler models, in percent: 100 (original), 200 or 400
         bool bloom = true;           // the glow around bright parts of the picture
         bool motionBlur = true;      // the picture's edges blurred at speed
+        bool directDisplay = true;   // Vulkan shows the frames itself (runtime/direct_display.h); false: the window's OpenGL
         bool smoothCrashes = true;   // crashes at the race's frame rate; false: half of it, as on a console
         bool gsThread = true;        // VIF1, VU1 and GS submission on a second thread
         bool fastLoading = true;     // run faster than real time while the game is silent and idle

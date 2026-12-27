@@ -11,9 +11,9 @@
 
 namespace gs_vulkan
 {
-    // Before the Vulkan instance is made. Our device presents nothing (the window draws with OpenGL), so the overlay
-    // and capture layers installed for every program (OBS, Medal, Steam, ReShade...) have nothing to show here, and one
-    // of them crashed in the first render pass (issue #19). The loader leaves them out of this process, but for the GPU
+    // Before the Vulkan instance is made. One of the overlay and capture layers installed for every program (OBS, Medal,
+    // Steam, ReShade...) crashed in the first render pass (issue #19), and these programs know the window by its OpenGL,
+    // which shows the frames when they are there (direct_display.cpp). The loader leaves them out of this process, but for the GPU
     // drivers' own (NVIDIA's and AMD's choose the GPU on laptops), unless the player set these.
     inline void leaveOutOverlayLayers()
     {

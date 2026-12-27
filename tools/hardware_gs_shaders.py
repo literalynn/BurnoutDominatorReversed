@@ -1,5 +1,5 @@
-"""Compiles the hardware GS renderer's shaders (ps2xRuntime/src/lib/gs/hardware/shaders) into the SPIR-V headers
-beside them. The headers are committed, so building the game does not need glslang.
+"""Compiles the hardware GS renderer's shaders (ps2xRuntime/src/lib/gs/hardware/shaders) and those of the frame
+Vulkan shows (ps2xRuntime/src/lib/shaders) into the SPIR-V headers beside them. The headers are committed, so building the game does not need glslang.
 
 usage: python tools/hardware_gs_shaders.py --glslang <glslangValidator> [--check]
 
@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-SHADERS = pathlib.Path(__file__).resolve().parent.parent / "ps2xRuntime" / "src" / "lib" / "gs" / "hardware" / "shaders"
+LIB = pathlib.Path(__file__).resolve().parent.parent / "ps2xRuntime" / "src" / "lib"
 
 # Header (and array spirv_<name>): source and defines.
 VARIANTS = {
@@ -30,7 +30,14 @@ VARIANTS = {
     "patch_comp": ("patch.comp",),
     "shuffle_comp": ("shuffle.comp",),
     "depth_load_frag": ("depth_load.frag",),
+    "display_vert": ("display.vert",),
+    "display_picture_frag": ("display_picture.frag",),
+    "display_fxaa_frag": ("display_fxaa.frag",),
 }
+
+
+def folder(name: str) -> pathlib.Path:
+    return LIB / "shaders" if name.startswith("display_") else LIB / "gs" / "hardware" / "shaders"
 
 
 def compile_variant(glslang: pathlib.Path, name: str, out: pathlib.Path) -> bytes:
@@ -38,7 +45,7 @@ def compile_variant(glslang: pathlib.Path, name: str, out: pathlib.Path) -> byte
     header = out / f"{name}.spv.h"
     # The generator's comment names its version: left out, so that another glslang's equal code compares equal.
     subprocess.run([glslang, "-V", "--target-env", "vulkan1.1", *defines, "--vn", f"spirv_{name}", "-o", header,
-                    SHADERS / source], check=True, stdout=subprocess.DEVNULL)
+                    folder(name) / source], check=True, stdout=subprocess.DEVNULL)
     lines = [line.rstrip() for line in header.read_text(encoding="utf-8").splitlines() if not line.strip().startswith("//")]
     return ("\n".join([f"// From {source}: tools/hardware_gs_shaders.py", *lines]) + "\n").encode()
 
@@ -52,7 +59,7 @@ def main() -> int:
         headers = dict(zip(VARIANTS, pool.map(lambda name: compile_variant(args.glslang, name, pathlib.Path(work)), VARIANTS)))
     stale = []
     for name, data in headers.items():
-        path = SHADERS / f"{name}.spv.h"
+        path = folder(name) / f"{name}.spv.h"
         if not path.exists() or path.read_bytes().replace(b"\r\n", b"\n") != data:
             stale.append(path.name)
             if not args.check:

@@ -1761,7 +1761,13 @@ namespace
         drawText(detail, {(l.width - textWidth(detail, small)) / 2.0f, 77.0f * l.unit}, small, WHITE);
     }
 
-    void drawFps(uint64_t framesShown)
+    struct Counter
+    {
+        std::string text;
+        int font, width, height;
+        Color color;
+    };
+    Counter fpsCounter(uint64_t framesShown)
     {
         static Clock::time_point start = Clock::now();
         static uint64_t startFrames = framesShown;
@@ -1777,8 +1783,14 @@ namespace
         const int font = std::clamp(GetScreenHeight() / 36, 12, 28);
         const bool paused = ps2x::emulationPaused();
         const std::string text = paused ? "Paused" : std::to_string(fps) + " FPS";
-        DrawRectangle(font / 2, font / 2, MeasureText(text.c_str(), font) + font, font * 3 / 2, Fade(BLACK, 0.6f));
-        DrawText(text.c_str(), font, font * 3 / 4, font, paused || fps >= 48 ? GREEN : fps >= 30 ? YELLOW : RED);
+        return {text, font, MeasureText(text.c_str(), font) + font, font * 3 / 2, paused || fps >= 48 ? GREEN : fps >= 30 ? YELLOW : RED};
+    }
+
+    void drawFps(uint64_t framesShown)
+    {
+        const Counter c = fpsCounter(framesShown);
+        DrawRectangle(c.font / 2, c.font / 2, c.width, c.height, Fade(BLACK, 0.6f));
+        DrawText(c.text.c_str(), c.font, c.font * 3 / 4, c.font, c.color);
     }
 }
 
@@ -1959,6 +1971,33 @@ namespace ps2x
     bool settingsMenuCapturesInput()
     {
         return g_captures.load(std::memory_order_acquire);
+    }
+
+    OverlayLook settingsOverlayLook(uint64_t framesShown)
+    {
+        OverlayLook look{{}, g_menu.open || g_quitQuestion || g_waitingForSave, GetScreenWidth(), GetScreenHeight()};
+        bool notice = false;
+        {
+            std::lock_guard lock(g_noticeMutex);
+            if (Clock::now() < g_noticeEnd)
+            {
+                look.text = "notice " + g_noticeText;
+                notice = true;
+            }
+        }
+        if (hostSettings().showFps)
+        {
+            const Counter c = fpsCounter(framesShown);
+            look.text += "counter " + c.text;
+            if (!look.moving && !notice)
+            {
+                look.width = c.width + c.font;
+                look.height = c.height + c.font;
+            }
+        }
+        if (look.moving)
+            look.text += "menu";
+        return look;
     }
 
     void drawSettingsOverlay(uint64_t framesShown)

@@ -21,4 +21,5 @@ bool videoSkipping();
 // Window thread: "Hold START to skip" while a video plays, how long Start has been held, or
 // "Skipping video".
 void drawVideoSkipHint();
+bool videoSkipHintShown();
 }

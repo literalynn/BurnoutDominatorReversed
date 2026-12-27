@@ -174,6 +174,8 @@
     "Waits for the monitor: no tearing.": "Wartet auf den Bildschirm: kein Bildreißen.",
     "Display limit": "Anzeigelimit",
     "The most frames a second the window shows. 0: no limit.": "Höchstzahl der Bilder pro Sekunde, die das Fenster zeigt. 0: kein Limit.",
+    "Direct display": "Direkte Anzeige",
+    "Vulkan shows the picture itself: more frames a second. Turn it off if a recording program or an overlay does not see the game. A change applies from the game's next start.": "Vulkan zeigt das Bild selbst an: mehr Bilder pro Sekunde. Schalten Sie es aus, wenn ein Aufnahmeprogramm oder ein Overlay das Spiel nicht sieht. Eine Änderung gilt ab dem nächsten Start des Spiels.",
     "Frame counter": "Bildzähler",
     "Frames a second, in the window's corner.": "Bilder pro Sekunde, in der Ecke des Fensters.",
     "Sound and language": "Ton und Sprache",

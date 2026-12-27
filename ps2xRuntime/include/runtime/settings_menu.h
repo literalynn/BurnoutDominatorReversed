@@ -33,6 +33,16 @@ bool settingsMenuCapturesInput();
 // Draws the FPS counter and the menu over the frame. framesShown counts the game frames the
 // window has shown so far.
 void drawSettingsOverlay(uint64_t framesShown);
+// What drawSettingsOverlay would draw now, for a window that keeps the drawing until it changes: nothing (empty), or
+// another text for each different look. `moving`: it changes all the time (the menu). Only the counter, in the window's
+// top left corner, takes less than the whole window: width x height pixels.
+struct OverlayLook
+{
+    std::string text;
+    bool moving = false;
+    int width = 0, height = 0;
+};
+OverlayLook settingsOverlayLook(uint64_t framesShown);
 // A short notice in the bottom right corner in the menu's style, with an orange bar filled to
 // progress (0..1, 0 = none). Window thread.
 void drawCornerNotice(const std::string &text, float progress);

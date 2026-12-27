@@ -18,6 +18,7 @@
 #include "gs_interface.hpp"
 #include "context.hpp"
 #include "device.hpp"
+#include "runtime/direct_display.h" // after the Vulkan headers: the backend's side too
 #include "thread_id.hpp"
 #include <algorithm>
 #include <array>
@@ -111,9 +112,11 @@ namespace parallel_backend
         }
     }
 
-    // A Vulkan instance and device of our own, without a window or swapchain.
+    // A Vulkan instance and device of our own, which can show images in a window (runtime/direct_display.h) where the
+    // driver allows it.
     struct VulkanDevice
     {
+        bool presents = false;
         Vulkan::Context context;
         Vulkan::Device device;
 
@@ -132,7 +135,12 @@ namespace parallel_backend
             // game crashed within seconds on Mesa 26.2's software driver (docs/CHANGES.md).
             flags |= Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_HEAP_BIT;
 #endif
-            if (!context.init_instance_and_device(nullptr, 0, nullptr, 0, flags))
+#ifdef _WIN32
+            const char *const window[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+            const char *const swapchain[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+            presents = ps2x::hostSettings().directDisplay && context.init_instance_and_device(window, 2, swapchain, 1, flags);
+#endif
+            if (!presents && !context.init_instance_and_device(nullptr, 0, nullptr, 0, flags))
                 throw std::runtime_error("Vulkan instance or device initialization failed");
             device.set_context(context);
             // paraLLEl-GS moves to the next frame context at every submission, and FINISH
@@ -509,6 +517,15 @@ namespace parallel_backend
             shareFrames = features.supports_external && features.vk11_props.deviceLUIDValid;
             if (shareFrames)
                 ps2x::shared_frames::setDeviceLuid(features.vk11_props.deviceLUID);
+            if (vulkan.presents)
+            {
+                const auto type = vulkan.device.get_physical_queue_type(Vulkan::CommandBuffer::Type::Generic);
+                const auto &queues = vulkan.device.get_queue_info();
+                ps2x::direct_display::setDevice({vulkan.context.get_instance(), vulkan.context.get_gpu(), vulkan.context.get_device(),
+                                                 queues.queues[type], queues.family_indices[type],
+                                                 [](void *device) { static_cast<Vulkan::Device *>(device)->external_queue_lock(); },
+                                                 [](void *device) { static_cast<Vulkan::Device *>(device)->external_queue_unlock(); }, &vulkan.device});
+            }
         }
 
         ~ParallelBackend() override
@@ -516,6 +533,7 @@ namespace parallel_backend
             Lock lock(mutex);
             gs.flush();
             gs.finish_render_thread();
+            ps2x::direct_display::clearDevice();
             vulkan.device.wait_idle();
         }
 
@@ -732,19 +750,28 @@ namespace parallel_backend
                     std::fclose(file);
                 }
             }
-            const bool share = shareFrames && ps2x::shared_frames::inUse();
+            const bool direct = ps2x::direct_display::inUse();
+            const bool share = !direct && shareFrames && ps2x::shared_frames::inUse();
+            if (direct)
+            {
+                info.dst_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                info.dst_stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                info.dst_access = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            }
             const unsigned submitted = readbackIndex;
             Readback &current = readbacks[submitted], &previous = readbacks[submitted ^ 1u];
             readbackIndex ^= 1u;
             auto recorded = std::make_shared<std::promise<void>>();
             current.recorded = recorded->get_future();
-            gs.vsync(info, [this, &current, recorded, share](ParallelGS::ScanoutResult &&scanout) {
+            gs.vsync(info, [this, &current, recorded, share, direct](ParallelGS::ScanoutResult &&scanout) {
                 current.buffer.reset(); // the frame before last's here, free unless a frame holds it
                 current.fence = {};
                 current.width = current.height = 0;
                 if (scanout.image && scanout.image->get_format() == VK_FORMAT_R8G8B8A8_UNORM)
                 {
-                    if (const int slot = share ? ps2x::shared_frames::beginFrame() : -1; slot >= 0)
+                    if (direct)
+                        showDirectly(std::move(scanout.image), current);
+                    else if (const int slot = share ? ps2x::shared_frames::beginFrame() : -1; slot >= 0)
                         presentShared(slot, *scanout.image, current);
                     else
                         startReadback(*scanout.image, current);
@@ -755,8 +782,9 @@ namespace parallel_backend
                 printGpuTimes();
 
             current.pending = true;
-            // A shared frame shows itself: waiting for the one before keeps the game within a frame of the GPU.
-            if (share || ps2x::vblankRate() != 0u)
+            // Neither a shared frame nor one shown directly is read back: waiting for the one before keeps the game within
+            // a frame of the GPU.
+            if (direct || share || ps2x::vblankRate() != 0u)
             {
                 // No frame the first time at this rate: the frontend keeps the one it shows.
                 if (!previous.pending)
@@ -764,7 +792,7 @@ namespace parallel_backend
                 previous.pending = false;
                 PresentationFrame frame = readBack(previous);
                 // Read back for want of a free slot: the window may already show the shared frame after it.
-                if (share)
+                if (direct || share)
                     frame.view.reset();
                 return frame;
             }
@@ -847,6 +875,16 @@ namespace parallel_backend
             frame.view = std::shared_ptr<const uint8_t>(ready.buffer, mapped);
             gs_vulkan::printFrameHash(frame);
             return frame;
+        }
+
+        // On paraLLEl-GS's render thread, as presentShared: Vulkan shows the scan-out in the window.
+        void showDirectly(Vulkan::ImageHandle scanout, Readback &readback)
+        {
+            readback.width = scanout->get_width();
+            readback.height = scanout->get_height();
+            vulkan.device.submit_empty(Vulkan::CommandBuffer::Type::Generic, &readback.fence); // hands its commands to the queue
+            auto image = std::make_shared<Vulkan::ImageHandle>(std::move(scanout));
+            ps2x::direct_display::show({(*image)->get_image(), readback.width, readback.height, image});
         }
 
         // The frame stays on the GPU: copied into the slot's image, which the window draws once

@@ -23,6 +23,7 @@
 #include "runtime/host_audio.h"
 #include "runtime/settings_menu.h"
 #include "runtime/post_filter.h"
+#include "runtime/direct_display.h"
 #include "runtime/shared_frames.h"
 #include "runtime/run_marks.h"
 #include "runtime/ee_idle_loops.h"
@@ -477,7 +478,7 @@ static Texture2D UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth,
             outHeight = s_lastHeight;
             return s_shared;
         }
-        Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, MAGENTA);
+        Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLACK);
         EnsureFrameTexture(tex, FB_WIDTH, FB_HEIGHT);
         UpdateTexture(tex, blank.data);
         UnloadImage(blank);
@@ -524,6 +525,49 @@ static Texture2D UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth,
     s_hasUploadedFrame = true;
     s_shared = {};
     return tex;
+}
+
+// Frames Vulkan shows itself (runtime/direct_display.h): how, and what OpenGL would draw over them. That is drawn and read
+// back here only when it changes, once a second for the counter and about 60 times for the open menu.
+static ps2x::direct_display::Look directLook()
+{
+    const ps2x::HostSettings &s = ps2x::hostSettings();
+    return {GetScreenWidth(), GetScreenHeight(), s.aspect == "stretch" ? 0.0f : ps2x::pictureAspect(), s.smoothScaling, s.fxaa, s.vsync, s.fpsLimit};
+}
+
+static void drawDirectOverlay(uint64_t framesShown)
+{
+    static RenderTexture2D target{};
+    static ps2x::OverlayLook drawn;
+    static auto drawnAt = std::chrono::steady_clock::time_point{};
+    ps2x::OverlayLook look = ps2x::settingsOverlayLook(framesShown);
+    if (ps2x::videoSkipHintShown())
+        look = {look.text + "video", true, GetScreenWidth(), GetScreenHeight()};
+    const auto now = std::chrono::steady_clock::now();
+    if (look.moving && drawn.moving ? now - drawnAt < std::chrono::milliseconds(16)
+                                    : look.text == drawn.text && look.width == drawn.width && look.height == drawn.height)
+        return;
+    drawn = look;
+    drawnAt = now;
+    if (look.text.empty() || look.width <= 0 || look.height <= 0)
+        return ps2x::direct_display::setOverlay(nullptr, 0, 0);
+    if (target.texture.width != look.width || target.texture.height != look.height)
+    {
+        UnloadRenderTexture(target);
+        target = LoadRenderTexture(look.width, look.height);
+    }
+    BeginTextureMode(target);
+    ClearBackground(BLANK);
+    // Colours multiplied by alpha over an empty picture.
+    rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD, RL_FUNC_ADD);
+    BeginBlendMode(BLEND_CUSTOM_SEPARATE);
+    ps2x::drawVideoSkipHint();
+    ps2x::drawSettingsOverlay(framesShown);
+    EndBlendMode();
+    EndTextureMode();
+    void *pixels = rlReadTexturePixels(target.texture.id, look.width, look.height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    ps2x::direct_display::setOverlay(static_cast<const uint8_t *>(pixels), look.width, look.height);
+    MemFree(pixels);
 }
 
 PS2Runtime::PS2Runtime()
@@ -2753,17 +2797,20 @@ bool PS2Runtime::dumpPresentationFrame(const std::filesystem::path &file)
         width == 0u || height == 0u ||
         pixels.size() < static_cast<size_t>(width) * height * 4u)
     {
-        // A frame shared with the window stays on the GPU: the one the window shows.
+        // A frame shared with the window, or shown by Vulkan, stays on the GPU: the one the window shows.
         ps2x::shared_frames::ShownFrame shown{};
-        if (!ps2x::shared_frames::shownFrame(shown))
+        if (ps2x::shared_frames::shownFrame(shown))
+        {
+            width = shown.width;
+            height = shown.height;
+            auto *data = static_cast<uint8_t *>(rlReadTexturePixels(shown.texture, int(width), int(height), PIXELFORMAT_UNCOMPRESSED_R8G8B8A8));
+            if (!data)
+                return false;
+            pixels.assign(data, data + static_cast<size_t>(width) * height * 4u);
+            MemFree(data);
+        }
+        else if (!ps2x::direct_display::readFrame(pixels, width, height))
             return false;
-        width = shown.width;
-        height = shown.height;
-        auto *data = static_cast<uint8_t *>(rlReadTexturePixels(shown.texture, int(width), int(height), PIXELFORMAT_UNCOMPRESSED_R8G8B8A8));
-        if (!data)
-            return false;
-        pixels.assign(data, data + static_cast<size_t>(width) * height * 4u);
-        MemFree(data);
     }
     // PS2 framebuffer alpha is not display opacity.
     for (size_t i = 3; i < pixels.size(); i += 4)
@@ -2985,7 +3032,10 @@ PS2Runtime::RunResult PS2Runtime::run(const RunOptions &options)
     Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
     Texture2D frameTex = LoadTextureFromImage(blank);
     UnloadImage(blank);
-    ps2x::shared_frames::startWindow();
+    // Without the GS worker, it is the OpenGL path that asks the backend for frames.
+    bool direct = gsWorkerActive() && !m_debugUiInitialized && ps2x::hostSettings().directDisplay && ps2x::direct_display::startWindow(GetWindowHandle(), directLook());
+    if (!direct)
+        ps2x::shared_frames::startWindow();
 
     std::atomic<bool> gameThreadFinished{false};
     std::atomic<bool> gameThreadFailed{false};
@@ -3010,6 +3060,27 @@ PS2Runtime::RunResult PS2Runtime::run(const RunOptions &options)
     bool smoothScaling = !ps2x::hostSettings().smoothScaling;
     auto lastDraw = std::chrono::steady_clock::time_point{};
     bool resized = false;
+    const auto noteFrames = [&](uint64_t shown, std::chrono::steady_clock::time_point now, bool menu)
+    {
+        framesShown = shown;
+        const float gap = std::chrono::duration<float, std::milli>(now - lastFrameTime).count();
+        lastFrameTime = now;
+        frameGaps[framesShown % frameGaps.size()] = gap;
+        if (gap > 45.0f && framesShown > 2 && !pausedSinceFrame)
+        {
+            ++hitchesSinceLine;
+            worstHitch = std::max(worstHitch, gap);
+        }
+        if (hitchesSinceLine != 0u && now - lastHitchLine >= std::chrono::seconds(1))
+        {
+            std::printf("[hitch] vsync %llu: %u frame(s) shown late since the last line, worst %.0f ms after the previous\n",
+                        static_cast<unsigned long long>(m_eeScheduler->currentVSyncTick()), hitchesSinceLine, worstHitch);
+            lastHitchLine = now;
+            hitchesSinceLine = 0;
+            worstHitch = 0.0f;
+        }
+        pausedSinceFrame = menu;
+    };
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
         PS2_IF_AGRESSIVE_LOGS({
@@ -3051,10 +3122,31 @@ PS2Runtime::RunResult PS2Runtime::run(const RunOptions &options)
         // F1: the settings menu, which pauses the game and is drawn at about 60 Hz.
         ps2x::updateSettingsMenu();
         const bool menu = ps2x::settingsMenuOpen();
+        if (direct && !ps2x::direct_display::active()) // it failed: OpenGL again
+        {
+            direct = false;
+            ps2x::direct_display::stopWindow();
+            ps2x::shared_frames::startWindow();
+        }
         const uint64_t serial = gsWorkerActive() ? m_gs.presentationSerial() : m_eeScheduler->currentVSyncTick();
         const auto now = std::chrono::steady_clock::now();
         resized = resized || IsWindowResized();
-        if (serial == drawnSerial && !resized && now - lastDraw < std::chrono::milliseconds(menu ? 16 : 100))
+        if (direct)
+        {
+            uint32_t width = 0u, height = 0u;
+            if (const uint64_t shown = ps2x::direct_display::framesShown(width, height); shown > framesShown)
+            {
+                noteFrames(shown, now, menu);
+                ps2x::setPictureSize(width, height);
+            }
+            pausedSinceFrame = pausedSinceFrame || menu || IsWindowMinimized();
+            ps2x::direct_display::setLook(directLook());
+            drawDirectOverlay(framesShown);
+            ps2x::direct_display::update();
+            PollInputEvents();
+            ps2x::sleepPrecisely(std::chrono::microseconds(500));
+        }
+        else if (serial == drawnSerial && !resized && now - lastDraw < std::chrono::milliseconds(menu ? 16 : 100))
         {
             PollInputEvents();
             ps2x::shared_frames::releaseDrawn(); // the backend may need a slot before the next frame
@@ -3064,26 +3156,7 @@ PS2Runtime::RunResult PS2Runtime::run(const RunOptions &options)
         {
         const bool newFrame = serial != drawnSerial;
         if (newFrame)
-        {
-            ++framesShown;
-            const float gap = std::chrono::duration<float, std::milli>(now - lastFrameTime).count();
-            lastFrameTime = now;
-            frameGaps[framesShown % frameGaps.size()] = gap;
-            if (gap > 45.0f && framesShown > 2 && !pausedSinceFrame)
-            {
-                ++hitchesSinceLine;
-                worstHitch = std::max(worstHitch, gap);
-            }
-            if (hitchesSinceLine != 0u && now - lastHitchLine >= std::chrono::seconds(1))
-            {
-                std::printf("[hitch] vsync %llu: %u frame(s) shown late since the last line, worst %.0f ms after the previous\n",
-                            static_cast<unsigned long long>(m_eeScheduler->currentVSyncTick()), hitchesSinceLine, worstHitch);
-                lastHitchLine = now;
-                hitchesSinceLine = 0;
-                worstHitch = 0.0f;
-            }
-            pausedSinceFrame = menu;
-        }
+            noteFrames(framesShown + 1, now, menu);
         pausedSinceFrame = pausedSinceFrame || menu;
         drawnSerial = serial;
         lastDraw = now;
@@ -3192,6 +3265,7 @@ PS2Runtime::RunResult PS2Runtime::run(const RunOptions &options)
     }
 
     requestStop();
+    ps2x::direct_display::stopWindow(); // before the wait: Windows may send the window messages while a frame is presented
     if (gameThread.joinable())
     {
         gameThread.join();

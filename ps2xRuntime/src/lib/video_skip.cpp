@@ -82,9 +82,14 @@ namespace ps2x
         return g_skipping.load(std::memory_order_acquire);
     }
 
+    bool videoSkipHintShown()
+    {
+        return g_playing.load(std::memory_order_acquire);
+    }
+
     void drawVideoSkipHint()
     {
-        if (!g_playing.load(std::memory_order_acquire))
+        if (!videoSkipHintShown())
             return;
         std::string text = "Skipping video";
         float held = 0.0f;

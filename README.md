@@ -180,6 +180,7 @@ The file is in the installation folder (in a Git copy, at the root of the reposi
 | `refresh_rate` | 60 | frames the game computes a second: `50` or `60` as on a console, any number up to `1000`, or `unlimited`: as many as your PC can draw, measured in each race for the next one (from the menus for the first). More frames are more work for the processor. Applies at the game's next menu page, not during a race |
 | `vsync` | true | vertical sync |
 | `fps_limit` | 0 | most frames shown a second; `0` for no limit |
+| `direct_display` | true | on Windows, Vulkan shows the picture itself: more frames a second. The game goes back to OpenGL by itself for OBS and the overlays of Steam and Discord; `false` does so for any other program that does not see the game. Applies from the game's next start |
 | `show_fps` | false | frames a second in the corner |
 
 **Picture quality**

@@ -2,6 +2,15 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Frames shown by Vulkan itself (December 27, 2026)
+
+- New `runtime/direct_display.h`, `direct_display.cpp` and `src/lib/shaders/` (compiled by `tools/hardware_gs_shaders.py`); `gs_parallel_backend.cpp`, `ps2_runtime.cpp`, `settings_menu.*`, `video_skip.*`, `host_settings.*`, `gs_vulkan_common.h`. On Windows, with the accurate engine, the render thread now draws each finished frame into a Vulkan swapchain, in a child window that covers the game's: the FXAA, the picture's shape and filter, and what the menu draws over it, which raylib still draws, into a texture read back when it changes. The window's OpenGL drew the frame before, from a copy: at 16 samples its commands and its swap kept the GPU for about 0.45 ms a frame.
+- The frame is not copied: the swapchain's pass samples paraLLEl-GS's scan-out. The view is made here, as Granite makes none on a device with descriptor heaps.
+- An image of the swapchain that the monitor still shows is not waited for on the graphics queue, which would hold up the game's next frame: the frame is skipped, or shown by the window's thread once an image is free.
+- OpenGL shows the frames as before without such a device or the GS worker, after any failure, with `direct_display = false`, and as soon as OBS or the overlay of Steam or Discord has loaded its part into the game: they know the window by its OpenGL swap.
+- In a 2560x1440 full screen at 16 samples with high resolution and FXAA on an RTX 5090, in real time at 480 Hz, five runs of 11 seconds of the glacier each way, alternated: 317 frames a second instead of 275 (+15%). A Radeon iGPU that sends its frames to the other card's monitor: 1.5% fewer.
+- Dumped frames are identical both ways. A still scene on the screen is the same at the picture's size; enlarged, it is closer to the computed bilinear filter than OpenGL's.
+
 ## Textures made once, palettes nobody reads left out (December 27, 2026)
 
 - `gs_interface.*`, `gs_renderer.*`, `cmake/ParallelGS.cmake`, `texture_contents.hpp`, `.cpp` (new). GS memory holds a few textures at a time, so the game sends the same ones again every frame, and the accurate engine decoded about 70 of them into images each time. It now remembers what each block of GS memory and each palette holds, as a hash of what the game sent, and a texture seen before takes the image it had, wherever it is this time. What the GPU draws or copies there is not known, nor are palettes in 16 bits: such textures are decoded as before, and so are those without a palette, the frames of the game's videos. Images nothing used for 600 frames go back to the pool, or for 2 frames above 128 MB; a race has about 20 MB.

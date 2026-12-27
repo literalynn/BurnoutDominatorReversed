@@ -841,6 +841,7 @@ void register_ps2_runtime_io_tests()
             settings.bloom = false;
             settings.motionBlur = false;
             settings.smoothCrashes = false;
+            settings.directDisplay = false;
             settings.adaptiveResolution = true;
             settings.renderer = "fast";
             settings.assignGamepad(4, 11); // cross is the right trigger, R2 takes A
@@ -871,6 +872,7 @@ void register_ps2_runtime_io_tests()
             t.IsTrue(!settings.bloom, "bloom round-trips");
             t.IsTrue(!settings.motionBlur, "motion_blur round-trips");
             t.IsTrue(!settings.smoothCrashes, "smooth_crashes round-trips");
+            t.IsTrue(!settings.directDisplay, "direct_display round-trips");
             t.IsTrue(settings.adaptiveResolution, "adaptive_resolution round-trips");
             t.Equals(settings.renderer, std::string("fast"), "renderer round-trips");
             t.IsTrue(settings.gamepad[4] == 11 && settings.gamepad[11] == 4 && settings.gamepad[5] == 5,

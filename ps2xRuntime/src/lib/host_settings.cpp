@@ -135,6 +135,8 @@ namespace ps2x
                 return parseBool(value, s.smoothScaling);
             if (key == "renderer")
                 return (value == "accurate" || value == "fast") && (s.renderer = value, true);
+            if (key == "direct_display")
+                return parseBool(value, s.directDisplay);
             if (key == "super_sampling")
             {
                 int n = 0;
@@ -354,6 +356,9 @@ namespace ps2x
                 "# The game itself runs at 50 frames per second (PAL), 60 or more: see refresh_rate.\n"
                 "vsync = " << (s.vsync ? "true" : "false") << "\n"
                 "fps_limit = " << s.fpsLimit << "\n"
+                "# direct_display lets Vulkan show the picture itself (Windows): more frames a second. Turn it off if a\n"
+                "# recording program or an overlay does not see the game. A change applies from the game's next start.\n"
+                "direct_display = " << (s.directDisplay ? "true" : "false") << "\n"
                 "\n"
                 "# Picture shape: 16:9, 4:3 or stretch (the picture fills the window). With 16:9 the console\n"
                 "# tells the game that the screen is 16:9 and the game draws a wider view. The game asks once,\n"
