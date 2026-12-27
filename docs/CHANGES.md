@@ -23,7 +23,7 @@ Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json
 
 ## The compute queue: GPU time counted once, scan-out after an upload (December 27, 2026)
 
-- `gs_renderer.cpp/.hpp`, `gs_interface.cpp/.hpp`, `gs_parallel_backend.cpp`. `adaptive_resolution` and the unlimited frame rate took the GPU's busy time as the sum of its passes. Since the preparation runs on the compute queue while the previous submission is shaded, that counted the overlap twice: 84.7% where 81.5% of the second was busy, in a race at 16 samples on an RTX 5090. The time is now that of the union of the passes (`get_gpu_busy_time`).
+- `gs_renderer.cpp/.hpp`, `gs_interface.cpp/.hpp`, `gs_parallel_backend.cpp`. `adaptive_resolution` and the unlimited frame rate took the GPU's busy time as the sum of its passes. Since the preparation runs on the compute queue while the previous submission is shaded, that counted the overlap twice: 84.7% where 81.5% of the second was busy, in a race at 16 samples on an RTX 5090. The time is now that of the union of the passes (`get_gpu_busy_time`). It starts afresh when timing is switched on again: a counter of few bits may have gone round meanwhile, and the busy time would have stood still.
 - `rt_vsync` starts with a barrier from compute writes to fragment reads. The wait on the transfer queue names compute shaders only since that change, and the barrier after a render pass covers the scan-out; a picture shown after an upload without any drawing, as when a save state is loaded, had neither.
 
 ## VK_EXT_descriptor_heap only on Windows (December 27, 2026)

@@ -1676,7 +1676,12 @@ FlushStats GSRenderer::consume_flush_stats()
 
 void GSRenderer::set_enable_timestamps(bool enable)
 {
-	defer([this, enable]() { enable_timestamps = enable; });
+	defer([this, enable]() {
+		// Another measure than the last: a counter of few bits may have gone round since.
+		if (enable && !enable_timestamps)
+			gpu_busy_until = 0;
+		enable_timestamps = enable;
+	});
 }
 
 double GSRenderer::get_gpu_busy_time() const
