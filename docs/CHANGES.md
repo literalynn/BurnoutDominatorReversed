@@ -2,6 +2,13 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The last tile of a pass is shaded first (December 27, 2026)
+
+- `tools/pgs_shader.py` (`LAST_TILE_FIRST`), `pgs_ubershader.spv.h`. Binning lists the tiles to shade from the top of the picture to the bottom, and the next pass waits for the last of them. The tiles of the player's car, at the bottom, have the most triangles: they started last, and the graphics queue was idle for 217 us of a 2.2 ms frame while they finished. The list is now read from its end: 44 us.
+- In a 2560x1440 window at 16 samples with high resolution on an RTX 5090, medians of five pairs of runs: 7.2% less time a frame on the first race, 2.4% on the glacier. No change at 1 sample, nor on a 2-CU Radeon iGPU.
+- Sorting the tiles in four buckets by their number of triangles was tried and dropped: finding a tile in them cost what the better order gained.
+- Every picture of six scenes at 1 and 16 samples on the RTX 5090, and of two on the Radeon, is identical apart from the end of each run.
+
 ## Blending that copies the source is not blended (December 27, 2026)
 
 - `gs_interface.cpp` (`blend_copies_source`). Burnout draws most of its 3D with the blend (Cs - Cd) * 0x80 / 128 + Cd, and some with (0 - 0) * C / 128 + Cs. The ubershader has whole numbers in Cs and Cd, so both give Cs to the bit. Such primitives already counted as opaque; their state no longer asks for blending either, so the shader skips it. AA1 keeps it, since it changes what the blend bit means.

@@ -1,7 +1,7 @@
 """Compiles the paraLLEl-GS shaders the runtime replaces into SPIR-V headers in ps2xRuntime/src/lib/gs/shaders:
 pgs_sample_circuit.spv.h from pgs_sample_circuit.frag, pgs_triangle_setup.spv.h from the checkout's
 gs/shaders/triangle_setup.comp with the changes below, pgs_ubershader.spv.h from its ubershader.comp with primitive
-attributes readonly and the changes below for texture packs, lighter passes and powers of two (glslangValidator without spirv-opt: AMD's and NVIDIA's drivers run it faster than upstream's
+attributes readonly and the changes below for texture packs, lighter passes, powers of two and the order of the tiles (glslangValidator without spirv-opt: AMD's and NVIDIA's drivers run it faster than upstream's
 optimized build), pgs_sampler_feedback.spv.h from its sampler_feedback.comp, with the change below, and
 pgs_binning.spv.h from pgs_binning.comp.
 
@@ -103,6 +103,15 @@ POWERS_OF_TWO = [
      "	clamp_coords = floor(clamp_coords * scale); // Scale to LOD\n"),
     ("			float LOD_formula = ldexp(-log2(abs(q)), L + 4) + float(K);\n",
      "			float LOD_formula = -log2(abs(q)) * power_of_two(L + 4) + float(K);\n"),
+]
+
+# The last tile of a pass first. Binning lists the tiles from the top of the picture to the bottom, and a pass ends when its
+# last tile does: those of the player's car, at the bottom, have the most triangles and started last, while the rest of the
+# GPU waited for them. 7% of a race frame at 16 samples on an RTX 5090. Sorting the tiles by their number of triangles was
+# no faster: looking them up cost what it gained.
+LAST_TILE_FIRST = [
+    ("	uvec2 work_item = work_items[gl_WorkGroupID.z];\n",
+     "	uvec2 work_item = work_items[gl_NumWorkGroups.z - 1u - gl_WorkGroupID.z];\n"),
 ]
 
 # The texture analysis marks the 8x8 blocks each primitive's texture reads with an atomicOr per block, though
@@ -232,8 +241,8 @@ def main():
     assert header.count(ATTRIBUTES_READONLY[0]) == 1, "data_buffers.h does not match the pinned paraLLEl-GS"
     compile_pinned(args.glslang, args.pgs, "ubershader.comp", "pgs_ubershader",
                    "paraLLEl-GS gs/shaders/ubershader.comp (FEEDBACK_COLOR=0, FEEDBACK_DEPTH=0), primitive attributes readonly, "
-                   "the level of a texture pack's image, features a pass does not use left out, powers of two without ldexp",
-                   [('#include "data_buffers.h"\n', header.replace(*ATTRIBUTES_READONLY) + "\n")] + REPLACED_LEVEL + UNUSED_FEATURES + POWERS_OF_TWO,
+                   "the level of a texture pack's image, features a pass does not use left out, powers of two without ldexp, the last tile first",
+                   [('#include "data_buffers.h"\n', header.replace(*ATTRIBUTES_READONLY) + "\n")] + REPLACED_LEVEL + UNUSED_FEATURES + POWERS_OF_TWO + LAST_TILE_FIRST,
                    ["-DFEEDBACK_COLOR=0", "-DFEEDBACK_DEPTH=0"])
     compile_pinned(args.glslang, args.pgs, "sampler_feedback.comp", "pgs_sampler_feedback",
                    "paraLLEl-GS gs/shaders/sampler_feedback.comp, blocks already marked skip the atomic", [SAMPLER_FEEDBACK_CHANGE])
