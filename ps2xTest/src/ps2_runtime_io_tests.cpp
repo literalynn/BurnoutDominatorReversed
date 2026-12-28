@@ -1007,6 +1007,18 @@ void register_ps2_runtime_io_tests()
             t.IsTrue(q.isShort(), "then short again");
         });
 
+        tc.Run("a frame's first hand-over to the GPU counts", [](TestCase &t)
+        {
+            ps2x::HandOver when;
+            t.IsTrue(when.slack(0) == 0.0, "none yet");
+            when.done();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            when.done(); // after the wait for an image to show it in
+            t.IsTrue(when.slack(0) >= 0.002, "the second one changes nothing");
+            when.reset();
+            t.IsTrue(when.slack(0) == 0.0, "the next frame's");
+        });
+
         tc.Run("car_lights scales the colour of the noted car light glows only", [](TestCase &t)
         {
             // Two entries as the car light code writes them (400.0 and 0.5 in words 3 and 5),

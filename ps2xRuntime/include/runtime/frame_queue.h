@@ -13,7 +13,11 @@ namespace ps2x
     public:
         static int64_t now() { return std::chrono::steady_clock::now().time_since_epoch().count(); }
         void reset() { m_at.store(0, std::memory_order_relaxed); }
-        void done() { m_at.store(now(), std::memory_order_release); }
+        void done() // the first time counts: showing the frame may wait for the GPU before the last one
+        {
+            int64_t none = 0;
+            m_at.compare_exchange_strong(none, now(), std::memory_order_release, std::memory_order_relaxed);
+        }
 
         // The GPU has just finished the frame before, waited for since then: how long it had this one's work ready, in
         // seconds. 0 when it has not got it yet, and may stand idle.

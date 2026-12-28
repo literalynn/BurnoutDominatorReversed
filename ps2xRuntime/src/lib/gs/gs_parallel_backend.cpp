@@ -895,6 +895,7 @@ namespace parallel_backend
             readback.width = scanout->get_width();
             readback.height = scanout->get_height();
             vulkan.device.submit_empty(Vulkan::CommandBuffer::Type::Generic, &readback.fence); // hands its commands to the queue
+            readback.handedOver.done();
             auto image = std::make_shared<Vulkan::ImageHandle>(std::move(scanout));
             ps2x::direct_display::show({(*image)->get_image(), readback.width, readback.height, image});
         }

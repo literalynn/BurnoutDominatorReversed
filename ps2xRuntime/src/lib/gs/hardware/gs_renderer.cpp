@@ -2252,6 +2252,7 @@ void VulkanGsRenderer::ShowTarget(Image& t, VkOffset3D from, VkExtent3D size, Gs
         static constexpr std::uint8_t kDrawn = 0;
         return WaitForFence(kept->device, kept->fence, "a picture") == VK_SUCCESS ? &kDrawn : nullptr;
     };
+    picture.when.done();
     ps2x::direct_display::show({kept->image, frame.width, frame.height, kept, nullptr});
 }
 

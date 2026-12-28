@@ -23,7 +23,7 @@ namespace ps2x::direct_display
     bool startWindow(void *window, const Look &look); // a HWND: whether frames go to it from now on
     void stopWindow();
     bool active();              // still: false after a failure, the window then stops this and draws again
-    void setLook(const Look &look);
+    void setLook(const Look &look); // at each turn of the window's loop: it may skip one
     // What to draw over the picture from the window's top left corner: width x height pixels in RGBA, colours multiplied by
     // alpha, rows from the bottom. No pixels: nothing.
     void setOverlay(const uint8_t *pixels, int width, int height);

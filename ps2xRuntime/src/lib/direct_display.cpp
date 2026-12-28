@@ -60,6 +60,10 @@ namespace direct_display_impl
         uint32_t width = 0, height = 0;
     };
 
+    // Frames shown so far, and the last one's size: the window asks at each turn of its loop, whoever holds the lock.
+    std::atomic<uint64_t> g_frames{0};
+    std::atomic<uint32_t> g_width{0}, g_height{0};
+
     // Everything made on the backend's device. Its functions throw when Vulkan fails; the callers below then give up.
     class Presenter
     {
@@ -79,6 +83,7 @@ namespace direct_display_impl
         };
 
         Device d;
+        HWND window;
         VkSurfaceKHR surface = VK_NULL_HANDLE;
         VkSurfaceFormatKHR format{};
         VkSampler linear = VK_NULL_HANDLE, nearest = VK_NULL_HANDLE;
@@ -104,6 +109,14 @@ namespace direct_display_impl
         // game's next frame, so the frame waits here instead.
         VkFence acquired = VK_NULL_HANDLE;
         int target = -1;
+        // How long the game's frame waits for that image. The card gives images back between two pieces of work: a game that
+        // keeps it busy without a pause (16 samples a pixel) got none for up to 0.4 s, and the picture stood still.
+        static constexpr std::chrono::nanoseconds kPatience{50'000'000};
+        // FIFO: the monitor's period. Pictures one period apart: the monitor is the limit, and a faster game goes on without
+        // an image. Further apart, the card is. 0 in the other modes, which always have an image to give.
+        std::chrono::nanoseconds period{};
+        Clock::time_point lastShown{};
+        Clock::duration lastGap{}; // between the last two shown
 
         Image fxaaImage, overlayImage, pixelsImage; // the last holds a frame that came in host memory
         std::vector<uint8_t> overlayPixels;
@@ -113,11 +126,10 @@ namespace direct_display_impl
 
     public:
         Look look;
-        uint64_t frames = 0; // shown so far
         bool frameNew = false, changed = true; // what update() has left to show: a black window first
         Clock::time_point nextFrame{};
 
-        Presenter(const Device &device, HWND window, const Look &first) : d(device), look(first)
+        Presenter(const Device &device, HWND w, const Look &first) : d(device), window(w), look(first)
         {
             try
             {
@@ -145,6 +157,11 @@ namespace direct_display_impl
         Presenter &operator=(const Presenter &) = delete;
 
         const Frame &shown() const { return frame; }
+        void refreshPeriod() // the window may have changed monitors
+        {
+            if (period.count() != 0)
+                period = monitorPeriod();
+        }
         void setFrame(Frame next)
         {
             frame = std::move(next);
@@ -174,8 +191,13 @@ namespace direct_display_impl
                     return false;
                 makeSwapchain();
             }
-            if (!swapchain || !acquire())
+            // Nothing shown for a second: nothing takes the images (a locked session), and the game does not wait for that.
+            const auto since = Clock::now() - lastShown;
+            const bool patient = !onWindowThread && since < std::chrono::seconds(1) && std::max(since, lastGap) >= period * 5 / 4;
+            if (!swapchain || !acquire(patient ? uint64_t(kPatience.count()) : 0u))
                 return false;
+            lastGap = Clock::now() - lastShown;
+            lastShown += lastGap;
 
             Slot &slot = slots[slotIndex];
             slotIndex = (slotIndex + 1) % kSlots;
@@ -222,7 +244,9 @@ namespace direct_display_impl
                 stale = true;
             else
                 check(result, "vkQueuePresentKHR");
-            frames += frameNew;
+            g_width = frame.width;
+            g_height = frame.height;
+            g_frames += frameNew;
             frameNew = changed = false;
             return true;
         }
@@ -281,13 +305,13 @@ namespace direct_display_impl
             check(result == VK_TIMEOUT ? VK_ERROR_DEVICE_LOST : result, "waiting for the GPU");
         }
 
-        bool acquire()
+        bool acquire(uint64_t patience)
         {
             if (target < 0)
             {
                 check(vkResetFences(d.device, 1, &acquired), "vkResetFences");
                 uint32_t index = 0;
-                const VkResult result = vkAcquireNextImageKHR(d.device, swapchain, 0, VK_NULL_HANDLE, acquired, &index);
+                const VkResult result = vkAcquireNextImageKHR(d.device, swapchain, patience, VK_NULL_HANDLE, acquired, &index);
                 if (result == VK_NOT_READY || result == VK_TIMEOUT)
                     return false;
                 if (result == VK_ERROR_OUT_OF_DATE_KHR)
@@ -298,8 +322,8 @@ namespace direct_display_impl
                 check(result, "vkAcquireNextImageKHR");
                 target = int(index);
             }
-            const VkResult ready = vkGetFenceStatus(d.device, acquired);
-            check(ready, "vkGetFenceStatus");
+            const VkResult ready = vkWaitForFences(d.device, 1, &acquired, VK_TRUE, patience);
+            check(ready, "vkWaitForFences");
             return ready == VK_SUCCESS;
         }
 
@@ -490,6 +514,17 @@ namespace direct_display_impl
             target = -1;
         }
 
+        std::chrono::nanoseconds monitorPeriod() const
+        {
+            MONITORINFOEXW monitor{};
+            monitor.cbSize = sizeof(monitor);
+            DEVMODEW mode{};
+            mode.dmSize = sizeof(mode);
+            const bool known = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor) &&
+                               EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1; // 0, 1: "default"
+            return std::chrono::nanoseconds(1'000'000'000ll / (known ? mode.dmDisplayFrequency : 60));
+        }
+
         // For the window's size now and vsync: none while it is minimised.
         void makeSwapchain()
         {
@@ -517,11 +552,12 @@ namespace direct_display_impl
                 info.preTransform = can.currentTransform;
                 info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
                 // With vsync, the newest frame at each refresh (mailbox); without mailbox the monitor's rate limits the frames
-                // shown, not the game: acquire() never waits.
+                // shown, not the game: see period.
                 info.presentMode = look.vsync ? (has(VK_PRESENT_MODE_MAILBOX_KHR) ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR)
                                    : has(VK_PRESENT_MODE_IMMEDIATE_KHR) ? VK_PRESENT_MODE_IMMEDIATE_KHR
                                    : has(VK_PRESENT_MODE_MAILBOX_KHR)   ? VK_PRESENT_MODE_MAILBOX_KHR
                                                                         : VK_PRESENT_MODE_FIFO_KHR;
+                period = info.presentMode == VK_PRESENT_MODE_FIFO_KHR ? monitorPeriod() : std::chrono::nanoseconds{};
                 // Without mailbox every frame waits its turn at the monitor: one image fewer is one refresh less to wait.
                 info.minImageCount = info.presentMode == VK_PRESENT_MODE_FIFO_KHR ? can.minImageCount + 1u : std::max(4u, can.minImageCount + 1u);
                 if (can.maxImageCount != 0)
@@ -782,7 +818,8 @@ namespace direct_display_impl
     HWND g_window = nullptr; // the child; the window thread's
 
     // g_mutex on the window's thread: under it, the backend's thread may present, and Windows then wait for this one to
-    // answer a message.
+    // answer a message. What the window does at each turn of its loop only tries the lock: that thread may be waiting for
+    // an image, and the keyboard is read once a turn.
     struct WindowLock
     {
         WindowLock()
@@ -892,8 +929,8 @@ namespace ps2x::direct_display
         RECT now{};
         if (g_window && GetClientRect(g_window, &now) && (now.right != look.width || now.bottom != look.height) && look.width > 0 && look.height > 0)
             SetWindowPos(g_window, nullptr, 0, 0, look.width, look.height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
-        WindowLock lock;
-        if (g_presenter && !(g_presenter->look == look))
+        std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+        if (lock && g_presenter && !(g_presenter->look == look))
         {
             g_presenter->look = look;
             g_presenter->changed = true;
@@ -936,7 +973,9 @@ namespace ps2x::direct_display
 
     void update()
     {
-        WindowLock lock;
+        std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+        if (!lock)
+            return;
         static Clock::time_point nextLook{};
         if (const auto now = Clock::now(); g_active && now >= nextLook)
         {
@@ -944,6 +983,7 @@ namespace ps2x::direct_display
             // Not while paused: OpenGL would have no picture to show until the game goes on.
             if (const char *hook = ps2x::emulationPaused() ? nullptr : openglHook())
                 return giveUp(std::runtime_error(std::string(hook) + " needs it"));
+            g_presenter->refreshPeriod();
         }
         if (g_active && (g_presenter->frameNew || g_presenter->changed))
             present(true);
@@ -951,12 +991,10 @@ namespace ps2x::direct_display
 
     uint64_t framesShown(uint32_t &width, uint32_t &height)
     {
-        WindowLock lock;
-        if (!g_presenter)
-            return 0;
-        width = g_presenter->shown().width;
-        height = g_presenter->shown().height;
-        return g_presenter->frames;
+        const uint64_t frames = g_frames;
+        width = g_width;
+        height = g_height;
+        return frames;
     }
 
     bool readFrame(std::vector<uint8_t> &pixels, uint32_t &width, uint32_t &height)

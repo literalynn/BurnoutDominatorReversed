@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The picture no longer freezes while the graphics card is busy (December 28, 2026)
+
+- `direct_display.*`. A game that keeps the card at work without a pause (16 samples a pixel on an RTX 5090, 98% busy) got no image of the swapchain for 0.05 to 0.4 seconds, several times a minute: the frames were skipped and the picture stood still while the game went on. Neither another present mode nor more images changed that. The backend's thread now waits for the image, 50 ms at most, and the card gives one back within a few milliseconds. In FIFO, the only mode with vsync on AMD's Windows driver, it waits only when the pictures shown are more than a period of the monitor apart: a game faster than the monitor still goes on without an image.
+- The window's loop no longer waits for the lock that thread holds meanwhile: it reads the keyboard at each turn. The count of the frames shown is outside the lock.
+- `runtime/frame_queue.h` (`HandOver::done`), `gs_parallel_backend.cpp`, `hardware/gs_renderer.cpp`: a frame counts as handed to the card before that wait, not after it, or the queue would take a busy card for an idle one.
+- `parallel-gs/gs_renderer.cpp`: one more pass of the haze in the list of shaders made at the start. It was made during a race, which stopped for 80 ms.
+- In a window at 16 samples, the same minute of a race: 1 gap over 16 ms between two frames shown, 27 ms, instead of 16, up to 215 ms; as many frames a second. Four minutes of races: none over 45 ms. On an integrated Radeon, 99.5% of the frames drawn are shown instead of 67 to 81%, for 3 to 8% fewer drawn.
+
 ## Fast engine: textures decoded once, not every picture (December 28, 2026)
 
 - `gs/hardware/gpu_bridge.cpp`: an image written back to the GPU's local memory made all the blocks of its rows newer there than the CPU's. Now only those it covers are (`Covers`, `Holds`), so that a palette the game put beside a buffer is loaded from the CPU's copy, and a texture there stays decoded (`Undrawn`, kept for the texture packs alone until now). Loaded on the GPU, a palette made its textures new ones every picture, among them a smoke texture of 1024 by 256.

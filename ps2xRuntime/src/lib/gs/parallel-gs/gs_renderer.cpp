@@ -748,6 +748,7 @@ void GSRenderer::kick_compilation_tasks()
 		// (reference bit, texture arrays). Then what these passes leave unused (unused_features, shifted).
 		static const struct { uint32_t color_psm, depth_psm, flags, feedback_psm, feedback_cpsm; uint8_t unused[10]; } burnout_keys[] = {
 			{ PSMCT32, UINT32_MAX, 16, 0, 0, { 0x7f, 0x7d, 0x7b, 0x6f, 0x5d } },
+			{ PSMCT32, UINT32_MAX, 17, PSMT8H, PSMCT32, {} }, // the haze when nothing in its pass tests the depth
 			{ PSMCT32, UINT32_MAX, 49, PSMT8H, PSMCT32, {} }, // drawn along with the haze
 			{ PSMCT32, UINT32_MAX, 80, 0, 0, { 0x7f, 0x7d, 0x7b, 0x6f, 0x5d } },
 			{ PSMCT32, PSMZ32, 24, 0, 0, { 0x7f, 0x7b, 0x5d, 0x1d } },
