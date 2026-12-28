@@ -185,9 +185,11 @@ void GSInterface::flush_render_pass(FlushReason reason)
 			rp.coarse_tile_size_log2 = 6;
 
 		// [Burnout] The largest passes take tiles two sizes smaller: with tiles of 32 pixels, the few that hold the
-		// player's car kept the GPU waiting.
-		if (sampling_rate_y_log2 != 0 && rp.coarse_tile_size_log2 > 3)
-			rp.coarse_tile_size_log2 -= rp.coarse_tile_size_log2 == 6 ? 2 : 1;
+		// player's car kept the GPU waiting. The others one size smaller, except at one sample a pixel.
+		if (rp.coarse_tile_size_log2 == 6)
+			rp.coarse_tile_size_log2 = 4;
+		else if (sampling_rate_y_log2 != 0 && rp.coarse_tile_size_log2 > 3)
+			rp.coarse_tile_size_log2--;
 
 		for (uint32_t i = 0; i < render_pass.num_instances; i++)
 		{

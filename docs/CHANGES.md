@@ -6,6 +6,7 @@ Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json
 
 - `parallel-gs/gs_renderer.cpp` (`for_each_render_pass_flush`): a render pass that draws into several buffers is cut where two of them share memory, and everything drawn so far went first. The cars' reflections, cleared through one buffer and drawn through three, cut the sky from the road this way. A buffer that shares no memory with the others is now drawn once, whole.
 - A race frame takes 3% less time on an RTX 5090 at 480 Hz and 16 samples, 1% less at 1 sample there and on an integrated Radeon. Eight scenes are the same to the bit, three of them at 16 samples too. `ps2_gs_tests.cpp` compares draws mixed between such buffers with the same ones, one at a time.
+- `parallel-gs/gs_interface.cpp` (`flush_render_pass`): the largest passes are sorted into tiles of 16 pixels instead of 64 at one sample a pixel too, as they were with more. A race frame takes 5.6% less time on the integrated Radeon, the same on the RTX 5090.
 - Tried and left out: the whole scene in one dispatch (the reflections' and the cars' passes no longer ending it) takes as long, since the time goes with the triangles; an interface that neither tests nor writes depth would give 2% at 16 samples, but its depth could be read later.
 
 ## The haze reads depth without a copy (December 28, 2026)
