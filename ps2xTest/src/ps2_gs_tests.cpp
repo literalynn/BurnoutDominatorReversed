@@ -2399,6 +2399,70 @@ void register_ps2_gs_tests()
             });
         }
 
+        // Burnout's haze copies bits 8 to 15 of depth into the picture's alpha, then draws a palette by it. Bit 30 of FRAME says
+        // that nothing else needs the alpha (src/burnout_effects.cpp): paraLLEl-GS then reads depth itself.
+        for (const auto &[name, create] : kGpuBackends)
+        {
+            tc.Run(std::string(name) + " draws a haze from depth as from its copy in alpha", [create](TestCase &t)
+            {
+                constexpr uint32_t kWidth = 320u, kHeight = 224u, kDepth = 200u, kPalette = 8192u; // (a page and a block)
+                const auto draw = [&](uint64_t bit, std::vector<uint8_t> &vram)
+                {
+                    GSRegisters regs{};
+                    const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                    if (!backend)
+                        return false;
+                    vram.assign(PS2_GS_VRAM_SIZE, 0u);
+                    for (uint32_t i = 0; i < kWidth * kHeight; ++i)
+                    {
+                        GSMem::WriteCT32(vram.data(), 0u, kWidth / 64u, i % kWidth, i / kWidth, i * 2654435761u);
+                        GSMem::WriteZ32(vram.data(), kDepth * 32u, kWidth / 64u, i % kWidth, i / kWidth, (i + 7u) * 1597334677u);
+                    }
+                    for (uint32_t i = 0; i < 256u; ++i)
+                        GSMem::WriteCT32(vram.data(), kPalette, 1u, i % 16u, i / 16u, ((i * 37u % 129u) << 24) | 0xffffffu);
+                    backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                    // The game's registers: a sprite is 8 pixels of 16 bits, then 32 of 32 bits, only where depth is under 0xFFFF00.
+                    std::vector<uint64_t> packet = {0ull, 0xEull,
+                        1ull, GS_REG_PRMODECONT, 1ull, GS_REG_TEX1_1, 0ull, GS_REG_CLAMP_1, 0x8000000000ull, GS_REG_TEXA,
+                        0x3fff02000000ull | (5ull << 16) | bit, GS_REG_FRAME_1, kDepth | (1ull << 32), GS_REG_ZBUF_1,
+                        (static_cast<uint64_t>(kDepth) << 5) | (5ull << 14) | 0xeab200000ull, GS_REG_TEX0_1, 0x31001ull, GS_REG_TEST_1,
+                        ((kWidth - 1ull) << 16) | ((kHeight * 2ull - 1ull) << 48), GS_REG_SCISSOR_1, 0x80ffffffull, GS_REG_RGBAQ,
+                        static_cast<uint64_t>(GS_PRIM_SPRITE) | (1ull << 4) | (1ull << 8), GS_REG_PRIM};
+                    for (uint64_t x = 0; x < kWidth; x += 16u)
+                        packet.insert(packet.end(), {(x * 16u + 8u) | (8ull << 16), GS_REG_UV, (x + 8u) * 16u, GS_REG_XYZ2,
+                            ((x + 8u) * 16u + 8u) | ((kHeight * 32ull + 8u) << 16), GS_REG_UV, (x + 16u) * 16u | (kHeight * 32ull << 16), GS_REG_XYZ2});
+                    packet.insert(packet.end(), {
+                        0xff00000000000000ull | (5ull << 16) | bit, GS_REG_FRAME_1, kDepth | 0x1000000ull, GS_REG_ZBUF_1,
+                        (5ull << 14) | (static_cast<uint64_t>(kPalette) << 37) | 0x20000006a9b00000ull, GS_REG_TEX0_1, 0x71001ull, GS_REG_TEST_1,
+                        ((kWidth - 1ull) << 16) | ((kHeight - 1ull) << 48), GS_REG_SCISSOR_1, 0x44ull, GS_REG_ALPHA_1, 0x80306090ull, GS_REG_RGBAQ,
+                        static_cast<uint64_t>(GS_PRIM_SPRITE) | (1ull << 4) | (1ull << 6) | (1ull << 8), GS_REG_PRIM});
+                    for (uint64_t x = 0; x < kWidth; x += 32u)
+                        packet.insert(packet.end(), {(x * 16u + 8u) | (8ull << 16), GS_REG_UV, (x * 16u) | (0xffff00ull << 32), GS_REG_XYZ2,
+                            ((x + 32u) * 16u + 8u) | ((kHeight * 16ull + 8u) << 16), GS_REG_UV,
+                            (x + 32u) * 16u | (kHeight * 16ull << 16) | (0xffff00ull << 32), GS_REG_XYZ2});
+                    packet[0] = (packet.size() / 2u - 1u) | (1ull << 15) | (1ull << 60); // PACKED A+D
+                    backend->ProcessGIF(1, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                    backend->Flush();
+                    backend->SnapshotVram(vram);
+                    return true;
+                };
+                std::vector<uint8_t> alpha, depth;
+                if (!draw(0u, alpha) || !draw(1ull << 30, depth))
+                    return;
+                uint32_t different = 0, hazy = 0, copied = 0;
+                for (uint32_t i = 0; i < kWidth * kHeight; ++i)
+                {
+                    const uint32_t a = GSMem::ReadCT32(alpha.data(), 0u, 5u, i % kWidth, i / kWidth), b = GSMem::ReadCT32(depth.data(), 0u, 5u, i % kWidth, i / kWidth);
+                    different += ((a ^ b) & 0xffffffu) != 0u;
+                    hazy += ((a ^ (i * 2654435761u)) & 0xffffffu) != 0u;
+                    copied += ((b ^ (i * 2654435761u)) >> 24) != 0u;
+                }
+                t.Equals(different, 0u, "the same colours");
+                t.IsTrue(hazy > kWidth * kHeight / 2u, "and the haze is there");
+                t.IsTrue(name != std::string("paraLLEl-GS") || copied == 0u, "paraLLEl-GS makes no copy");
+            });
+        }
+
         // A car's reflection is a second pass over each part, by the alpha the part wrote: the fast engine draws the two at
         // once (Reflects), which must give the pixels of one after the other.
         for (const auto &[name, create] : kGpuBackends)

@@ -136,7 +136,7 @@ After the third pass, a race view ends with, in order:
 
 | Pass | Function | What it does |
 |---|---|---|
-| distance haze | `0x1A8CE8` | mixes in a colour by depth, through the scene's alpha; switch `0x43E819` |
+| distance haze | `0x1A8CE8` | mixes in a colour by depth, which the console first copies into the scene's alpha (`0x1A8EC0`, then `0x1A9490`); the Accurate engine reads depth itself (E042); switch `0x43E819` |
 | brightness | `0x1B59B0` | multiplies by the part of the track's brightness, not drawn when neutral |
 | effects | `0x2E3058` | flashes, fades (`0x2EEB20`) and the takedown's tint (`0x2E3488`), all drawn by `0x1B50A8` |
 | markers, sun test | `0x2D87B8`, `0x2F0388` | |

@@ -975,6 +975,13 @@ bool GSInterface::get_and_clear_dirty_flag(StateDirtyFlags flags)
 	return ret;
 }
 
+// [Burnout] A bit of FRAME that the console ignores, set by src/burnout_effects.cpp on the two draws of the haze: bits 8
+// to 15 of depth copied into the picture's alpha, then a palette texture made of that alpha.
+static bool reads_depth_for_alpha(const Reg64<FRAMEBits> &frame)
+{
+	return (frame.bits >> 30 & 1) != 0;
+}
+
 void GSInterface::mark_render_pass_has_texture_feedback(const TEX0Bits &tex0, RenderPass::Feedback mode)
 {
 	if (render_pass.feedback_mode != RenderPass::Feedback::None && mode != render_pass.feedback_mode)
@@ -997,7 +1004,8 @@ void GSInterface::mark_render_pass_has_texture_feedback(const TEX0Bits &tex0, Re
 		render_pass.feedback_cpsm = is_palette_format(render_pass.feedback_psm) ? uint32_t(tex0.CPSM) : 0;
 	}
 
-	if (render_pass.feedback_mode == RenderPass::Feedback::Depth)
+	// [Burnout] The haze reads and writes each sample for itself: it keeps them (z_feedback means one a pixel).
+	if (render_pass.feedback_mode == RenderPass::Feedback::Depth && !reads_depth_for_alpha(registers.ctx[registers.prim.desc.CTXT].frame))
 		render_pass.instances[render_pass.current_instance].z_feedback = true;
 }
 
@@ -2205,6 +2213,13 @@ bool GSInterface::draw_is_degenerate()
 		return true;
 	}
 
+	// [Burnout] The haze's copy of depth into alpha: what reads it reads depth (update_color_feedback_state).
+	if (reads_depth_for_alpha(ctx.frame) && ctx.frame.desc.PSM == PSMCT16)
+	{
+		state_tracker.degenerate_draw = true;
+		return true;
+	}
+
 	// We never pass the depth test.
 	if (ctx.test.desc.ZTE == TESTBits::ZTE_ENABLED && ctx.test.desc.ZTST == TESTBits::ZTST_NEVER)
 	{
@@ -2344,6 +2359,14 @@ void GSInterface::update_color_feedback_state()
 	// Only consider feedbacks if we're actually Z sensitive, i.e. there is a depth buffer to read in the first place.
 	const bool equal_address_depth = tbp0 == ctx.zbuf.desc.ZBP * PGS_BLOCKS_PER_PAGE &&
 	                                 (inst.z_sensitive || state_is_z_sensitive());
+
+	if (equal_address_color && reads_depth_for_alpha(ctx.frame) && tex_psm == PSMT8H && ctx.zbuf.desc.PSM == (PSMZ24 & 0xf) &&
+	    state_is_z_sensitive())
+	{
+		render_pass.is_depth_feedback = true;
+		state_tracker.dirty_flags |= STATE_DIRTY_PRIM_TEMPLATE_BIT | STATE_DIRTY_TEX_BIT;
+		return;
+	}
 
 	if (equal_address_color)
 	{

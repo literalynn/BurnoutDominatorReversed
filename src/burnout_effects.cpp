@@ -20,7 +20,7 @@
 namespace burnout {
 namespace {
 using Function = PS2Runtime::RecompiledFunction;
-Function g_bright = nullptr, g_shrink = nullptr, g_blend = nullptr;
+Function g_bright = nullptr, g_shrink = nullptr, g_blend = nullptr, g_hazeDepth = nullptr, g_haze = nullptr;
 
 constexpr uint32_t kPacket = 0x432B48;    // pointer: where the packet goes on, in the scratchpad
 constexpr uint32_t kGlowBlock = 0x43ECE0; // the kept glow's buffer, right after the depth buffer
@@ -96,6 +96,32 @@ void writePacket(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime, uint32_
         to += 16;
     }
     std::memcpy(rdram + kPacket, &to, sizeof(to));
+}
+
+// The haze: 0x1A8EC0(a0 and a1 = the scene's page and columns, a2 = the depth buffer's page, a3 and t0 = the view's place,
+// t1 and t2 = its size) copies bits 8 to 15 of depth into the scene's alpha, 16 bits a pixel, then 0x1A9490(a1 to t0 = the
+// view, t1 and t2 = the scene, t3 = depth) draws it with a palette of 256 strengths. The packets stay, with a bit in FRAME:
+// paraLLEl-GS then reads depth itself and leaves the copy out, twice the picture's pixels. Nothing else reads that alpha.
+constexpr uint64_t kReadsDepth = 1ull << 30;
+
+void readsDepth(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime, uint32_t quads, uint64_t page) {
+    const uint32_t frame = word(rdram, kPacket) - quads * 16 + 2 * 16;
+    if (READ64(frame + 8) == FRAME && (READ64(frame) & 0x1FF) == page)
+        WRITE64(frame, READ64(frame) | kReadsDepth);
+}
+
+void hazeDepth(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    const uint32_t page = GPR_U32(ctx, 4), x = GPR_U32(ctx, 7), width = GPR_U32(ctx, 9), end = GPR_U32(ctx, 31);
+    g_hazeDepth(rdram, ctx, runtime);
+    if (ctx->pc == end)
+        readsDepth(rdram, ctx, runtime, 12 + 2 * (((x + width + 15) >> 4) - (x >> 4)), page);
+}
+
+void haze(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    const uint32_t page = GPR_U32(ctx, 9), x = GPR_U32(ctx, 5), width = GPR_U32(ctx, 7), end = GPR_U32(ctx, 31);
+    g_haze(rdram, ctx, runtime);
+    if (ctx->pc == end)
+        readsDepth(rdram, ctx, runtime, 10 + 2 * (((x + width + 31) >> 5) - (x >> 5)), page);
 }
 
 // 0x1ACD48(a0 = the glow's values, a1 and a2 = the picture's size, a3 and t0 = its place, t1 and t2 = its page and
@@ -187,6 +213,8 @@ void blend(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 } // namespace
 
 void installEffects(PS2Runtime& runtime) {
+    wrap(runtime, 0x1A8EC0, g_hazeDepth, hazeDepth);
+    wrap(runtime, 0x1A9490, g_haze, haze);
     wrap(runtime, 0x1ACD48, g_bright, bright);
     wrap(runtime, 0x1BA688, g_shrink, shrink);
     wrap(runtime, 0x1BB348, g_blend, blend);

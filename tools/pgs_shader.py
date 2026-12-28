@@ -70,6 +70,11 @@ UNUSED_FEATURES = [
     ("	int max_miplevel = int(", "	int max_miplevel = (VARIANT_FLAGS & (1u << 12)) != 0u ? 0 : int("),
 ]
 
+# A palette texture never reads depth of 24 bits: the byte above holds other textures. parallel-gs/gs_interface.cpp asks for
+# it where Burnout's haze reads bits 8 to 15, which the console first copies into the picture's alpha.
+DEPTH_FOR_ALPHA = ("				color_index = bitfieldExtract(feedback_input, 24, 8);\n",
+                   "				color_index = bitfieldExtract(feedback_input, FEEDBACK_READS_DEPTH && is_zb_24bit ? 8 : 24, 8);\n")
+
 # ldexp by a level's number is several instructions a call, and a textured sample made eight of them: the power of two is
 # made from its exponent instead, for the same product (no level or factor here leaves the normal floats). 3% of a race
 # frame at 16 samples on an RTX 5090.
@@ -241,8 +246,8 @@ def main():
     assert header.count(ATTRIBUTES_READONLY[0]) == 1, "data_buffers.h does not match the pinned paraLLEl-GS"
     compile_pinned(args.glslang, args.pgs, "ubershader.comp", "pgs_ubershader",
                    "paraLLEl-GS gs/shaders/ubershader.comp (FEEDBACK_COLOR=0, FEEDBACK_DEPTH=0), primitive attributes readonly, "
-                   "the level of a texture pack's image, features a pass does not use left out, powers of two without ldexp, the last tile first",
-                   [('#include "data_buffers.h"\n', header.replace(*ATTRIBUTES_READONLY) + "\n")] + REPLACED_LEVEL + UNUSED_FEATURES + POWERS_OF_TWO + LAST_TILE_FIRST,
+                   "the level of a texture pack's image, features a pass does not use left out, powers of two without ldexp, the last tile first, a palette read by depth",
+                   [('#include "data_buffers.h"\n', header.replace(*ATTRIBUTES_READONLY) + "\n")] + REPLACED_LEVEL + UNUSED_FEATURES + POWERS_OF_TWO + LAST_TILE_FIRST + [DEPTH_FOR_ALPHA],
                    ["-DFEEDBACK_COLOR=0", "-DFEEDBACK_DEPTH=0"])
     compile_pinned(args.glslang, args.pgs, "sampler_feedback.comp", "pgs_sampler_feedback",
                    "paraLLEl-GS gs/shaders/sampler_feedback.comp, blocks already marked skip the atomic", [SAMPLER_FEEDBACK_CHANGE])

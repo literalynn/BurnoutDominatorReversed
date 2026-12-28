@@ -2,6 +2,13 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The haze reads depth without a copy (December 28, 2026)
+
+- The game copies bits 8 to 15 of depth into the picture's alpha, over twice the picture's pixels, only for the haze to read them through a palette (FINDINGS E042). `src/burnout_effects.cpp` now sets bit 30 of FRAME, which the console ignores, on both draws.
+- `parallel-gs/gs_interface.cpp`: with this bit the copy is left out (`draw_is_degenerate`), the haze takes its texture from depth (`update_color_feedback_state`) and keeps every sample of a pixel (`mark_render_pass_has_texture_feedback`; other draws that read depth are cut to one). `tools/pgs_shader.py` (`DEPTH_FOR_ALPHA`): the palette then reads bits 8 to 15. `gs_renderer.cpp`: these shaders are compiled at start-up with the others. The Fast engine ignores the bit.
+- A race frame takes 6% less time on an RTX 5090 at 480 Hz and 16 samples, the same at 1; 5% less on an integrated Radeon at 1.
+- Pictures: the same to the bit at 1 sample in eight scenes, on both cards, and with the Fast engine; 4 of 255 at most at 16 samples. `ps2_gs_tests.cpp` compares both ways on made-up depth, `burnout_overrides_tests.cpp` checks the bit.
+
 ## Glow and speed blur in whole passes (December 28, 2026)
 
 - Outside the upstream tree, `src/burnout_effects.cpp` (new): the console draws the glow and the blur in strips of 32 or 64 pixels that share the same memory, so the graphics card finished each before the next, for up to 30% of a race's frame. The game's functions still compute their packets; each is then written again, the same drawing in whole passes, in the memory of the depth buffer (FINDINGS E041). In split screen, and where a packet is not the one expected, the console's strips stay.
