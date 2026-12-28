@@ -225,6 +225,8 @@
     "The glow around bright parts of the picture.": "La lueur autour des parties lumineuses de l'image.",
     "Motion blur": "Flou de vitesse",
     "The blur at speed.": "Le flou à grande vitesse.",
+    "Dithering": "Tramage",
+    "The PS2's 16-bit colours under a pattern of dots. Off: smooth shades.": "Les couleurs 16 bits de la PS2 sous une trame de points. Désactivé : des dégradés lisses.",
     "Smooth crashes": "Accidents fluides",
     "Your crashes at the frame rate of the race. The PS2 halves it there.": "Vos accidents avec autant d'images par seconde que la course. La PS2 en affiche moitié moins.",
     "Performance": "Performances",

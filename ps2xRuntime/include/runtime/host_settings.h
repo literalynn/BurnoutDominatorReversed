@@ -37,6 +37,7 @@ namespace ps2x
         bool bloom = true;           // the glow around bright parts of the picture
         bool motionBlur = true;      // the picture's edges blurred at speed
         bool directDisplay = true;   // Vulkan shows the frames itself (runtime/direct_display.h); false: the window's OpenGL
+        bool dithering = false;      // the finished picture in 16-bit colours under a pattern of dots, as on a console
         bool smoothCrashes = true;   // crashes at the race's frame rate; false: half of it, as on a console
         bool gsThread = true;        // VIF1, VU1 and GS submission on a second thread
         bool fastLoading = true;     // run faster than real time while the game is silent and idle

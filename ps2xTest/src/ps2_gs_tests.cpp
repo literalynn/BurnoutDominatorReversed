@@ -1839,6 +1839,91 @@ void register_ps2_gs_tests()
                 t.IsTrue(green > 0u, "the uploaded square appears in the scanout");
             });
 
+            tc.Run(std::string(name) + " shows the game's copy of its picture with all its colours", [create = create](TestCase &t)
+            {
+                GSRegisters regs{};
+                regs.smode1 = (32ull << 3) | (3ull << 13);
+                const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                if (!backend)
+                    return;
+                struct Setting
+                {
+                    const bool before = ps2x::hostSettings().dithering;
+                    ~Setting() { ps2x::hostSettings().dithering = before; }
+                } keep;
+                ps2x::hostSettings().dithering = false;
+
+                // A picture at page 0x50, a shade for each 8 columns, for the display buffer at page 0 (16 bits a pixel).
+                const auto shade = [](uint32_t x) { return x / 8u * 3u / 2u; };
+                std::vector<uint8_t> vram(PS2_GS_VRAM_SIZE, 0u);
+                for (uint32_t y = 0; y < 512; ++y)
+                    for (uint32_t x = 0; x < 640; ++x)
+                        GSMem::WriteCT32(vram.data(), 0x50 * 32, 10, x, y, 0x8D000000u | shade(x) * 0x010101u);
+                backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+
+                GSPresentationRequest request{};
+                request.pmode = 0xFF21ull; // EN1 alone, opaque
+                request.smode2 = 1ull;
+                request.dispfb1 = (10ull << 9) | (static_cast<uint64_t>(GS_PSM_CT16S) << 15);
+                request.display1 = 0x2A4ull | (0x48ull << 12) | (3ull << 23) | (0x9FFull << 32) | (0x1FFull << 44);
+                // The shades of a line across the picture, one for each 8 columns.
+                const auto shown = [&]
+                {
+                    const PresentationFrame frame = backend->Present(request);
+                    const uint8_t *pixels = frame.view ? frame.view.get() : frame.pixels.empty() ? nullptr : frame.pixels.data();
+                    std::vector<int> line;
+                    for (uint32_t i = 0; pixels && i < 80; ++i)
+                        line.push_back(pixels[(size_t(frame.height / 2) * frame.width + (i * 8 + 4) * frame.width / 640) * 4]);
+                    return line;
+                };
+                const auto draw = [&](std::initializer_list<std::pair<uint8_t, uint64_t>> writes)
+                {
+                    for (const auto &[reg, value] : writes)
+                        backend->WriteRegisterRaw(reg, value);
+                };
+                // Burnout Dominator's: 20 sprites of 32 columns, colours doubled, dithered.
+                const auto copy = [&]
+                {
+                    draw({{GS_REG_FRAME_1, (10ull << 16) | (static_cast<uint64_t>(GS_PSM_CT16S) << 24)}, {GS_REG_ZBUF_1, 0x10000D2ull},
+                          {GS_REG_SCISSOR_1, 0x7FF000007FF0000ull}, {GS_REG_XYOFFSET_1, 0ull}, {GS_REG_TEST_1, 0x31001ull},
+                          {GS_REG_TEX0_1, 0x6A8128A00ull}, {GS_REG_TEX1_1, 1ull}, {GS_REG_CLAMP_1, 0x7FC009FC00Aull},
+                          {GS_REG_TEXA, 0x80ull}, {GS_REG_ALPHA_1, 0x44ull}, {GS_REG_COLCLAMP, 1ull}, {GS_REG_PRMODECONT, 1ull}, {GS_REG_DTHE, 1ull},
+                          {GS_REG_DIMX, 0x7341516273405162ull}, {GS_REG_PRIM, 0x156ull}, {GS_REG_RGBAQ, 0x80FFFFFFull}});
+                    for (uint64_t x = 0; x < 640; x += 32)
+                        draw({{GS_REG_UV, (x * 16 + 8) | (8ull << 16)}, {GS_REG_XYZ2, x * 16},
+                              {GS_REG_UV, ((x + 32) * 16 + 8) | ((512ull * 16 + 8) << 16)}, {GS_REG_XYZ2, ((x + 32) * 16) | ((512ull * 16) << 16)}});
+                    backend->Flush();
+                };
+
+                shown(); // from here on the engine knows the display buffer
+                copy();
+                const std::vector<int> picture = shown();
+                std::vector<int> expected;
+                for (uint32_t i = 0; i < 80; ++i)
+                    expected.push_back(static_cast<int>(shade(i * 8) * 255u / 128u));
+                t.IsTrue(picture == expected, "each shade is the picture's, doubled");
+                t.IsTrue(shown() == picture, "without a new copy, the same picture");
+
+                // The game draws over the last picture while it loads.
+                draw({{GS_REG_FRAME_1, (10ull << 16) | (static_cast<uint64_t>(GS_PSM_CT16S) << 24)}, {GS_REG_DTHE, 0ull},
+                      {GS_REG_TEST_1, 0x30000ull}, {GS_REG_PRIM, static_cast<uint64_t>(GS_PRIM_SPRITE)}, {GS_REG_RGBAQ, 0x800000FFull},
+                      {GS_REG_XYZ2, 0ull}, {GS_REG_XYZ2, (64ull * 16) | ((512ull * 16) << 16)}});
+                backend->Flush();
+                const std::vector<int> over = shown();
+                bool kept = over.size() == expected.size();
+                for (size_t i = 0; kept && i < over.size(); ++i)
+                    kept = i < 8 ? over[i] >= 248 : std::abs(over[i] - expected[i]) <= 12;
+                t.IsTrue(kept, "what is drawn over the picture leaves the rest of it");
+
+                ps2x::hostSettings().dithering = true;
+                shown();
+                copy();
+                bool five = true;
+                for (const int value : shown())
+                    five = five && value % 8 == 0;
+                t.IsTrue(five, "with the setting dithering, five bits a colour as on a PS2");
+            });
+
             tc.Run(std::string(name) + " halves a corner of the frame onto itself, each step from the one before", [create = create](TestCase &t)
             {
                 GSRegisters regs{};

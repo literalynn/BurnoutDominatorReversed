@@ -383,7 +383,7 @@ int Blender16(const GsDrawState& s) {
     const bool one = s.c == BlendAlpha::Fix && s.fix == 0x80;
     auto sign = [](C plus, C minus) { return plus == C::Zero && minus == C::Source ? 3 : 2; };
     if (s.a != C::Dest && s.b != C::Dest && s.d != C::Dest) return 1;
-    if (s.dimx && !(one && s.b == C::Dest && s.a != C::Dest && s.d == C::Dest)) return 0;
+    if ((s.dimx || s.whole) && !(one && s.b == C::Dest && s.a != C::Dest && s.d == C::Dest)) return 0;
     if (s.a != C::Dest && s.b != C::Dest) return sign(s.a, s.b);
     if (!one) return 0;
     if (s.a == C::Dest && s.b != C::Dest && s.d != C::Dest) return sign(s.d, s.b);     // Cd + D - B
@@ -550,7 +550,7 @@ bool SameBatch(const GsDrawState& x, const GsDrawState& y) {
            x.blend == y.blend && (!x.blend || (x.a == y.a && x.b == y.b && x.c == y.c && x.d == y.d &&
            x.fix == y.fix && x.pabe == y.pabe)) && x.depth == y.depth &&
            (!x.depth || (x.zbp == y.zbp && x.ztst == y.ztst && x.depth_write == y.depth_write)) &&
-           x.fog == y.fog && (!x.fog || x.fogcol == y.fogcol) && x.dimx == y.dimx && x.date == y.date && (!x.date || x.datm == y.datm) &&
+           x.fog == y.fog && (!x.fog || x.fogcol == y.fogcol) && x.dimx == y.dimx && x.whole == y.whole && x.date == y.date && (!x.date || x.datm == y.datm) &&
            x.sprite == y.sprite && x.sprite_prim == y.sprite_prim && x.reduces == y.reduces;
 }
 
@@ -3818,7 +3818,7 @@ void VulkanGsRenderer::DrawBatch(Image* reflection) {
     // passing ones, 2 none).
     struct Pass { std::uint32_t mode; bool depth_write; std::uint32_t write_mask; };
     const bool depth_write = state_.depth && state_.depth_write;
-    const std::uint32_t kept = KeptBits(state_.fbmsk, state_.psm);
+    const std::uint32_t kept = state_.whole ? state_.fbmsk : KeptBits(state_.fbmsk, state_.psm);
     const std::uint32_t mask = WriteMask(kept);
     // A channel FBMSK masks only in part is drawn exactly with two logic ops -
     // which replace blending, so only where the blend leaves the source as it
@@ -3870,7 +3870,7 @@ void VulkanGsRenderer::DrawBatch(Image* reflection) {
     if (state_.textured && t->scale > 1) params.blend_ops |= (t->scale & 0xFFu) << 8;
     if (state_.reduces && params.scale > 1) params.blend_ops |= 1u << 19;   // gs.frag: Reduced
     if (!shader_blend) params.blend_ops |= std::uint32_t(CutLikeGs(state_)) << 20;
-    if (Is16Bit(state_.psm)) params.blend_ops |= 1u << 16;    // gs.frag: colour cut to five bits a channel
+    if (Is16Bit(state_.psm) && !state_.whole) params.blend_ops |= 1u << 16;    // gs.frag: colour cut to five bits a channel
     params.blend_ops |= std::uint32_t(Blender16(state_)) << 17;     // gs.frag: S for the blender
     if (state_.dimx) {
         params.dimx[0] = std::uint32_t(state_.dimx) & 0x77777777u;

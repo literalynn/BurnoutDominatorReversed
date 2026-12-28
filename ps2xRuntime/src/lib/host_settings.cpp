@@ -164,6 +164,8 @@ namespace ps2x
                 return parseBool(value, s.bloom);
             if (key == "motion_blur")
                 return parseBool(value, s.motionBlur);
+            if (key == "dithering")
+                return parseBool(value, s.dithering);
             if (key == "smooth_crashes")
                 return parseBool(value, s.smoothCrashes);
             if (key == "gs_thread")
@@ -401,6 +403,9 @@ namespace ps2x
                 "# bloom is the glow around bright parts of the picture, motion_blur the blur at speed.\n"
                 "bloom = " << (s.bloom ? "true" : "false") << "\n"
                 "motion_blur = " << (s.motionBlur ? "true" : "false") << "\n"
+                "# dithering shows the picture in 16-bit colours under a pattern of dots, as the PS2 does, instead of\n"
+                "# the 24-bit colours it is drawn in.\n"
+                "dithering = " << (s.dithering ? "true" : "false") << "\n"
                 "# smooth_crashes draws your crashes at the frame rate of the race. The PS2 halves it there.\n"
                 "smooth_crashes = " << (s.smoothCrashes ? "true" : "false") << "\n"
                 "\n"

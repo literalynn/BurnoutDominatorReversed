@@ -534,7 +534,7 @@ private:
 
 	void sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::Image &img,
 	                         const DISPFBBits &dispfb, const SamplingRect &rect, uint32_t super_samples,
-	                         const Vulkan::Image *promoted);
+	                         const Vulkan::Image *promoted, const VSyncInfo &info);
 
 	static SamplingRect compute_circuit_rect(const PrivRegisterState &priv, uint32_t phase,
 	                                         const DISPLAYBits &display, bool force_progressive,
@@ -571,6 +571,7 @@ private:
 	std::atomic<bool> enable_timestamps{false}; // the render thread sets it, both read it
 
 	Vulkan::ImageHandle vsync_last_fields[4];
+	Vulkan::ImageHandle display_picture; // [Burnout] the last circuit scanned out, for VSyncInfo::source.same
 	Vulkan::ImageHandle fastmad_deinterlace(Vulkan::CommandBuffer &cmd, const VSyncInfo &vsync);
 
 	// Slangmosh

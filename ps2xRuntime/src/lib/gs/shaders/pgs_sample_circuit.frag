@@ -44,6 +44,9 @@ layout(push_constant) uniform Registers
 layout(constant_id = 0) const int PSM = 0;
 layout(constant_id = 1) const uint VRAM_MASK = 4 * 1024 * 1024 - 1;
 layout(constant_id = 2) const uint SUPER_SAMPLES = 1;
+// Of the picture the game would copy into the display buffer (GSInterface::show_display_copy): the
+// copy multiplies its colours by 255 / 128.
+layout(constant_id = 3) const bool COPIED = false;
 
 const bool is_tex_16bit = PSM == PSMCT16 || PSM == PSMCT16S || PSM == PSMZ16 || PSM == PSMZ16S;
 
@@ -71,6 +74,8 @@ vec4 sample_vram(uint addr, uint slice)
         }
     }
 
+    if (COPIED)
+        return vec4(min(floor(round(unpackUnorm4x8(payload).rgb * 255.0) * (255.0 / 128.0)), vec3(255.0)) / 255.0, 1.0);
     return unpackUnorm4x8(payload);
 }
 #endif

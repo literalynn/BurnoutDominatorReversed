@@ -1026,7 +1026,9 @@ bool GSRenderer::init(Vulkan::Device *device_, const GSOptions &options)
 	// shows each sample as a pixel, 2560 pixels wide, instead of the four quadrant averages at
 	// 1280. The sample shader comes from ps2xRuntime/src/lib/gs/shaders/pgs_sample_circuit.frag
 	// (tools/pgs_shader.py); the rest scales the circuit images, scissors and viewports by 4.
-	sample_quad[0] = device_->request_program(shaders.quad, device_->request_shader(pgs_sample_circuit_spirv, sizeof(pgs_sample_circuit_spirv), &shaders.sample_circuit[0]->get_layout()));
+	auto sample_layout = shaders.sample_circuit[0]->get_layout();
+	sample_layout.spec_constant_mask |= 1u << 3;
+	sample_quad[0] = device_->request_program(shaders.quad, device_->request_shader(pgs_sample_circuit_spirv, sizeof(pgs_sample_circuit_spirv), &sample_layout));
 	sample_quad[1] = device_->request_program(shaders.quad, shaders.sample_circuit[1]);
 	// [Burnout] The triangle setup that keeps the smoothed UI per sample (HUD smoothing, above).
 	weave_quad = device_->request_program(shaders.quad, shaders.weave);
@@ -4926,8 +4928,9 @@ void GSRenderer::transfer_overlap_barrier()
 
 void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::Image &img, const DISPFBBits &dispfb,
                                      const SamplingRect &rect, uint32_t super_samples,
-                                     const Vulkan::Image *promoted)
+                                     const Vulkan::Image *promoted, const VSyncInfo &info)
 {
+	const bool copied = info.source.valid && !promoted;
 	cmd.image_barrier(img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
 	                  0, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
@@ -4954,10 +4957,11 @@ void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::I
 	}
 	cmd.set_scissor({{ 0, 0 }, valid_extent });
 
-	cmd.set_specialization_constant_mask(0x7);
-	cmd.set_specialization_constant(0, uint32_t(dispfb.PSM));
+	cmd.set_specialization_constant_mask(promoted ? 0x7 : 0xf);
+	cmd.set_specialization_constant(0, copied ? uint32_t(PSMCT24) : uint32_t(dispfb.PSM));
 	cmd.set_specialization_constant(1, vram_size - 1);
 	cmd.set_specialization_constant(2, super_samples);
+	cmd.set_specialization_constant(3, uint32_t(copied));
 
 	struct Registers
 	{
@@ -4969,7 +4973,7 @@ void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::I
 		uint32_t phase_stride;
 	} push = {};
 
-	push.fbp = uint32_t(dispfb.FBP);
+	push.fbp = copied ? info.source.fbp : uint32_t(dispfb.FBP);
 	push.fbw = uint32_t(dispfb.FBW);
 	push.dbx = uint32_t(dispfb.DBX);
 	push.dby = uint32_t(dispfb.DBY);
@@ -5112,6 +5116,7 @@ ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInf
 	image_info.misc |= Vulkan::IMAGE_MISC_MUTABLE_SRGB_BIT | Vulkan::IMAGE_MISC_FORCE_NO_DEDICATED_BIT;
 
 	Vulkan::ImageHandle circuit1, circuit2;
+	const bool same_picture = info.source.same && display_picture;
 
 	const bool force_progressive = info.force_progressive;
 	// True to include the overscan area.
@@ -5478,8 +5483,9 @@ ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInf
 				image_info.width <<= scanout_scale_log2;
 				image_info.height <<= scanout_scale_log2;
 			}
-			circuit1 = device->create_image(image_info);
-			sample_crtc_circuit(cmd, *circuit1, priv.dispfb1, rect, super_samples, promoted1);
+			circuit1 = same_picture ? display_picture : device->create_image(image_info);
+			if (!same_picture)
+				sample_crtc_circuit(cmd, *circuit1, priv.dispfb1, rect, super_samples, promoted1, info);
 			device->set_name(*circuit1, "Circuit1");
 		}
 
@@ -5536,8 +5542,9 @@ ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInf
 				image_info.width <<= scanout_scale_log2;
 				image_info.height <<= scanout_scale_log2;
 			}
-			circuit2 = device->create_image(image_info);
-			sample_crtc_circuit(cmd, *circuit2, priv.dispfb2, rect, super_samples, promoted2);
+			circuit2 = same_picture ? display_picture : device->create_image(image_info);
+			if (!same_picture)
+				sample_crtc_circuit(cmd, *circuit2, priv.dispfb2, rect, super_samples, promoted2, info);
 			device->set_name(*circuit2, "Circuit2");
 		}
 
@@ -5691,7 +5698,7 @@ ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInf
 
 	device->set_name(*merged, "Merged field");
 
-	if (circuit1)
+	if (circuit1 && !same_picture)
 	{
 		cmd.image_barrier(*circuit1, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
 		                  VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
@@ -5699,7 +5706,7 @@ ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInf
 		                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 	}
 
-	if (circuit2)
+	if (circuit2 && !same_picture)
 	{
 		cmd.image_barrier(*circuit2, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
 		                  VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
@@ -5824,6 +5831,8 @@ ScanoutResult GSRenderer::rt_vsync(const PrivRegisterState &priv, const VSyncInf
 	}
 
 	cmd.end_render_pass();
+
+	display_picture = circuit1 ? circuit1 : circuit2;
 
 	const bool need_intermediate_pass = priv.extwrite.WRITE || is_interlaced || force_deinterlace;
 	VkPipelineStageFlags2 dst_stage =

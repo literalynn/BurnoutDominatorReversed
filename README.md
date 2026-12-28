@@ -204,6 +204,7 @@ The file is in the installation folder (in a Git copy, at the root of the reposi
 | `car_lights` | 100 | brightness of the cars' lights, in percent: `100`, `150` or `200`, to see traffic from further away |
 | `bloom` | true | the glow around bright parts of the picture |
 | `motion_blur` | true | the blur at speed |
+| `dithering` | false | the PS2's 16-bit colours under a pattern of dots, instead of smooth shades |
 | `smooth_crashes` | true | your crashes at the frame rate of the race; `false` halves it there, as the PS2 does |
 
 **Performance**

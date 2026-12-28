@@ -70,6 +70,7 @@ namespace
         RowCarLights,
         RowBloom,
         RowMotionBlur,
+        RowDithering,
         RowSmoothCrashes,
         // Game
         RowVolume,
@@ -422,6 +423,7 @@ namespace
         case RowCarLights: return "Car lights";
         case RowBloom: return "Bloom";
         case RowMotionBlur: return "Motion blur";
+        case RowDithering: return "Dithering";
         case RowSmoothCrashes: return "Smooth crashes";
         case RowVolume: return "Sound volume";
         case RowLanguage: return "Language";
@@ -494,6 +496,7 @@ namespace
         case RowDetail: return s.detailDistance == 100 ? "Original" : std::to_string(s.detailDistance) + "%";
         case RowBloom: return onOff(s.bloom);
         case RowMotionBlur: return onOff(s.motionBlur);
+        case RowDithering: return onOff(s.dithering);
         case RowSmoothCrashes: return onOff(s.smoothCrashes);
         case RowCarLights: return s.carLights == 100 ? "Original" : std::to_string(s.carLights) + "%";
         case RowVibration: return onOff(s.vibration);
@@ -543,6 +546,7 @@ namespace
         case RowCarLights: return "How strong the cars' lights shine";
         case RowBloom: return "The glow around bright parts of the picture";
         case RowMotionBlur: return "The blur at speed";
+        case RowDithering: return "Fewer colours under a pattern of dots, as on a PS2";
         case RowSmoothCrashes: return "Crashes at the full frame rate. Off: half of it, as on a PS2";
         case RowVolume: return "The whole game's. Music and effects have their own in its options";
         case RowLanguage: return "From the next start. A save state keeps its own";
@@ -685,6 +689,9 @@ namespace
             break;
         case RowMotionBlur:
             s.motionBlur = !s.motionBlur;
+            break;
+        case RowDithering:
+            s.dithering = !s.dithering;
             break;
         case RowSmoothCrashes:
             s.smoothCrashes = !s.smoothCrashes;

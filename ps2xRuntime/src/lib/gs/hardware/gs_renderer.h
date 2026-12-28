@@ -135,6 +135,8 @@ struct GsDrawState {
     /* [Burnout] Dithering (DTHE) into a 16-bit target: DIMX, a signed 3-bit
        offset for each pixel of a 4 by 4 square, a nibble each. 0: none. */
     std::uint64_t dimx = 0;
+    /* [Burnout] ...or, without the setting `dithering`: the draw the game dithers keeps all the bits of its colours. */
+    bool whole = false;
 
     /* Depth (ZBUF, TEST.ZTE/ZTST): a depth buffer named by ZBP, as large as
        the target. ZTST 0 NEVER, 1 ALWAYS, 2 GEQUAL, 3 GREATER - the GS keeps

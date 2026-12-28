@@ -164,6 +164,14 @@ struct VSyncInfo
 	bool force_progressive;
 	// If true, includes the overscan area. This results in black borders.
 	bool overscan;
+	// [Burnout] The picture as it was drawn, scanned out in place of its copy in the display buffer
+	// (GSInterface::show_display_copy).
+	struct
+	{
+		bool valid;
+		bool same; // nothing was copied since the picture before: that one again
+		uint32_t fbp;
+	} source;
 	// Tries to counteract field blending.
 	// For force_progressive or super-sampling, setting this to true is usually a good idea.
 	bool anti_blur;
@@ -306,6 +314,8 @@ public:
 	const GIFPath &get_gif_path(uint32_t path) const;
 
 	// [Burnout] done gets the frame on the render thread, once it is submitted.
+	// [Burnout] Before the flush of a vsync, its privileged registers set: fills info.source.
+	void show_display_copy(VSyncInfo &info);
 	void vsync(const VSyncInfo &info, GSRenderer::ScanoutCallback done);
 	bool vsync_can_skip(const VSyncInfo &info) const;
 
@@ -616,6 +626,21 @@ private:
 	                 const ivec4 &uv_bb, const ivec4 &bb);
 	bool sprite_waits(const ivec4 &draws, const ivec4 &reads, size_t num_held) const;
 	void draw_held_sprites();
+	// [Burnout] The game's copy of a finished picture into the display buffer (hold_display_copy, gs_interface.cpp).
+	struct
+	{
+		std::vector<HeldSprite> sprites; // waiting for the vsync that shows them
+		bool shown = false;              // it did: they wait until the game draws the next picture
+		RegisterState registers = {};
+		uint32_t fbp = UINT32_MAX; // the display buffer
+		uint32_t pages = 0;        // its size, once a copy was shown
+		uint32_t undrawn = 0;      // columns of 32 pixels whose last copy was shown without being drawn
+		bool drawn_always = false; // something else than the copy and the scan-out uses the display buffer
+	} display_copy;
+	bool hold_display_copy();
+	void draw_display_copy();
+	void forget_display_copy();
+	void use_page_of_display(uint32_t page, bool written);
 	template <bool quad, unsigned num_vertices>
 	PrimitiveAttribute drawing_kick_primitive_attribute() const;
 	bool triangles_are_steady() const;

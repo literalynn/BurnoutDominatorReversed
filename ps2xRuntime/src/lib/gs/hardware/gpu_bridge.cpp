@@ -57,6 +57,8 @@
 
 #include "gpu_bridge.h"
 
+#include "runtime/host_settings.h"
+
 namespace ps2host {
 
 // [Burnout] Named, not anonymous: a profile recorded in another folder knows its functions (gs_parallel_backend.cpp).
@@ -1937,7 +1939,10 @@ void DrawWhole(Bridge& s, const gs::Gs::DrawCall& call) {
     state.d = ps2gpu::BlendColour(std::min(2u, Bits(c.alpha, 6, 2)));
     state.fix = Bits(c.alpha, 32, 8);
     state.pabe = call.pabe;
-    state.dimx = Is16(state.psm) ? call.dimx : 0;
+    if (Is16(state.psm) && call.dimx) {
+        if (ps2x::hostSettings().dithering) state.dimx = call.dimx;
+        else state.whole = true;
+    }
     // [Burnout] GsDrawState::reduces: a small sprite, whole pixels, that shrinks part of its target by half or so.
     // (Small: the glow's own halvings, over the whole picture, stay as fine as the target.)
     if (state.sprite && tex_source && tex_source == target) {

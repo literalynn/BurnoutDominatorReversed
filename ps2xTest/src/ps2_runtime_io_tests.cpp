@@ -841,6 +841,7 @@ void register_ps2_runtime_io_tests()
             settings.stretchedHud = true;
             settings.bloom = false;
             settings.motionBlur = false;
+            settings.dithering = true;
             settings.smoothCrashes = false;
             settings.directDisplay = false;
             settings.adaptiveResolution = true;
@@ -872,6 +873,7 @@ void register_ps2_runtime_io_tests()
             t.IsTrue(settings.stretchedHud, "stretched_hud round-trips");
             t.IsTrue(!settings.bloom, "bloom round-trips");
             t.IsTrue(!settings.motionBlur, "motion_blur round-trips");
+            t.IsTrue(settings.dithering, "dithering round-trips");
             t.IsTrue(!settings.smoothCrashes, "smooth_crashes round-trips");
             t.IsTrue(!settings.directDisplay, "direct_display round-trips");
             t.IsTrue(settings.adaptiveResolution, "adaptive_resolution round-trips");

@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The finished picture in all its colours, setting `dithering` (December 28, 2026)
+
+- The game ends each frame with a copy: 20 sprites of 32 columns, from its 24-bit picture into the 16-bit display buffer, colours times 255/128, dithered. Everything else is drawn in 24 bits, so 32 levels a colour and the pattern of dots come from this copy alone.
+- Accurate engine, `parallel-gs/gs_interface.*` (`hold_display_copy`, `show_display_copy`, `use_page_of_display`), `gs_renderer.*`, `pgs_sample_circuit.frag` (`COPIED`): the copy waits for the vsync, which reads the 24-bit picture itself and applies the 255/128. It is not drawn, unless the game reads or draws over the display buffer first, as loading screens do; anything but this exact copy is drawn as before. Without progressive scan it is always drawn: the fields come from the display buffer.
+- Fast engine, `hardware/gpu_bridge.cpp`, `gs_renderer.*` (`GsDrawState::whole`): its targets hold 8 bits a colour, so the copy is drawn without the dots and without the cut to five bits.
+- `dithering = true` (F1 > Effects, the launcher's settings) gives the PS2's picture back.
+- A race takes 6.8% less time a picture on an RTX 5090 at 480 Hz and 16 samples, 5.8% less on an integrated Radeon at 1x; with the Fast engine 2.5% less on the Radeon, the same on the RTX 5090. No pixel differs by more than 11 of 255, what the dots add or take away, in a race, a crash and the car selection, with both engines; long runs through the menus, a film, the results and a loading screen have the same pictures. `ps2_gs_tests.cpp`: both engines show each shade doubled exactly, keep it until the next copy, and let the game draw over it.
+
 ## Fast engine: the end of a picture no longer missing on AMD (December 28, 2026)
 
 - `hardware/gs_renderer.cpp` (`kAnyWrite`, `Transition`, `MemoryBarrier`): on an integrated Radeon in high resolution, one picture in ten to twenty kept a strip of an earlier one at its right edge (12 GS pixels wide, a race). The final copy waited for `VK_ACCESS_MEMORY_WRITE_BIT`, which covers every write; AMD's Windows driver did not count among them what a pass draws into a target it may also read (`VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT`). `VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT` is now named too.

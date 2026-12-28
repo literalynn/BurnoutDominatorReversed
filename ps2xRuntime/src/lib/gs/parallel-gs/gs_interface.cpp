@@ -42,6 +42,7 @@ void GSInterface::set_texture_pack(ps2x::TexturePack &pack)
 
 void GSInterface::reset_context_state()
 {
+	display_copy = {};
 	flush();
 	reset_context_state_registers();
 }
@@ -2797,9 +2798,176 @@ void GSInterface::draw_held_sprites()
 	drawing_held_sprites = false;
 }
 
+// [Burnout] The game ends each frame with a copy of the picture, 24 bits a pixel, into the display buffer, 16 bits: its
+// colours doubled and dithered to 5 bits. 16 samples a pixel made that 4% of a race frame, and each dot of the dither
+// pattern a block of 4 by 4 pixels on the screen. The copy now waits for the vsync, which reads the picture itself,
+// doubles its colours (pgs_sample_circuit.frag) and leaves the display buffer as it is. What the game draws before that
+// vsync draws the copy first, as the GS would, and so does what it draws into the display buffer after it: while it
+// loads, the game draws there, over the last picture.
+bool bdr_dithering = true;
+
+static uint32_t display_columns(const ivec4 &box)
+{
+	return (UINT32_MAX >> (31 - std::min(box.z / 32, 31))) & (UINT32_MAX << std::min(box.x / 32, 31));
+}
+
+// With a sprite in the vertex queue. True: it is part of the copy, and waits.
+bool GSInterface::hold_display_copy()
+{
+	auto &prim = registers.prim.desc;
+	auto &ctx = registers.ctx[prim.CTXT];
+	if (ctx.frame.desc.FBP != display_copy.fbp || bdr_dithering || display_copy.drawn_always)
+		return false;
+
+	const auto *pos = &vertex_queue.pos[vertex_queue.count - 2];
+	const auto *attr = &vertex_queue.attr[vertex_queue.count - 2];
+	const ivec2 lo = pos[0].pos, hi = pos[1].pos;
+	const ivec4 box(lo.x >> PGS_SUBPIXEL_BITS, lo.y >> PGS_SUBPIXEL_BITS,
+	                (hi.x >> PGS_SUBPIXEL_BITS) - 1, (hi.y >> PGS_SUBPIXEL_BITS) - 1);
+	constexpr int half = 1 << (PGS_SUBPIXEL_BITS - 1);
+	const auto same_place = [&](int i) {
+		return int(attr[i].uv.x) == pos[i].pos.x + half && int(attr[i].uv.y) == pos[i].pos.y + half;
+	};
+
+	const bool copies =
+			// Columns of 32 pixels over the whole height, texel = pixel.
+			prim.TME && prim.FST && !prim.FGE && !prim.FIX && same_place(0) && same_place(1) &&
+			lo.x % (32 << PGS_SUBPIXEL_BITS) == 0 && hi.x % (32 << PGS_SUBPIXEL_BITS) == 0 && lo.y == 0 &&
+			hi.y % (1 << PGS_SUBPIXEL_BITS) == 0 && hi.x > lo.x && hi.y > 0 && int(ctx.scissor.desc.SCAX0) == 0 &&
+			int(ctx.scissor.desc.SCAY0) == 0 && int(ctx.scissor.desc.SCAX1) >= box.z && int(ctx.scissor.desc.SCAY1) >= box.w &&
+			ctx.tex1.desc.LCM && int(ctx.tex1.desc.K) == 0 && ctx.tex1.desc.MMAG == TEX1Bits::NEAREST &&
+			ctx.clamp.desc.WMS == CLAMPBits::REGION_CLAMP && ctx.clamp.desc.WMT == CLAMPBits::REGION_CLAMP &&
+			ctx.clamp.desc.MINU == 0 && ctx.clamp.desc.MINV == 0 && int(ctx.clamp.desc.MAXU) >= box.z &&
+			int(ctx.clamp.desc.MAXV) >= box.w && (1 << int(ctx.tex0.desc.TW)) > box.z && (1 << int(ctx.tex0.desc.TH)) > box.w &&
+			// From a buffer of the same width.
+			ctx.tex0.desc.PSM == PSMCT24 && ctx.tex0.desc.TBW == ctx.frame.desc.FBW &&
+			ctx.tex0.desc.TBP0 % PGS_BLOCKS_PER_PAGE == 0 &&
+			// The texel's colour times 255 / 128 and nothing else: blended, but by the alpha TEXA gives, 1.
+			ctx.tex0.desc.TFX == COMBINER_MODULATE && ctx.tex0.desc.TCC && attr[0].rgba == 0x80ffffff &&
+			attr[1].rgba == 0x80ffffff && registers.texa.desc.TA0 == 0x80 && !registers.texa.desc.AEM &&
+			(!prim.ABE || (ctx.alpha.bits & 0xff) == 0x44) && registers.colclamp.desc.CLAMP &&
+			// Into every pixel; an alpha test that never passes keeps the depth.
+			(ctx.frame.desc.PSM == PSMCT16S || ctx.frame.desc.PSM == PSMCT16) && ctx.frame.desc.FBMSK == 0 &&
+			(ctx.zbuf.desc.ZMSK || ctx.test.desc.ATE) && ctx.test.desc.ZTST == TESTBits::ZTST_ALWAYS && !ctx.test.desc.DATE &&
+			(!ctx.test.desc.ATE || (ctx.test.desc.ATST == ATST_NEVER && ctx.test.desc.AFAIL == AFAIL_FB_ONLY)) &&
+			!registers.scanmsk.desc.has_mask();
+	if (!copies)
+		return false;
+
+	auto &held = display_copy.sprites;
+	if (display_copy.shown)
+		forget_display_copy();
+	if (!held.empty())
+	{
+		auto &before = display_copy.registers.ctx[display_copy.registers.prim.desc.CTXT];
+		if (box.x != held.back().draws.z + 1 || box.w != held.back().draws.w || ctx.tex0.bits != before.tex0.bits ||
+		    ctx.frame.bits != before.frame.bits)
+			draw_display_copy();
+	}
+	if (held.empty())
+	{
+		if (box.x != 0)
+			return false;
+		display_copy.registers = registers;
+	}
+	held.push_back({ { pos[1], pos[0] }, { attr[1], attr[0] }, box, box });
+	return true;
+}
+
+void GSInterface::forget_display_copy()
+{
+	display_copy.sprites.clear();
+	display_copy.shown = false;
+}
+
+void GSInterface::draw_display_copy()
+{
+	if (display_copy.sprites.empty())
+		return;
+	tracker.flush_render_pass(FlushReason::FBPointer);
+	for (auto &sprite : display_copy.sprites)
+		display_copy.undrawn &= ~display_columns(sprite.draws);
+	held_registers = display_copy.registers;
+	held_sprites = std::move(display_copy.sprites);
+	forget_display_copy();
+	draw_held_sprites();
+}
+
+void GSInterface::show_display_copy(VSyncInfo &info)
+{
+	const auto &priv = priv_registers;
+	const bool en1 = priv.pmode.EN1, en2 = priv.pmode.EN2;
+	const uint32_t fbp = en1 ? priv.dispfb1.FBP : priv.dispfb2.FBP;
+	const bool one_buffer = (en1 || en2) && (!en1 || !en2 || priv.dispfb1.FBP == priv.dispfb2.FBP);
+	const auto &held = display_copy.sprites;
+	if (!held.empty() && !display_copy.shown)
+	{
+		auto &ctx = display_copy.registers.ctx[display_copy.registers.prim.desc.CTXT];
+		const int width = held.back().draws.z + 1, height = held.back().draws.w + 1;
+		const auto covers = [&](const DISPFBBits &fb, const DISPLAYBits &display) {
+			return fb.FBW == ctx.frame.desc.FBW && fb.PSM == ctx.frame.desc.PSM &&
+			       int(fb.DBX + (display.DW + 1) / (display.MAGH + 1)) <= width &&
+			       int(fb.DBY + (display.DH + 1) / (display.MAGV + 1)) <= height;
+		};
+		if (one_buffer && fbp == display_copy.fbp && (!en1 || covers(priv.dispfb1, priv.display1)) &&
+		    (!en2 || covers(priv.dispfb2, priv.display2)))
+		{
+			info.source.valid = true;
+			info.source.fbp = ctx.tex0.desc.TBP0 / PGS_BLOCKS_PER_PAGE;
+			for (auto &sprite : held)
+				display_copy.undrawn |= display_columns(sprite.draws);
+			display_copy.pages = ctx.frame.desc.FBW * ((height + 63) / 64);
+			display_copy.shown = true;
+			return;
+		}
+		draw_display_copy();
+	}
+
+	if (!one_buffer || fbp != display_copy.fbp)
+		display_copy.undrawn = 0;
+	display_copy.fbp = one_buffer ? fbp : UINT32_MAX;
+	info.source.same = display_copy.undrawn != 0;
+}
+
+// What the game draws and transfers, except the copy, uses this page.
+void GSInterface::use_page_of_display(uint32_t page, bool written)
+{
+	auto &copy = display_copy;
+	if (drawing_held_sprites || (copy.sprites.empty() && !copy.undrawn))
+		return;
+	const bool of_display = copy.undrawn && page >= copy.fbp && page < copy.fbp + copy.pages;
+	if (!copy.sprites.empty())
+	{
+		const uint32_t source = copy.registers.ctx[copy.registers.prim.desc.CTXT].tex0.desc.TBP0 / PGS_BLOCKS_PER_PAGE;
+		if (of_display || !copy.shown)
+			draw_display_copy();
+		else if (written && page >= source && page < source + 2 * copy.pages)
+			forget_display_copy();
+	}
+	if (!of_display)
+		return;
+	if (copy.undrawn && !bdr_dithering)
+	{
+		LOGW("The display buffer is %s by the game: its copies are drawn from now on.\n", written ? "written" : "read");
+		copy.drawn_always = true;
+	}
+	copy.undrawn = 0;
+}
+
 template <bool list_primitive, bool fan_primitive, bool quad, unsigned num_vertices>
 void GSInterface::drawing_kick_append()
 {
+	if constexpr (quad && num_vertices == 2)
+		if (!drawing_held_sprites && hold_display_copy())
+			return;
+	if ((display_copy.undrawn && state_tracker.dirty_flags) || (!display_copy.sprites.empty() && !display_copy.shown))
+	{
+		auto &ctx = registers.ctx[registers.prim.desc.CTXT];
+		if (registers.prim.desc.TME)
+			use_page_of_display(ctx.tex0.desc.TBP0 / PGS_BLOCKS_PER_PAGE, false);
+		use_page_of_display(ctx.frame.desc.FBP, true);
+	}
+
 	const bool same_state = state_tracker.dirty_flags == 0;
 	if (!held_sprites.empty() && !drawing_held_sprites && (!same_state || !quad || num_vertices != 2))
 		tracker.flush_render_pass(FlushReason::TextureHazard);
@@ -3487,6 +3655,11 @@ void GSInterface::init_transfer()
 	transfer_state.copy.bitbltbuf = registers.bitbltbuf;
 
 	auto XDIR = transfer_state.copy.trxdir.desc.XDIR;
+
+	if (XDIR != HOST_TO_LOCAL)
+		use_page_of_display(transfer_state.copy.bitbltbuf.desc.SBP / PGS_BLOCKS_PER_PAGE, false);
+	if (XDIR != LOCAL_TO_HOST)
+		use_page_of_display(transfer_state.copy.bitbltbuf.desc.DBP / PGS_BLOCKS_PER_PAGE, true);
 
 	if (XDIR == LOCAL_TO_LOCAL)
 	{
@@ -4758,6 +4931,7 @@ void *GSInterface::map_vram_write(size_t offset, size_t size)
 {
 	if (!size)
 		return nullptr;
+	display_copy = {};
 
 	size_t begin_page = offset / PageSize;
 	size_t end_page = (offset + size - 1) / PageSize;
@@ -4807,6 +4981,9 @@ const void *GSInterface::map_vram_read(size_t offset, size_t size)
 {
 	if (!size)
 		return nullptr;
+	// [Burnout] For a save state. shortcut: once the game draws its next picture, the display buffer of the state
+	// keeps an older one; no picture of a load showed it (the game's copy comes first).
+	draw_display_copy();
 
 	size_t begin_page = offset / PageSize;
 	size_t end_page = (offset + size - 1) / PageSize;

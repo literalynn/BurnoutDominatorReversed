@@ -27,6 +27,7 @@
         {"key": "car_lights", "label": "Car lights", "help": "Brighter headlight and tail light glows: oncoming traffic shows from further away. 100% is the original.", "select": ["100", "150", "200"], "unit": "%"},
         {"key": "bloom", "label": "Bloom", "help": "The glow around bright parts of the picture.", "default": "true"},
         {"key": "motion_blur", "label": "Motion blur", "help": "The blur at speed.", "default": "true"},
+        {"key": "dithering", "label": "Dithering", "help": "The PS2's 16-bit colours under a pattern of dots. Off: smooth shades.", "default": "false"},
         {"key": "smooth_crashes", "label": "Smooth crashes", "help": "Your crashes at the frame rate of the race. The PS2 halves it there.", "default": "true"}]},
       {"title": "Performance", "rows": [
         {"key": "gs_thread", "label": "Graphics on a second core", "help": "The PS2's graphics units run on a processor core of their own."},

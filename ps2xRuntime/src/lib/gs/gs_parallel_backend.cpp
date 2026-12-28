@@ -39,6 +39,7 @@
 namespace ParallelGS
 {
     extern bool bdr_smooth_ui; // patched into gs_interface.cpp
+    extern bool bdr_dithering;
 }
 
 // Named, not anonymous: Clang names what is in an anonymous namespace after the source's path, which a profile
@@ -673,8 +674,22 @@ namespace parallel_backend
         {
             Lock lock(mutex);
             traceCall('P', 0, reinterpret_cast<const uint8_t *>(&request), sizeof(request));
-            gs.flush();
             const ps2x::HostSettings &settings = ps2x::hostSettings();
+            auto &p = gs.get_priv_register_state();
+            p.qwords_lo[0] = request.pmode;
+            p.qwords_lo[2] = priv.smode1;
+            p.qwords_lo[4] = request.smode2;
+            p.qwords_lo[12] = priv.syncv;
+            p.qwords_lo[14] = request.dispfb1;
+            p.qwords_lo[16] = request.display1;
+            p.qwords_lo[18] = request.dispfb2;
+            p.qwords_lo[20] = request.display2;
+            p.qwords_lo[28] = request.bgcolor;
+            ParallelGS::VSyncInfo info{};
+            // Fields take their lines from the display buffer.
+            ParallelGS::bdr_dithering = settings.dithering || !settings.progressiveScan;
+            gs.show_display_copy(info);
+            gs.flush();
             // paraLLEl-GS times its passes only while something reads the times, and for
             // adaptive_resolution and an unlimited rate one VBlank in five (odd: the front end draws every
             // other one, both kinds must count): each timestamp is driver work on this thread
@@ -702,18 +717,6 @@ namespace parallel_backend
             // See parallel-gs/gs_interface.cpp ("HUD smoothing"). Only when the samples make a higher resolution: at the
             // PS2's own, averaging them would just blur the art.
             ParallelGS::bdr_smooth_ui = settings.hudSmoothing && quality.highResolution && quality.samples >= 4;
-            auto &p = gs.get_priv_register_state();
-            p.qwords_lo[0] = request.pmode;
-            p.qwords_lo[2] = priv.smode1;
-            p.qwords_lo[4] = request.smode2;
-            p.qwords_lo[12] = priv.syncv;
-            p.qwords_lo[14] = request.dispfb1;
-            p.qwords_lo[16] = request.display1;
-            p.qwords_lo[18] = request.dispfb2;
-            p.qwords_lo[20] = request.display2;
-            p.qwords_lo[28] = request.bgcolor;
-
-            ParallelGS::VSyncInfo info{};
             info.phase = uint32_t((priv.csr.load() >> 13) & 1);
             info.dst_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
             info.dst_stage = VK_PIPELINE_STAGE_2_COPY_BIT;
