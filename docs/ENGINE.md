@@ -30,7 +30,7 @@ Two clocks have the same layout (`+0` dt, `+8` steps, `+0x20` the step's time, `
 - `0x49159C`, the game's: its step `0x4915BC` is never slowed. The HUD, the race sound and the menus use it.
 - `0x1D1CBC0`, the world's: its step `0x1D1CBE0` is dt divided by the slow motion's divisor (`0x1E6B48` sets it, `0x1E6B50` applies it). Cars, physics, traffic and most cameras use it.
 
-What multiplies by neither changes with the frame rate: `src/burnout_frame_rate.cpp` and `src/burnout_steps.cpp` correct those (E021, E037).
+What multiplies by neither changes with the frame rate: `src/burnout_frame_rate.cpp` and `src/burnout_steps.cpp` correct those (E021, E037, E040).
 
 ## States and events
 
@@ -41,23 +41,40 @@ The current state is at `0x51B908`, the next at `0x51B90C`.
 | `0x4C1B38` | front end | | `0x206C08` |
 | `0x4C1B70` | race, one player | `0x211B58` | `0x211DA8` |
 | `0x4C1B84` | split screen | `0x214720` | `0x214968` |
-| `0x4C1BA0` | not established | | `0x212180` |
+| `0x4C1BA0` | online play, unfinished: its prepare function does nothing, and nothing selects it | | `0x212180` |
+
+`0x24AD80` launches an event. It reads the kind of game at `0x1CA70C0`: 0 World Tour, 1 one player, 2 split screen, 3 party play, 4 online, 5 car viewer (the last two lead nowhere). A builder for each kind (`0x24BF40`, `0x24AE58`, `0x24B290`, `0x24B7C0`) fills the rounds and gives the state. In World Tour and with one player, `0x1CA70C8` holds the event: 0 Race, 1 Burning Lap, 2 Time Attack, 3 Road Rage, 4 Maniac, 5 Domination, 6 Eliminator, 8 Grand Prix, 9 Near Miss, 10 Drift, 11 Burnout Challenge (0, 1 and 11 seen in runs, with their objects below). World Tour's 88 events are in `DATA/DIPRGDAT.BIN`: 21 Maniac, 14 Race, 14 Road Rage, 7 Grand Prix, 7 Eliminator, 7 Burnout Challenge, 6 Burning Lap, 6 Near Miss, 6 Drift. Texts are found by a hash of their name (`0x1DBEC8`) in `LANGUAGE/STRINGS`.
 
 In a race, `0x1D6CA0` picks the event's object from the round's mode number:
 
-| Object | Modes | Event |
+| Object | Event | Modes: one player, split screen, party |
 |---|---|---|
-| `0x4C1BD0` | 1, 4 | not established |
-| `0x4C1DF0` | 2, 13, 30 | a race |
-| `0x4C2060` | 3, 14, 31 | a race |
-| `0x4C26F0` | 11, 29 | Road Rage |
-| `0x4C2A90` | 12 | Road Rage ("battle rage") |
-| `0x4C2D00` | 9, 10, 28 | Burning Lap |
-| `0x4C2F40` | 8, 15 | Eliminator |
-| `0x4C3170` | 5 | not established |
-| `0x4C36E0` | 32 to 35 | a race, four variants |
+| `0x4C1BD0` | Race | 1, 4 |
+| `0x4C1DF0` | Maniac | 2, 13, 30 |
+| `0x4C2060` | Drift and Near Miss Challenges, told apart by the byte `0x4C24C0` (1: Near Miss); a cut mode, Domination | 3, 14, 31 |
+| `0x4C26F0` | Road Rage | 11, -, 29 |
+| `0x4C2A90` | Road Rage ("battle rage") | -, 12 |
+| `0x4C2D00` | Burning Lap, Time Attack (10) | 9 and 10, -, 28 |
+| `0x4C2F40` | Eliminator | 8, 15 |
+| `0x4C36E0` | challenges: Oncoming, Near Miss, Drift, Burnout (word `0x4C390C`, 1 to 4) | 32 to 35; only 35, Burnout, is ever used |
+| `0x4C3170` | a race against the clock, unused | 5 |
+| `0x4C34A0` | a pursuit, unfinished and unused | |
+| `0x4C3950` | probably the car viewer, unused | |
 
-"A race" means that the event shows the Race titles; Maniac, Grand Prix and the challenges were not told apart. All of them share the base update `0x1C6440`.
+A Grand Prix is made of Race rounds with their own round manager: the state's second word is `0x508598` instead of `0x4D6A90`. All the events share the base update `0x1C6440`.
+
+## The world's step
+
+`0x317A98` runs, in order:
+
+1. light by place on the track `0x2EFE68`, brightness and glow of each view `0x148FB0`, animated textures `0x302078`, track streaming `0x317E78` (it stops the world's clock while data is missing);
+2. each car's update (vtable +0x14), the race order `0x2D8618`, traffic `0x30C330`, the props' tree `0x2FCD80`, the opening scenes of the signature shortcuts `0x2F3968` (the track's `Gamedata.bgd`), physics `0x26BD10`, then each car's section of the track `0x2FE070`;
+3. effects between `0x2E2AC8` and `0x2E2BF0`: cars, loose bodies, traffic, contacts `0x2E9120`, roadside dust `0x1C3600`;
+4. a map of what lies around each wrecked player `0x17A968`, from which the crash camera chooses its view, and the vehicles each player touched `0x2DF780`.
+
+`0x2E1F50`, between traffic and props, swaps the player's car for another model; in a race it does nothing.
+
+A car's kind is at +0x2D78: 0 a player, 1 an opponent, 2 a third kind (5 objects at `0x1E9FDD0`) that nothing creates or steps: probably the cars of an online game.
 
 ## Subsystems
 
@@ -89,7 +106,47 @@ Physics bodies have their vtable at +0x214:
 | traffic | `0x1DACC50`, 48 of 0x3740 | `0x282A08` |
 | props | `0x1E59C30`, 32 of 0x720 | `0x27B988` |
 
-A race view (`0x31B888`) draws, in order: lights `0x1C5650`, sky and environment maps `0x2F0440`, a first pass of the track `0x31A688`, traffic, race cars, a second pass `0x31ADF0` and a third `0x31B0D8`, effects `0x2E2DD8`, rivals' markers `0x2D87B8`, bloom `0x1AC968`, then the blur (E031).
+A race view (`0x31B888`) draws, in order: lights `0x1C5650`, sky and environment maps `0x2F0440`, a first pass of the track `0x31A688`, traffic, race cars, a second pass `0x31ADF0` and a third `0x31B0D8`, effects `0x2E2DD8`, then the passes of [The end of a picture](#the-end-of-a-picture) (E031).
+
+## Crashes and takedowns
+
+Every crash of a car goes through `0x2628F8`. `0x26CD90` first picks a handler for a contact from the two bodies, and `0x2521C8` answers whether one may wreck the other, from the table `0x421A40` (victim's class by row) or because the other weighs 4 t or more. A car then crashes when:
+
+| Cause | Function | Condition |
+|---|---|---|
+| wall, scenery | `0x27C508` | a change of speed over 27.5 m/s x f, and the nose towards the wall (cosine over 0.707 x f) |
+| on its roof | `0x27BE90` | tilted by more than 60 degrees, or on a surface that kills |
+| another car, head-on | `0x26D520` | closing at over 150 mph: both crash |
+| traffic | `0x26DE20` | closing at over 75 mph x f, or against a wall at the same time; lighter traffic is only knocked away ("checked") |
+| a wreck, traffic hit by someone | `0x270D10`, `0x26E750` | a contact strong enough for its weight (`0x26FE08`) |
+| a car that lands on it | `0x2732E8` | one of the two in the air, the contact from above |
+| a ram in the side | `0x273130` | at 80 mph or more, 50 to 130 degrees between the two |
+| an explosion | `0x281288`, `0x281630` | in reach of a player's crashbreaker |
+
+f is the body's +0x14E8: 1 for a player (0.25 while boosting if car +0x24D6 is set), 1 for an opponent within about 40 m of a player, down to 0.03 at 80 m, 0.1 or 0.02 just after a player hit it. Bits of +0x12D3, set again at each step, protect a car: 1 and 4 from traffic, 3 from walls, 5 from cars and rolling over. A player has the last three for 2 s after coming back on the road and during a takedown's camera, an opponent for 0.4 s after it hit someone and whenever it is far from the players.
+
+- **The crash.** `0x262AB0` gives it a group and a timer of 1.5 s; `0x27E6C0` wrecks the body (+0x1FF, the car's +0x2CE7) and `0x170C90` is the camera's state (`S_PCGENCRASH`). `0x27A5E8` chooses the slow motion's divisor, `0x1D1CBE8`: 3 while the boost button is held, 99 before an explosion, 1 otherwise. `0x261298` adds a second, twice at most, while the wreck still moves. `0x264228` counts down and ends it.
+- **Aftertouch.** `0x27B1F0` allows it (slow motion only, or 2 s after an explosion), `0x27EAB0` pushes the wreck towards the stick and turns its speed by up to 0.4 degrees a step, less as time goes.
+- **Takedowns.** At the start of a crash, `0x2F94F0` looks for who caused it: the last car that touched it less than 1.5 s before, the one that knocked the traffic it hit, a wreck it hit (type 3 with aftertouch, 4 without). `0x2F9948` keeps the takedown waiting, `0x2F8E68` confirms it 0.1 s later if its author still drives, `0x2FA550` awards it once a crash and `0x1C67C8` counts it, pays the boost and starts the camera (`0x146748`: divisor 3 for 2.5 s of 3.5). Road Rage takes a life there (`0x1CD328`).
+- **Back on the road.** `0x2FC5A0` for a player, who starts from the last place on the route and goes forward until one is free (`0x2FEFC0`); `0x2CD888` for an opponent, three points further back. Both start again at 55 mph, with a second without traffic crashes.
+
+## The end of a picture
+
+After the third pass, a race view ends with, in order:
+
+| Pass | Function | What it does |
+|---|---|---|
+| distance haze | `0x1A8CE8` | mixes in a colour by depth, through the scene's alpha; switch `0x43E819` |
+| brightness | `0x1B59B0` | multiplies by the part of the track's brightness, not drawn when neutral |
+| effects | `0x2E3058` | flashes, fades (`0x2EEB20`) and the takedown's tint (`0x2E3488`), all drawn by `0x1B50A8` |
+| markers, sun test | `0x2D87B8`, `0x2F0388` | |
+| bloom | `0x1AC968` | what is brighter than white, spread, with trails above 100 mph (E040); it uses the depth buffer's memory, so nothing can read depth afterwards; switch `0x43E818` |
+| sun flare | `0x2F0408` | |
+| one blur | `0x1C0178` or `0x1BA1E0` | towards a direction (impact, boost, camera moves), else from the centre, full from 45 mph; switch `0x43E81A` |
+
+Then come the HUD and the menus, and `0x1B5BE0` ends the frame: a contrast pass, (colour - 3) x 141/128 (`0x1B5850`, switch `0x1CA7166`), then the copy to the display (`0x1B1C68`), the only pass with dithering: from 32 bits to 16, with one of four patterns in turn, unless the runner keeps all the colours. The scene is drawn at half range, 128 for white, and the copy doubles it.
+
+GS memory in a race, in pages of 8 KB: the display `0` (640x512, 16 bits), the scene `0x50` (32 bits), depth `0xF0` (24 bits), the kept glow `0x190`, the blurs' half-size picture `0x19D` to `0x1C4`, over the environment maps that the next view draws again.
 
 ## Drawing lists
 
@@ -113,4 +170,4 @@ The engine names things with twelve characters packed into 64 bits, in base 40: 
 
 ## Not established
 
-Who selects the fourth state; the third kind of car (`0x1E9FDD0`, update `0x2F6380`); an entry function for the crash logic, which is spread over the event, the camera and the car (the wrecked flag is car + 0x2CE7); the world step's parts `0x2E1F50`, `0x2F3968` and `0x17A968`.
+What makes a place on the road free for a car that comes back (`0x2FEFC0`); how the crash camera picks its shots (`0x17B588`); takedown types 6 and 9; the word `0x534968`, which turns the contrast pass on; the level from 0 to 3 at `0x1F56F80`; what the pool of two bodies at `0x1D5E2A0` + 0xF45B0 is for. The sections on crashes and on the end of a picture were read, not run, except where a row of FINDINGS says so.

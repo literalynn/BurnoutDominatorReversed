@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 namespace burnout {
 namespace {
@@ -575,6 +576,78 @@ void flashSound(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
         write<uint8_t>(rdram, wait, frames + 1);
     g_flashSound(rdram, ctx, runtime);
 }
+
+// ---- The picture ----
+
+Function g_viewLight = nullptr, g_keepGlow = nullptr, g_addGlow = nullptr;
+
+// 0x149038(a0 = the light of the views, a1 = a player) brings a view's brightness and glow, +0x20 to +0x28, nearer to
+// those of its part of the track at each step: by 0.6 of the way at first (+0x3C is 1), then by 0.03 (2). A cut of the
+// camera gives them at once (0).
+void viewLight(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    const uint32_t view = GPR_U32(ctx, 4) + GPR_U32(ctx, 5) * 0x70;
+    const float last[3] = {read<float>(rdram, view + 0x20), read<float>(rdram, view + 0x24), read<float>(rdram, view + 0x28)};
+    const float k = pace(rdram);
+    g_viewLight(rdram, ctx, runtime);
+    const uint32_t mode = read<uint32_t>(rdram, view + 0x3C);
+    if (k == 1.0f || (mode != 1 && mode != 2))
+        return;
+    const float way = mode == 1 ? 0.6f : 0.03f, share = (1.0f - std::pow(1.0f - way, k)) / way;
+    for (uint32_t i = 0; i < 3; ++i)
+        write(rdram, view + 0x20 + 4 * i, last[i] + (read<float>(rdram, view + 0x20 + 4 * i) - last[i]) * share);
+}
+
+// Above 100 mph lights leave trails. 0x1AD968(a0 = the glow's values, a1 and a2 = the picture's size, a3 and t0 = its
+// place, t1 and t2 = the page and the width of the new glow's buffer, t3 = paused, stack: a cut) adds to the new glow
+// what is left of the one kept from the picture before, +0x8 x 118 of its 128 parts, and keeps the sum; 0x1ADBD8, with
+// the same arguments but for the last two, adds it to the picture. For trails as long as the console's, the sum is kept
+// at the console's rate only. In the pictures between, the kept glow is added to the new one in the new one's buffer,
+// and that goes to the picture: the packets made by the two functions, with their buffers exchanged. The filtered copy
+// moves the new glow half a texel to the right and down on its way to the kept one; here both move it on their way to
+// the picture, so the kept one, already moved, goes half a texel the other way first.
+bool g_glowKept = true;
+constexpr uint32_t kPacket = 0x432B48;    // pointer: where the packet goes on, in the scratchpad
+constexpr uint32_t kGlowBlock = 0x43ECE0; // the kept glow's buffer, 192 pixels wide
+constexpr uint64_t kGlowTexture = 0x6A8000000ull; // TEX0: 32 bits, 1024x1024, times the vertex colour
+
+// REGION_CLAMP to the glow, a quarter of the picture's size, at (x, y).
+uint64_t glowClamp(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+    return 10u | uint64_t(x) << 4 | uint64_t(x + width / 4 - 1) << 14 | uint64_t(y) << 24 | uint64_t(y + height / 4 - 1) << 34;
+}
+
+void keepGlow(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    const uint32_t values = GPR_U32(ctx, 4), width = GPR_U32(ctx, 5), height = GPR_U32(ctx, 6), x = GPR_U32(ctx, 7), y = GPR_U32(ctx, 8);
+    const uint64_t page = GPR_U32(ctx, 9), pages = GPR_U32(ctx, 10), left = static_cast<uint32_t>(read<float>(rdram, values + 8) * 118.0f);
+    const bool cut = READ8(GPR_U32(ctx, 29)) != 0, paused = GPR_U64(ctx, 11) != 0;
+    const uint32_t packet = read<uint32_t>(rdram, kPacket), end = GPR_U32(ctx, 31);
+    g_keepGlow(rdram, ctx, runtime);
+    g_glowKept = cut || paused || !read<uint8_t>(rdram, values + 0xC) || !left || ctx->pc != end || consoleFrame(rdram);
+    if (g_glowKept)
+        return;
+    WRITE64(packet + 0x10, page | pages << 16 | 0xFFull << 56);                                         // FRAME
+    WRITE64(packet + 0x20, read<uint32_t>(rdram, kGlowBlock) | 3u << 14 | kGlowTexture);                // TEX0
+    WRITE64(packet + 0x30, glowClamp(x / 4, y / 4, width, height));                                     // CLAMP
+    WRITE64(packet + 0x60, 0x8000000068ull);                                                            // ALPHA: Cs + Cd
+    WRITE64(packet + 0x70, left | left << 8 | left << 16 | 0x3F80000000000000ull);                      // RGBAQ
+    for (uint32_t vertex = packet + 0x90; vertex < read<uint32_t>(rdram, kPacket); vertex += 0x10) { // UV, then XYZ2
+        const uint64_t from = READ64(vertex);
+        WRITE64(vertex, READ64(vertex + 8) + (16u | 16u << 16));
+        WRITE64(vertex + 8, from);
+    }
+}
+
+void addGlow(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    const uint32_t width = GPR_U32(ctx, 5), height = GPR_U32(ctx, 6), x = GPR_U32(ctx, 7), y = GPR_U32(ctx, 8);
+    const uint64_t page = GPR_U32(ctx, 9), pages = GPR_U32(ctx, 10);
+    const uint32_t packet = read<uint32_t>(rdram, kPacket), end = GPR_U32(ctx, 31);
+    g_addGlow(rdram, ctx, runtime);
+    if (std::exchange(g_glowKept, true) || ctx->pc != end)
+        return;
+    WRITE64(packet + 0x20, page << 5 | pages << 14 | kGlowTexture);  // TEX0
+    WRITE64(packet + 0x40, glowClamp(0, 0, width, height));          // CLAMP
+    for (uint32_t vertex = packet + 0x90; vertex < read<uint32_t>(rdram, kPacket); vertex += 0x10)
+        WRITE64(vertex, READ64(vertex) - ((x * 4 + 8) | (y * 4 + 8) << 16)); // UV
+}
 } // namespace
 
 void installSteps(PS2Runtime& runtime) {
@@ -622,5 +695,9 @@ void installSteps(PS2Runtime& runtime) {
     wrap(runtime, 0x2B5538, g_gearWobble, gearWobble);
     wrap(runtime, 0x2B5730, g_airEngine, airEngine);
     wrap(runtime, 0x2C0558, g_flashSound, flashSound);
+
+    wrap(runtime, 0x149038, g_viewLight, viewLight);
+    wrap(runtime, 0x1AD968, g_keepGlow, keepGlow);
+    wrap(runtime, 0x1ADBD8, g_addGlow, addGlow);
 }
 } // namespace burnout

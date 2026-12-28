@@ -441,6 +441,8 @@ void testSteps() {
         static void put(uint32_t address, float value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); }
         static int32_t word(uint32_t address) { int32_t value; std::memcpy(&value, rdram.data() + address, sizeof(value)); return value; }
         static void setWord(uint32_t address, int32_t value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); }
+        static uint64_t wide(uint32_t address) { uint64_t value; std::memcpy(&value, rdram.data() + address, sizeof(value)); return value; }
+        static void setWide(uint32_t address, uint64_t value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); }
         static void add(uint32_t address, float value) { put(address, get(address) + value); }
         static void multiply(uint32_t address, float value) { put(address, get(address) * value); }
         static float towards(float value, float last, float away, float back) {
@@ -521,6 +523,26 @@ void testSteps() {
     GAME(0x2C0558, if (rdram[kCar + 0x28]) --rdram[kCar + 0x28]);
     for (const uint32_t address : {0x1C3600u, 0x2E6DB8u, 0x2B1070u, 0x2B1290u, 0x2A6A78u, 0x2BA860u, 0x2A0A50u, 0x2A06D0u, 0x2A7C10u})
         GAME(address, ++runs);
+    GAME(0x149038, {
+        const float way = G::word(kCar + 0x3C) == 1 ? 0.6f : 0.03f;
+        if (const float left = G::get(kCar + 0x2C) - G::get(kCar + 0x20); std::fabs(left) > 0.01f) G::add(kCar + 0x20, left * way);
+    });
+    GAME(0x1AD968, { // the new glow and what is left of the kept one, into the kept one: one sprite of the game's five
+        const uint32_t packet = G::word(0x432B48);
+        G::setWide(packet + 0x10, 0x190 | 3 << 16);
+        G::setWide(packet + 0x20, getRegU32(ctx, 9) << 5);
+        G::setWide(packet + 0x60, uint64_t(G::get(kCar + 8) * 118.0f) << 32 | 0x29);
+        G::setWide(packet + 0x70, 0x3F80000000808080ull);
+        G::setWide(packet + 0x90, 0x00100020); // UV, then XYZ2
+        G::setWide(packet + 0x98, 0x02000400);
+        G::setWord(0x432B48, packet + 0xA0);
+    });
+    GAME(0x1ADBD8, { // the kept glow into the picture
+        const uint32_t packet = G::word(0x432B48);
+        G::setWide(packet + 0x20, 0x3200);
+        G::setWide(packet + 0x90, 0x02000400);
+        G::setWord(0x432B48, packet + 0xA0);
+    });
 #undef GAME
     burnout::installSteps(*runtime);
 
@@ -712,6 +734,47 @@ void testSteps() {
         setReg(ctx, 31, from);
         g_ps2RecompiledFunctionTable[0x2E6660 >> 2](rdram.data(), &ctx, runtime.get());
         check(closeTo(G::get(kCar + 0x520), metres), "the smoke of a slide");
+    }
+
+    // The picture: its light, and the trails of what shone during the first sixtieth of a second.
+    for (const auto [mode, seconds] : {std::pair{1, 0.05f}, {2, 0.5f}})
+        same("the light of another part of the track", 0.01f, seconds, 0x149038, kCar + 0x20,
+             [mode = mode](R5900Context&) { G::put(kCar + 0x2C, 1.0f); G::setWord(kCar + 0x3C, mode); });
+    for (const uint32_t rate : {60u, 120u, 480u}) {
+        constexpr uint32_t kKeep = 0x300000, kAdd = kKeep + 0xA0, kStack = 0x310000;
+        rdram.assign(PS2_RAM_SIZE, 0);
+        ps2x::setVBlankRate(rate == 60 ? 0 : rate);
+        G::put(kCar + 8, 0.9f); // 106 parts of 128
+        rdram[kCar + 0xC] = 1;
+        G::setWord(0x43ECE0, 0x3200);
+        G::setWord(kFrameSteps, 1);
+        float kept = 0.0f;
+        for (int step = 1; step <= int(rate / 6); ++step) {
+            G::setWord(kSteps, step);
+            G::setWord(0x432B48, kKeep);
+            for (const uint32_t function : {0x1AD968u, 0x1ADBD8u}) {
+                R5900Context ctx{};
+                const uint32_t arguments[] = {kCar, 640, 448, 64, 32, 0xEE, 5, 0};
+                for (int i = 0; i < 8; ++i)
+                    setReg(ctx, 4 + i, arguments[i]);
+                setReg(ctx, 29, kStack);
+                setReg(ctx, 31, kReturn);
+                g_ps2RecompiledFunctionTable[function >> 2](rdram.data(), &ctx, runtime.get());
+            }
+            float fresh = step <= int(rate / 60) ? 1.0f : 0.0f;
+            const auto buffer = [&](uint64_t block) -> float& { return block == 0x3200 ? kept : fresh; };
+            float& to = buffer((G::wide(kKeep + 0x10) & 0x1FF) << 5);
+            const float from = buffer(G::wide(kKeep + 0x20) & 0x3FFF) * float(G::wide(kKeep + 0x70) & 0xFF) / 128.0f;
+            const uint64_t alpha = G::wide(kKeep + 0x60);
+            const float fixed = float(alpha >> 32) / 128.0f;
+            to = (alpha & 0xFF) == 0x29 ? to * fixed + from : from * fixed + to;
+            const float seen = buffer(G::wide(kAdd + 0x20) & 0x3FFF), console = std::pow(106.0f / 128.0f, float((step - 1) * 60 / int(rate)));
+            check(std::fabs(seen - console) < 0.001f, "a light's trail at " + std::to_string(rate) + ": " + std::to_string(seen) + " for " + std::to_string(console));
+            if (step * 60 % int(rate) == 0)
+                check(G::wide(kKeep + 0x90) == 0x00100020 && G::wide(kAdd + 0x90) == 0x02000400, "a console frame draws as the game does");
+            else
+                check(G::wide(kKeep + 0x90) == 0x02100410 && G::wide(kKeep + 0x98) == 0x00100020 && G::wide(kAdd + 0x90) == 0x017802F8, "the others from one buffer to the other");
+        }
     }
     same("the engine's sound in a jump", 0.01f, 0.5f, 0x2B5730, kCar + 0x6EA4, [](R5900Context&) { G::put(kCar + 0x6EA4, 1.0f); rdram[kCar + 0x6EA1] = 1; });
 
