@@ -483,7 +483,7 @@ void testSteps() {
 
     // Calls a function at each step (or each frame of `frame` steps) for a time, then gives back a value of the car.
     const auto after = [&](uint32_t rate, float seconds, uint32_t address, const std::function<void(R5900Context&)>& start, int frame = 1,
-                           uint32_t returnAddress = kReturn) {
+                           uint32_t returnAddress = 0x100000u) { // kReturn: GCC and MSVC refuse a local name here
         rdram.assign(PS2_RAM_SIZE, 0);
         ps2x::setVBlankRate(rate == 60 ? 0 : rate);
         dt = 1.0f / static_cast<float>(rate);

@@ -176,7 +176,7 @@
     "Display limit": "表示フレーム数の上限",
     "The most frames a second the window shows. 0: no limit.": "ウィンドウが1秒間に表示する最大フレーム数です。0で上限なしになります。",
     "Direct display": "ダイレクト表示",
-    "Vulkan shows the picture itself: more frames a second. Turn it off if a recording program or an overlay does not see the game. A change applies from the game's next start.": "Vulkanが映像を直接表示し、1秒あたりのフレーム数が増えます。録画ソフトやオーバーレイがゲームを認識しない場合はオフにしてください。変更は次回のゲーム起動時に反映されます。",
+    "On Windows, Vulkan shows the picture itself: more frames a second. Turn it off if a recording program or an overlay does not see the game. A change applies from the game's next start.": "Windowsでは、Vulkanが映像を直接表示し、1秒あたりのフレーム数が増えます。録画ソフトやオーバーレイがゲームを認識しない場合はオフにしてください。変更は次回のゲーム起動時に反映されます。",
     "Frame counter": "フレームレート表示",
     "Frames a second, in the window's corner.": "1秒間のフレーム数をウィンドウの隅に表示します。",
     "Sound and language": "サウンドと言語",

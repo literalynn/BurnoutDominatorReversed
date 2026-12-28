@@ -187,6 +187,9 @@ class LauncherTests(unittest.TestCase):
             self.assertTrue((app.local / "profiles" / "Imported" / "saves" / "BESLES-54627-BD" / "icon.sys").is_file())
             with self.assertRaises(ValueError):
                 app.new_profile("Broken", str(temp / "nowhere"))
+            with self.assertRaises(ValueError):
+                app.new_profile("imported", str(save))  # the same folder on Windows
+            self.assertTrue((app.local / "profiles" / "Imported" / "saves" / "BESLES-54627-BD" / "icon.sys").is_file())
             self.assertEqual(app.profiles(), ["Default", "Imported"])
 
     def test_a_new_profile_can_have_everything_unlocked(self):
@@ -213,6 +216,8 @@ class LauncherTests(unittest.TestCase):
             app.local.mkdir()
             with self.assertRaisesRegex(ValueError, "no save of the game"):
                 app.new_profile("Too soon", "", True)
+            with self.assertRaisesRegex(ValueError, "folder does not exist"):
+                app.new_profile("Mistyped", str(Path(temp) / "nowhere"), True)
             card = app.local / "saves" / "BESLES-54627-BD"
             card.mkdir(parents=True)
             (app.local / "states").mkdir()

@@ -509,9 +509,6 @@ namespace direct_display_impl
                 const auto has = [&](VkPresentModeKHR mode) { return std::find(modes, modes + count, mode) != modes + count; };
                 VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
                 info.surface = surface;
-                info.minImageCount = std::max(4u, can.minImageCount + 1u);
-                if (can.maxImageCount != 0)
-                    info.minImageCount = std::min(info.minImageCount, can.maxImageCount);
                 info.imageFormat = format.format;
                 info.imageColorSpace = format.colorSpace;
                 info.imageExtent = can.currentExtent.width != UINT32_MAX ? can.currentExtent : extent;
@@ -525,6 +522,10 @@ namespace direct_display_impl
                                    : has(VK_PRESENT_MODE_IMMEDIATE_KHR) ? VK_PRESENT_MODE_IMMEDIATE_KHR
                                    : has(VK_PRESENT_MODE_MAILBOX_KHR)   ? VK_PRESENT_MODE_MAILBOX_KHR
                                                                         : VK_PRESENT_MODE_FIFO_KHR;
+                // Without mailbox every frame waits its turn at the monitor: one image fewer is one refresh less to wait.
+                info.minImageCount = info.presentMode == VK_PRESENT_MODE_FIFO_KHR ? can.minImageCount + 1u : std::max(4u, can.minImageCount + 1u);
+                if (can.maxImageCount != 0)
+                    info.minImageCount = std::min(info.minImageCount, can.maxImageCount);
                 info.clipped = VK_TRUE;
                 info.oldSwapchain = old;
                 const VkResult made = vkCreateSwapchainKHR(d.device, &info, nullptr, &swapchain);

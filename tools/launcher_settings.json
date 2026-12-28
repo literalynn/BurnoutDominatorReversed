@@ -11,7 +11,7 @@
          "select": ["50", "60", "120", "144", "165", "240", "360", "480", "unlimited"], "custom": "200", "number": [60, 1000], "unit": " fps"},
         {"key": "vsync", "label": "Vertical sync", "help": "Waits for the monitor: no tearing."},
         {"key": "fps_limit", "label": "Display limit", "help": "The most frames a second the window shows. 0: no limit.", "number": [0, 10000]},
-        {"key": "direct_display", "label": "Direct display", "help": "Vulkan shows the picture itself: more frames a second. Turn it off if a recording program or an overlay does not see the game. A change applies from the game's next start.", "default": "true"},
+        {"key": "direct_display", "label": "Direct display", "help": "On Windows, Vulkan shows the picture itself: more frames a second. Turn it off if a recording program or an overlay does not see the game. A change applies from the game's next start.", "default": "true"},
         {"key": "show_fps", "label": "Frame counter", "help": "Frames a second, in the window's corner."}]},
       {"title": "Picture quality", "rows": [
         {"key": "renderer", "label": "Graphics engine", "help": "Fast asks much less of the graphics card, for a picture very close to the PS2's. A change applies from the game's next start.", "choice": ["accurate", "fast"], "default": "accurate"},

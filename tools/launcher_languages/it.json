@@ -175,7 +175,7 @@
     "Display limit": "Limite di visualizzazione",
     "The most frames a second the window shows. 0: no limit.": "Il numero massimo di fotogrammi al secondo che la finestra mostra. 0: nessun limite.",
     "Direct display": "Visualizzazione diretta",
-    "Vulkan shows the picture itself: more frames a second. Turn it off if a recording program or an overlay does not see the game. A change applies from the game's next start.": "Vulkan mostra direttamente l'immagine: più fotogrammi al secondo. La disattivi se un programma di registrazione o un overlay non vede il gioco. La modifica vale dal prossimo avvio del gioco.",
+    "On Windows, Vulkan shows the picture itself: more frames a second. Turn it off if a recording program or an overlay does not see the game. A change applies from the game's next start.": "Su Windows, Vulkan mostra direttamente l'immagine: più fotogrammi al secondo. La disattivi se un programma di registrazione o un overlay non vede il gioco. La modifica vale dal prossimo avvio del gioco.",
     "Frame counter": "Contatore dei fotogrammi",
     "Frames a second, in the window's corner.": "I fotogrammi al secondo, nell'angolo della finestra.",
     "Sound and language": "Audio e lingua",

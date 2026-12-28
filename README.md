@@ -261,7 +261,7 @@ The folder is `mods`, next to `settings.ini`. To remove a mod, delete its folder
 
 **Can two people play in split screen?** Not yet: the game only receives one controller.
 
-**Is there an "unlock everything" option?** No. Progress comes from playing, or from a save you bring.
+**Is there an "unlock everything" option?** Yes: in the launcher, **+** next to the save profiles, then *Everything unlocked*. It makes a new profile from a copy of your save, so the game must have saved once.
 
 **Are the PSP version's extra tracks in it?** No, their data is not on the PS2 disc.
 

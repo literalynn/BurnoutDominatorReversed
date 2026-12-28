@@ -67,11 +67,14 @@ def profiles(folder: Path) -> list[str]:
     return [DEFAULT_PROFILE, *(name for name in names if name != DEFAULT_PROFILE)]
 
 
+NO_SAVE_TO_UNLOCK = "There is no save of the game to unlock. Start the game, create a profile there and let it save, then try again."
+
+
 def copy_saves(source: Path, profile: Path, unlocked: bool = False) -> None:
     """Copy the saves a player points at into a new profile's folder. `source` is a profile or work folder (it has
     "saves"), a memory card folder (it holds save folders) or one save folder (it holds icon.sys). `unlocked`: with
     every event, car and track, and without the save states, which would bring the old progress back."""
-    if not source.is_dir() and not unlocked:
+    if not source.is_dir():
         raise ValueError("This folder does not exist.")
     if (source / "saves").is_dir():
         for part in ("saves", "saves_slot1", "states")[:2 if unlocked else 3]:
@@ -81,11 +84,11 @@ def copy_saves(source: Path, profile: Path, unlocked: bool = False) -> None:
         shutil.copytree(source, profile / "saves" / source.name)
     elif any(source.glob("*/icon.sys")):
         shutil.copytree(source, profile / "saves")
-    elif not unlocked:
+    else:
         raise ValueError("No PS2 save in this folder. Choose a save folder (it holds icon.sys), the folder above it, "
                          "or a profile's folder.")
     if unlocked and not unlock_card(profile / "saves"):
-        raise ValueError("There is no save of the game to unlock. Start the game, create a profile there and let it save, then try again.")
+        raise ValueError(NO_SAVE_TO_UNLOCK)
 
 
 def tool(name: str, *arguments: str) -> list[str]:
@@ -423,10 +426,13 @@ class Launcher:
         """A new profile, empty or holding a copy of the saves in the folder `saves`; `unlocked`, with everything
         unlocked in the copy, of the selected profile's saves when `saves` is empty."""
         name = name.strip()
-        if not PROFILE_NAME.fullmatch(name) or name in self.profiles():
+        # Whatever the case: on Windows, "max" is the folder of "Max".
+        if not PROFILE_NAME.fullmatch(name) or name.casefold() in map(str.casefold, self.profiles()):
             raise ValueError("Use a new name made of letters, digits, spaces, - and _ (40 at most).")
         target = profile_dir(name, self.local, self.root)
         source = Path(saves.strip().strip('"')) if saves.strip() else profile_dir(self.profile(), self.local, self.root) if unlocked else None
+        if source and not saves.strip() and not (source / "saves").is_dir():
+            raise ValueError(NO_SAVE_TO_UNLOCK)
         if source:
             try:
                 copy_saves(source, target, unlocked)
