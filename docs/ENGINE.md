@@ -139,6 +139,7 @@ After the third pass, a race view ends with, in order:
 | distance haze | `0x1A8CE8` | mixes in a colour by depth, which the console first copies into the scene's alpha (`0x1A8EC0`, then `0x1A9490`); the Accurate engine reads depth itself (E042); switch `0x43E819` |
 | brightness | `0x1B59B0` | multiplies by the part of the track's brightness, not drawn when neutral |
 | effects | `0x2E3058` | flashes, fades (`0x2EEB20`) and the takedown's tint (`0x2E3488`), all drawn by `0x1B50A8` |
+| smoke, sparks | `0x2E3850` | 37 particle systems. While the player's car is a wreck (+0x2CE7), `0x2E36C0` draws them at a quarter of the size instead: `0x1C2520` shrinks depth, `0x1C2408` and `0x1C2470` put the result over the scene |
 | markers, sun test | `0x2D87B8`, `0x2F0388` | |
 | bloom | `0x1AC968` | what is brighter than white, spread, with trails above 100 mph (E040); it uses the depth buffer's memory, so nothing can read depth afterwards; drawn in whole passes here (E041); switch `0x43E818` |
 | sun flare | `0x2F0408` | |

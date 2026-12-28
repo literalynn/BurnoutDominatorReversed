@@ -20,7 +20,7 @@
 namespace burnout {
 namespace {
 using Function = PS2Runtime::RecompiledFunction;
-Function g_bright = nullptr, g_shrink = nullptr, g_blend = nullptr, g_hazeDepth = nullptr, g_haze = nullptr;
+Function g_bright = nullptr, g_shrink = nullptr, g_blend = nullptr, g_hazeDepth = nullptr, g_haze = nullptr, g_smallDepth = nullptr;
 
 constexpr uint32_t kPacket = 0x432B48;    // pointer: where the packet goes on, in the scratchpad
 constexpr uint32_t kGlowBlock = 0x43ECE0; // the kept glow's buffer, right after the depth buffer
@@ -124,6 +124,21 @@ void haze(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
         readsDepth(rdram, ctx, runtime, 10 + 2 * (((x + width + 31) >> 5) - (x >> 5)), page);
 }
 
+// While the player's car is a wreck, 0x2E36C0 draws the smoke and the sparks at a quarter of the picture's size, against depth
+// that 0x1C2520(a0 = the small picture, its width and height first, t2 = 4) shrinks, 16 columns at a time, from a texture of
+// 1024 lines. What follows depth's own lies under the small picture, so that the fast engine made the texture again, 4 MB, for
+// each of the 12 strips. Here the texture has 512 lines and stops at the last one of the picture.
+void smallDepth(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    const uint32_t size = GPR_U32(ctx, 4), step = GPR_U32(ctx, 10), end = GPR_U32(ctx, 31);
+    const uint32_t strips = (READ32(size) + 63) / 64 * step, lines = READ32(size + 4) * step;
+    g_smallDepth(rdram, ctx, runtime);
+    const uint32_t tex0 = word(rdram, kPacket) - (13 + strips * 2) * 16 + 6 * 16, clamp = tex0 + 2 * 16;
+    if (ctx->pc != end || READ64(tex0 + 8) != TEX0 || (READ64(tex0) >> 30 & 15) != 10 || READ64(clamp + 8) != CLAMP || !lines || lines > 512)
+        return;
+    WRITE64(tex0, READ64(tex0) - (1ull << 30));
+    WRITE64(clamp, (READ64(clamp) & ~(0x3FFull << 34)) | uint64_t(lines - 1) << 34);
+}
+
 // 0x1ACD48(a0 = the glow's values, a1 and a2 = the picture's size, a3 and t0 = its place, t1 and t2 = its page and
 // columns, t3 = the depth buffer's page, stack = the page and the columns of the result): what is brighter than the
 // threshold, amplified, at half the size. For each strip of 64 pixels it copies the picture less the threshold into
@@ -219,6 +234,7 @@ void installEffects(PS2Runtime& runtime) {
     wrap(runtime, 0x1A8EC0, g_hazeDepth, hazeDepth);
     wrap(runtime, 0x1A9490, g_haze, haze);
     wrap(runtime, 0x1ACD48, g_bright, bright);
+    wrap(runtime, 0x1C2520, g_smallDepth, smallDepth);
     wrap(runtime, 0x1BA688, g_shrink, shrink);
     wrap(runtime, 0x1BB348, g_blend, blend);
 }

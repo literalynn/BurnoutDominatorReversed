@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Fast engine: textures decoded once, not every picture (December 28, 2026)
+
+- `gs/hardware/gpu_bridge.cpp`: an image written back to the GPU's local memory made all the blocks of its rows newer there than the CPU's. Now only those it covers are (`Covers`, `Holds`), so that a palette the game put beside a buffer is loaded from the CPU's copy, and a texture there stays decoded (`Undrawn`, kept for the texture packs alone until now). Loaded on the GPU, a palette made its textures new ones every picture, among them a smoke texture of 1024 by 256.
+- `Owned::drawn_top_serial`: a texture in the top bytes of an image's words stays decoded while only the other bytes are drawn.
+- `src/burnout_effects.cpp`, `smallDepth`: see `docs/ENGINE.md`, the wreck's smoke. The fast engine decoded 4 MB for each of 12 strips a picture.
+- A texture under REGION_CLAMP ends at its last row there.
+- A race decodes 2 to 4 textures a picture instead of 8, and a frame takes 2.5% less time on the integrated Radeon. The pictures are the same to the bit in ten scenes and menus.
+
 ## The fast engine copies the depth buffer no more in a race (December 28, 2026)
 
 The game keeps its smoke's texture in the top bytes of the depth buffer and its glow's buffers over the rest, so that the fast engine wrote the whole depth buffer to memory twice a picture and read it back once: 5% of an integrated Radeon's time.

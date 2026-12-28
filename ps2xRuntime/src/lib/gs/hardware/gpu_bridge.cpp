@@ -135,6 +135,7 @@ struct Owned {
     Pages stale_top;                // [Burnout] of stale_pages, those whose words' top bytes may have changed too
     u64 reloads[4] = {};            // reloads, by why
     u64 drawn_serial = 0;           // when the GPU last drew into it (Bridge::serial)
+    u64 drawn_top_serial = 0;       // [Burnout] ...the top bytes of its words too
     u64 checked = 0;                // Bridge::newer_epoch when Use last looked at the others
 };
 
@@ -291,14 +292,12 @@ struct Bridge {
     // 256-byte block, which copy is current.
     enum : u8 { kSame = 0, kCpuNewer = 1, kGpuNewer = 2 };
     std::vector<u8> blocks = std::vector<u8>(16384, kSame);
-    // [Burnout] For the packs: what the GPU drew of each block (the low 24 bits of its words, their top byte) since
+    // [Burnout] What the GPU drew of each block (the low 24 bits of its words, their top byte) since
     // the CPU's copy last had it. A write-back makes all of its rows the GPU's; where nothing was drawn, and in the
-    // top bytes over a 24-bit image (the sky's place), the CPU's copy still is the texture, and names it.
+    // top bytes over a 24-bit image (the sky's place), the CPU's copy still is the texture, and names it for the packs.
     enum : u8 { kDrawnLow = 1, kDrawnTop = 2 };
     std::vector<u8> drawn = std::vector<u8>(16384, 0);
     // The CLUT rows (bit r for row r) loaded on the GPU from blocks like these.
-    std::array<u32, 256> pack_clut{};
-    u32 pack_clut_rows = 0;
     // A transfer's blocks it writes in part where the GPU holds them newer:
     // its pixels there patched into the GPU's memory once it is done
     // (ApplyPatch), not the blocks brought back first (the CPU would wait for
@@ -457,11 +456,11 @@ void ColumnsOf(const Owned& o, const Pages& pages, u32 limit, u32* first, u32* e
     *end = std::min((hi + 1) * 64, limit);
 }
 
-/* [Burnout] Whether what `o` has yet to write back may cover this block: of the pages drawn, what lies within the
-   pixels drawn so far. (The game keeps palettes in the part of a page that its targets leave free.) */
-bool DrewOn(const Owned& o, u32 block) {
+/* [Burnout] Whether this block holds pixels of `o` within those drawn so far. (The game keeps palettes in the part
+   of a page that its targets leave free.) */
+bool Covers(const Owned& o, u32 block) {
     const u32 page = block / 32, base = o.begin / 32;
-    if (!o.dirty_pages[page] || page < base) return false;
+    if (page < base) return false;
     static const auto places = [] {         // each block's pixels in its page, for each format
         std::array<std::array<std::array<u8, 2>, 32>, 64> at{};
         u32 none;
@@ -494,6 +493,16 @@ void DepthDone(Bridge& b, Owned& z) {
     z.dirty_end = 0;
 }
 
+/* [Burnout] Whether `o` drew on this block what it has yet to write back, or on one of [begin, end). */
+bool DrewOn(const Owned& o, u32 block) { return o.dirty_pages[block / 32] && Covers(o, block); }
+
+bool Holds(const Owned& o, u32 begin, u32 end) {
+    if (!o.gpu_newer) return false;
+    for (u32 i = std::max(begin, o.dirty_begin); i < std::min({end, o.dirty_end, 16384u}); ++i)
+        if (DrewOn(o, i)) return true;
+    return false;
+}
+
 /* What the GPU drew into an image, swizzled into the GPU's local memory - on
    the GPU, nothing waiting. */
 void WriteBack(Bridge& b, Owned& o) {
@@ -505,10 +514,14 @@ void WriteBack(Bridge& b, Owned& o) {
     // frame.
     u32 first_col = 0, end_col = o.x1;
     ColumnsOf(o, o.dirty_pages, o.x1, &first_col, &end_col);
-    if (b.pack) {
-        const u8 drew = o.drew_top ? Bridge::kDrawnLow | Bridge::kDrawnTop : Bridge::kDrawnLow;
-        for (u32 i = o.begin; i < 16384; ++i)
-            if (DrewOn(o, i)) b.drawn[i] |= drew;
+    const u8 drew = o.drew_top ? Bridge::kDrawnLow | Bridge::kDrawnTop : Bridge::kDrawnLow;
+    const u32 page_height = Is16(o.psm) ? 64 : 32, columns = std::max(1u, o.fbw);
+    for (u32 p = o.begin / 32; p < 512; ++p) {
+        if (!o.dirty_pages[p]) continue;
+        const u32 at = p - o.begin / 32;        // most pages whole
+        const bool whole = (at % columns + 1) * 64 <= o.x1 && (at / columns + 1) * page_height <= o.y1;
+        for (u32 i = p * 32; i < p * 32 + 32; ++i)
+            if (whole || DrewOn(o, i)) b.drawn[i] |= drew;
     }
     o.dirty_pages.reset();
     o.drew_top = false;
@@ -524,9 +537,9 @@ void WriteBack(Bridge& b, Owned& o) {
     const bool done = o.depth ? b.renderer->DepthToMemory(o.fbp, o.width, o.height, o.fbw, o.psm, end_col, last, first,
                                                           first_col)
                               : b.renderer->TargetToMemory(o.fbp, o.fbw, o.psm, end_col, last, first, first_col);
-    if (done)
-        std::fill(b.blocks.begin() + std::min(o.dirty_begin, 16384u),
-                  b.blocks.begin() + std::min(o.dirty_end, 16384u), Bridge::kGpuNewer);
+    // [Burnout] The blocks it covers alone: the others are as they were, on both sides.
+    for (u32 i = o.dirty_begin; done && i < std::min(o.dirty_end, 16384u); ++i)
+        if (Covers(o, i)) b.blocks[i] = Bridge::kGpuNewer;
     o.dirty_begin = ~0u;
     o.dirty_end = 0;
 }
@@ -539,7 +552,7 @@ void Sync(Bridge& b, u32 begin, u32 end, bool write, const Owned* except = nullp
     ++b.mutations;
     ApplyPatch(b);
     for (Owned& o : b.owned)
-        if (&o != except && o.gpu_newer && o.dirty_begin < end && begin < o.dirty_end) WriteBack(b, o);
+        if (&o != except && (write ? o.gpu_newer && o.dirty_begin < end && begin < o.dirty_end : Holds(o, begin, end))) WriteBack(b, o);
     Coherent(b, begin, end, false);
     if (write) std::fill(b.blocks.begin() + begin, b.blocks.begin() + std::min(end, 16384u), Bridge::kCpuNewer);
     for (Owned& o : b.owned) {
@@ -754,9 +767,10 @@ inline void Drew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0, bool top =
         o.x1 = std::max(o.x1, x1);
         o.y1 = std::max(o.y1, y1);
         o.drawn_serial = ++b.serial;
-        return;
+    } else {
+        DrewAnew(b, o, x0, x1, y1, y0);
     }
-    DrewAnew(b, o, x0, x1, y1, y0);
+    if (top) o.drawn_top_serial = o.drawn_serial;
 }
 
 void DrewAnew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0) {
@@ -990,18 +1004,6 @@ bool LoadClut(Bridge& b, u64 tex0, u64 texa) {
     b.clut_cpu &= ~rows;
     for (u32 r = 0; r < 16; ++r)
         if (rows >> r & 1) ++b.clut_generation[r];
-    // [Burnout] And for its name, from the CPU's copy where that has it.
-    if (b.pack) {
-        b.pack_clut_rows &= ~rows;
-        if (cpsm == gs::PSMCT32 && Undrawn(b, cbp, 1, load.eight ? 16 : 8, load.eight ? 16 : 2, cpsm)) {
-            for (u32 i = 0; i < (load.eight ? 256u : 16u); ++i) {
-                const u32 p = (i & 0xE7) | (i & 0x08) << 1 | (i & 0x10) >> 1;
-                b.pack_clut[load.eight ? i : csa % 16 * 16 + i] =
-                    b.model.memory.Read(cbp, 1, load.eight ? p % 16 : i % 8, load.eight ? p / 16 : i / 8, cpsm);
-            }
-            b.pack_clut_rows |= rows;
-        }
-    }
     return true;
 }
 
@@ -1009,7 +1011,7 @@ bool LoadClut(Bridge& b, u64 tex0, u64 texa) {
    over them and not yet swizzled into GPU memory, or GPU memory newer. */
 bool GpuHolds(const Bridge& b, u32 begin, u32 end) {
     for (const Owned& o : b.owned)
-        if (o.gpu_newer && o.dirty_begin < end && begin < o.dirty_end) return true;
+        if (Holds(o, begin, end)) return true;
     end = std::min(end, 16384u);
     for (u32 i = begin; i < end; ++i)
         if (b.blocks[i] == Bridge::kGpuNewer) return true;
@@ -1027,8 +1029,8 @@ bool PackKey(Bridge& b, u64 tex0, ps2x::TexturePackKey* key) {
     const u32 rows = ClutRowsOf(psm, u32(tex0 >> 56) & 31);
     for (u32 r = 0; r < 16; ++r) {
         if (!(rows >> r & 1)) continue;
-        if (!((b.clut_cpu | b.pack_clut_rows) >> r & 1)) return false;
-        std::memcpy(palette + r * 16, (b.clut_cpu >> r & 1 ? b.model.Clut() : b.pack_clut).data() + r * 16, 64);
+        if (!(b.clut_cpu >> r & 1)) return false;
+        std::memcpy(palette + r * 16, b.model.Clut().data() + r * 16, 64);
     }
     static thread_local std::vector<std::uint8_t> bytes;
     const u32 bw = eight ? 16 : 32, bh = 16;
@@ -1147,7 +1149,10 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
         t.begin = 16384;
         t.end = 0;
         for (u32 n = 0; n < mips.count; ++n) {
-            const u32 h = std::max(1u, th >> n);
+            u32 h = std::max(1u, th >> n);
+            // [Burnout] No row past REGION_CLAMP's last (the clamp is in the key): the game shrinks its depth buffer into
+            // the memory that follows it.
+            if (mips.count == 1 && Bits(c.clamp, 2, 2) == 2) h = std::min(h, Bits(c.clamp, 34, 10) + 1);
             t.begin = std::min(t.begin, mips.tbp[n]);
             t.end = std::max(t.end, std::min(16384u, mips.tbp[n] + std::max(1u, std::max(1u, mips.tbw[n]) * 64 * h *
                                                                                     PixelBits(psm) / 8 / 256 + 32)));
@@ -1164,10 +1169,16 @@ u64 CachedTexture(Bridge& b, const gs::Context& c, u64 texa, u32 tw, u32 th) {
             if (o.begin < t.end && t.begin < o.full_end) t.over.push_back(&o);
         t.owned_seen = b.owned.size();
     }
+    // [Burnout] A texture in the words' top bytes: the glow draws over the race's largest, and leaves those.
+    const bool top = psm == gs::PSMT8H || psm == gs::PSMT4HL || psm == gs::PSMT4HH;
     for (const Owned* o : t.over)
-        if (o->drawn_serial > t.decoded_serial && o->begin < t.end && t.begin < o->drawn_end &&
-            !HighBitsOf24(psm, o->psm))
-            t.valid = false;
+        if ((top ? o->drawn_top_serial : o->drawn_serial) > t.decoded_serial && o->begin < t.end && t.begin < o->drawn_end &&
+            !HighBitsOf24(psm, o->psm)) {
+            // Over its blocks or beside them (as the palettes above).
+            if (mips.count == 1 && Undrawn(b, tbp, tbw, tw, th, psm)) t.decoded_serial = b.serial;
+            else t.valid = false;
+            break;
+        }
     // Decoded on the GPU, from its copy of local memory and its CLUT, the
     // CPU's newer blocks and CLUT rows sent over first.
     auto gpu_decode = [&] {

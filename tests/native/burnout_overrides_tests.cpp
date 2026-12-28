@@ -1016,15 +1016,21 @@ void hazeStub(uint8_t* rdram, uint32_t registers, uint32_t sprites, uint64_t fra
 }
 void hazeDepthStub(uint8_t* rdram, R5900Context*, PS2Runtime*) { hazeStub(rdram, 12, 40, 0x3FFF020A0046); }
 void hazeDrawStub(uint8_t* rdram, R5900Context*, PS2Runtime*) { hazeStub(rdram, 10, 20, 0xFF000000000A0046); }
+// Shrinks depth for a wreck's smoke: 13 quadwords, TEX0 seventh (a texture of 1024 by 1024) and CLAMP ninth, then 12 strips of two.
+void smallDepthStub(uint8_t* rdram, R5900Context*, PS2Runtime*) {
+    for (uint32_t i = 0; i < 13 + 12 * 2; ++i)
+        addQuads(rdram, {{i == 6 ? 0x2AB129A40ull : i == 8 ? 0xFFC00FFC00Aull : i, i == 6 ? 0x06ull : i == 8 ? 0x08ull : 0x42ull}});
+}
 
 void testEffects() {
-    constexpr uint32_t kBright = 0x1ACD48, kShrink = 0x1BA688, kBlend = 0x1BB348, kHazeDepth = 0x1A8EC0, kHaze = 0x1A9490, kStack = 0x100000;
+    constexpr uint32_t kBright = 0x1ACD48, kShrink = 0x1BA688, kBlend = 0x1BB348, kHazeDepth = 0x1A8EC0, kHaze = 0x1A9490, kSmallDepth = 0x1C2520, kStack = 0x100000;
     const auto runtime = std::make_unique<PS2Runtime>();
     runtime->registerFunction(kBright, &brightStub);
     runtime->registerFunction(kShrink, &shrinkStub);
     runtime->registerFunction(kBlend, &blendStub);
     runtime->registerFunction(kHazeDepth, &hazeDepthStub);
     runtime->registerFunction(kHaze, &hazeDrawStub);
+    runtime->registerFunction(kSmallDepth, &smallDepthStub);
     burnout::installEffects(*runtime);
     std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0);
     const auto put32 = [&](uint32_t address, uint32_t value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); };
@@ -1111,6 +1117,16 @@ void testEffects() {
     check(frameOf(kHazeDepth, {0x46, 10, 0xD2, 0, 0, 640, 448}) == (0x3FFF020A0046 | 1ull << 30) &&
               frameOf(kHaze, {0x100000, 0, 0, 640, 448, 0x46, 10, 0xD2}) == (0xFF000000000A0046 | 1ull << 30),
           "both draws of the haze say that depth can be read for alpha");
+
+    constexpr uint32_t kSmallPicture = 0x100100;
+    put32(kSmallPicture, 160);
+    put32(kSmallPicture + 4, 112);
+    put32(0x432B48, kEffectPacket);
+    call(kSmallDepth, {kSmallPicture, 0, 0, 0, 0, 0, 4});
+    uint64_t tex0 = 0, clamp = 0;
+    std::memcpy(&tex0, rdram.data() + kEffectPacket + 6 * sizeof(Quad), sizeof(tex0));
+    std::memcpy(&clamp, rdram.data() + kEffectPacket + 8 * sizeof(Quad), sizeof(clamp));
+    check(tex0 == 0x26B129A40ull && clamp == (0xFFC00Aull | 447ull << 34), "the depth that a wreck's smoke is drawn against is read as the picture's 448 lines");
 }
 
 void hudVertices(uint8_t* rdram, int count, float x) {
