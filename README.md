@@ -271,7 +271,6 @@ The folder is `mods`, next to `settings.ini`. To remove a mod, delete its folder
 
 ### Known problems
 
-- The sky can flicker or change colour for a moment in some races.
 - The game's speed can vary briefly on some PCs.
 - In 16:9, the large pictures of the menus (the logo, the tracks, the cars) are still stretched.
 - At two and four times the resolution, a faint line can show where a menu picture is made of several pieces.
