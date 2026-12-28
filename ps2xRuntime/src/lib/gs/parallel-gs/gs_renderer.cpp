@@ -3735,11 +3735,22 @@ static void for_each_render_pass_flush(const RenderPass &rp, const PrimitiveAttr
 		uint32_t active_instances = 0;
 		uint32_t active_hazards = 0;
 		uint32_t base_primitive = 0;
+		uint32_t alone = 0, alone_from[MaxRenderPassInstances];
 
 		for (uint32_t prim = 0; prim < rp.num_primitives; prim++)
 		{
 			uint32_t instance = (prims[prim].state >> STATE_VERTEX_RENDER_PASS_INSTANCE_OFFSET) &
 			                    ((1u << STATE_VERTEX_RENDER_PASS_INSTANCE_COUNT) - 1u);
+
+			// [Burnout] What shares no memory with the others is drawn once, at the end: a hazard between the cars'
+			// reflections cut the scene in two.
+			if (hazard_mask[instance] == 0)
+			{
+				if (!(alone & (1u << instance)))
+					alone_from[instance] = prim;
+				alone |= 1u << instance;
+				continue;
+			}
 
 			if (active_hazards & (1u << instance))
 			{
@@ -3764,6 +3775,10 @@ static void for_each_render_pass_flush(const RenderPass &rp, const PrimitiveAttr
 		Util::for_each_bit(active_instances, [&](uint32_t bit)
 		{
 			flush(bit, base_primitive, rp.num_primitives - base_primitive);
+		});
+		Util::for_each_bit(alone, [&](uint32_t bit)
+		{
+			flush(bit, alone_from[bit], rp.num_primitives - alone_from[bit]);
 		});
 	}
 	else

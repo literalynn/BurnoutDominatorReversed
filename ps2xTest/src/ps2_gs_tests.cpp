@@ -2399,11 +2399,64 @@ void register_ps2_gs_tests()
             });
         }
 
+        // The cars' reflections are cleared through one tall buffer and drawn through three that lie in it, between draws of
+        // the scene: paraLLEl-GS draws the scene once (for_each_render_pass_flush), the others in their order.
+        for (const auto &[name, create] : kGpuBackends)
+        {
+            tc.Run(std::string(name) + " draws into buffers that share memory in order", [create](TestCase &t)
+            {
+                const auto draw = [&](bool oneAtATime, std::vector<uint8_t> &vram)
+                {
+                    GSRegisters regs{};
+                    const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                    if (!backend)
+                        return false;
+                    vram.assign(PS2_GS_VRAM_SIZE, 0u);
+                    backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                    std::vector<uint64_t> packet = {0ull, 0xEull}; // the tag, in send
+                    const auto send = [&]
+                    {
+                        packet[0] = (packet.size() / 2u - 1u) | (1ull << 15) | (1ull << 60); // PACKED A+D
+                        backend->ProcessGIF(1, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                        packet.resize(2u);
+                    };
+                    packet.insert(packet.end(), {1ull, GS_REG_PRMODECONT, 300ull | (1ull << 32), GS_REG_ZBUF_1, 0x30000ull, GS_REG_TEST_1,
+                        0x44ull, GS_REG_ALPHA_1, static_cast<uint64_t>(GS_PRIM_SPRITE) | (1ull << 6), GS_REG_PRIM});
+                    // Page, columns, height: the scene, the tall buffer, the three in it.
+                    constexpr uint64_t kBuffers[][3] = {{0u, 5u, 224u}, {100u, 1u, 1024u}, {100u, 2u, 128u}, {108u, 2u, 128u}, {116u, 2u, 128u}};
+                    uint32_t seed = 1u;
+                    const auto random = [&seed](uint64_t below) { return (seed = seed * 1664525u + 1013904223u) / 65536u % below; };
+                    for (uint32_t i = 0; i < 200u; ++i)
+                    {
+                        const auto &[page, columns, height] = kBuffers[i % 3u ? 0u : random(5u)];
+                        const uint64_t x = random(columns * 64u - 16u), y = random(height - 16u);
+                        packet.insert(packet.end(), {page | (columns << 16), GS_REG_FRAME_1,
+                            ((columns * 64u - 1u) << 16) | ((height - 1u) << 48), GS_REG_SCISSOR_1,
+                            random(65536u) | (random(256u) << 16) | (random(129u) << 24), GS_REG_RGBAQ, (x * 16u) | (y << 20), GS_REG_XYZ2,
+                            ((x + 16u + random(100u)) * 16u) | ((y + 16u + random(100u)) << 20), GS_REG_XYZ2});
+                        if (oneAtATime)
+                        {
+                            send();
+                            backend->Flush();
+                        }
+                    }
+                    if (!oneAtATime)
+                        send();
+                    backend->Flush();
+                    backend->SnapshotVram(vram);
+                    return true;
+                };
+                std::vector<uint8_t> together, apart;
+                if (draw(false, together) && draw(true, apart))
+                    t.IsTrue(together == apart, "the same memory as one sprite at a time");
+            });
+        }
+
         // Burnout's haze copies bits 8 to 15 of depth into the picture's alpha, then draws a palette by it. Bit 30 of FRAME says
         // that nothing else needs the alpha (src/burnout_effects.cpp): paraLLEl-GS then reads depth itself.
         for (const auto &[name, create] : kGpuBackends)
         {
-            tc.Run(std::string(name) + " draws a haze from depth as from its copy in alpha", [create](TestCase &t)
+            tc.Run(std::string(name) + " draws a haze from depth as from its copy in alpha", [create, depthRead = std::string(name) == "paraLLEl-GS"](TestCase &t)
             {
                 constexpr uint32_t kWidth = 320u, kHeight = 224u, kDepth = 200u, kPalette = 8192u; // (a page and a block)
                 const auto draw = [&](uint64_t bit, std::vector<uint8_t> &vram)
@@ -2459,7 +2512,7 @@ void register_ps2_gs_tests()
                 }
                 t.Equals(different, 0u, "the same colours");
                 t.IsTrue(hazy > kWidth * kHeight / 2u, "and the haze is there");
-                t.IsTrue(name != std::string("paraLLEl-GS") || copied == 0u, "paraLLEl-GS makes no copy");
+                t.IsTrue(!depthRead || copied == 0u, "paraLLEl-GS makes no copy");
             });
         }
 
