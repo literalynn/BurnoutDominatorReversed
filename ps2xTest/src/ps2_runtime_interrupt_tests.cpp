@@ -2,6 +2,7 @@
 #include "ps2_runtime.h"
 #include "ps2_syscalls.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/vblank_rate.h"
 #include "Stubs/SIF.h"
 #include "ps2x/state_archive.h"
 
@@ -664,6 +665,26 @@ void register_ps2_runtime_interrupt_tests()
             t.Equals(g_resumedResult, 0, "the first VBlank field should return even-field parity");
             t.Equals(g_vsyncCsr & 0x2000ull, 0x2000ull,
                      "the first VBlank should publish GS CSR.FIELD before resuming guest code");
+        });
+
+        tc.Run("the VBlank keeps its share of a field at a higher rate", [](TestCase &t)
+        {
+            for (const uint64_t rate : {0ull, 480ull})
+            {
+                TestEnv env;
+                env.runtime.registerFunction(kVSyncWaitPc, schedulerVSyncWait);
+                env.runtime.registerFunction(kVSyncResumePc, schedulerVSyncResume);
+                R5900Context mainContext{};
+                mainContext.pc = kVSyncWaitPc;
+                ps2x::setVBlankRate(static_cast<uint32_t>(rate));
+                EeScheduler &scheduler = env.runtime.eeScheduler();
+                scheduler.reset(env.rdram.data(), mainContext);
+                const uint64_t start = scheduler.snapshot().nextEventCycle;
+                scheduler.run(); // until the thread that waits for the VBlank's start has run
+                const uint64_t half = EeScheduler::kEeClockHz / 2000u; // 0.5 ms
+                t.Equals(scheduler.snapshot().nextEventCycle - start, rate ? half * 60u / rate : half, "the VBlank's end comes next");
+            }
+            ps2x::setVBlankRate(0u);
         });
 
         tc.Run("VBlank IRQ invocation completes before the resumed base context", [](TestCase &t)

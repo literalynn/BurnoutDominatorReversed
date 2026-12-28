@@ -386,6 +386,49 @@ void testFrameRate() {
         g_ps2RecompiledFunctionTable[address >> 2] = nullptr;
 }
 
+// A frame of the running phase starts by showing the last one's drawing list, even if the scheduler stops it there.
+void testFrameStart() {
+    static std::vector<uint8_t> rdram;
+    static std::vector<uint32_t> calls;
+    static bool stop;
+    rdram.assign(PS2_RAM_SIZE, 0);
+    const auto runtime = std::make_unique<PS2Runtime>();
+    constexpr uint32_t kFrame = 0x208390, kContinuation = 0x208C8C, kAddEntry = 0x336458, kHandOver = 0x337DE8, kWait = 0x336240;
+    runtime->registerFunction(kFrame, [](uint8_t*, R5900Context* ctx, PS2Runtime*) { calls.push_back(0x208390); ctx->pc = getRegU32(ctx, 31); });
+    runtime->registerFunction(kAddEntry, [](uint8_t*, R5900Context* ctx, PS2Runtime*) { calls.push_back(0x336458); ctx->pc = getRegU32(ctx, 31); });
+    runtime->registerFunction(kHandOver, [](uint8_t*, R5900Context* ctx, PS2Runtime*) { calls.push_back(0x337DE8); ctx->pc = getRegU32(ctx, 31); });
+    runtime->registerFunction(kWait, [](uint8_t*, R5900Context* ctx, PS2Runtime*) { calls.push_back(0x336240); ctx->pc = stop ? 0x336318 : getRegU32(ctx, 31); });
+    burnout::installFrameRate(*runtime);
+
+    const auto start = [&](R5900Context& ctx, uint32_t phase) {
+        calls.clear();
+        std::memcpy(rdram.data() + 0x51B950, &phase, sizeof(phase));
+        setReg(ctx, 4, 0x491540);
+        setReg(ctx, 29, 0x1FFF000);
+        setReg(ctx, 31, 0x21B608);
+        g_ps2RecompiledFunctionTable[kFrame >> 2](rdram.data(), &ctx, runtime.get());
+    };
+    const auto ended = [](const R5900Context& ctx) {
+        return ctx.pc == 0x21B608 && getRegU32(&ctx, 4) == 0x491540 && getRegU32(&ctx, 29) == 0x1FFF000 && getRegU32(&ctx, 31) == 0x21B608;
+    };
+    const std::vector<uint32_t> all{kAddEntry, kHandOver, kWait, kFrame};
+    R5900Context ctx{};
+    start(ctx, 5);
+    check(calls == all && ended(ctx), "the last frame's list is shown, then the frame runs as it was called");
+    start(ctx, 7);
+    check(calls == std::vector<uint32_t>{kFrame} && ended(ctx), "between two states nothing is added");
+    stop = true;
+    start(ctx, 5);
+    check(calls.size() == 3 && ctx.pc == 0x336318, "the wait is left to the scheduler");
+    stop = false;
+    ctx.pc = kContinuation; // the wait returns
+    g_ps2RecompiledFunctionTable[kContinuation >> 2](rdram.data(), &ctx, runtime.get());
+    check(calls == all && ended(ctx), "and the frame runs after it");
+
+    for (const uint32_t address : {kFrame, kContinuation, kAddEntry, kHandOver, kWait})
+        g_ps2RecompiledFunctionTable[address >> 2] = nullptr;
+}
+
 // What the game changes by a fixed amount a step: src/burnout_steps.cpp. The stand-ins do to a car what the game's
 // functions do at each step; after the same time at another rate, the car must be in the same state.
 void testSteps() {
@@ -1489,6 +1532,7 @@ int main() {
     testRomVersion();
     testPcTexts();
     testFrameRate();
+    testFrameStart();
     testSteps();
     testAptPace();
     testScene();

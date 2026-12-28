@@ -479,6 +479,9 @@ public:
     GifPacketCallback m_gifPacketCallback;
     GifArbiter *m_gifArbiter = nullptr;
     GsWorker *m_gsWorker = nullptr;
+    // With a GS worker: the PATH3 mask that the EE's last VIF1 FIFO write leaves, 0 or 1; -1 once VIF1
+    // was given anything else, whose end only the worker knows (GIF_STAT).
+    int m_fifoPath3Mask = -1;
     void applyVif1RegisterWrite(uint32_t address, uint32_t value);
     Vu1MscalCallback m_vu1MscalCallback;
     Vu1MscntCallback m_vu1MscntCallback;

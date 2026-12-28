@@ -276,7 +276,14 @@ namespace
             return EeScheduler::kEeClockHz / rate;
         return pal ? kPalVBlankPeriodCycles : kVBlankPeriodCycles;
     }
-    constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
+
+    // The VBlank keeps its share of a field at a higher rate, as the EE's work does (g_eeCycleScalePercent). At
+    // 480 a second, 0.5 ms was a quarter of one: a frame's picture was queued (VBlankEnd) before or after the
+    // drawing list of the next, as that one was long or short.
+    std::chrono::nanoseconds vblankDuration()
+    {
+        return std::chrono::nanoseconds(kVBlankDuration) * 60 / std::max(60u, g_vblankRate.load(std::memory_order_relaxed));
+    }
     constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
 
     template <typename Map>
@@ -826,8 +833,13 @@ namespace ps2x
     void setVBlankRate(uint32_t perSecond)
     {
         g_vblankRate.store(perSecond, std::memory_order_relaxed);
+        setFrameSteps(1u, 1u);
+    }
+
+    void setFrameSteps(uint32_t steps, uint32_t asked)
+    {
         if (g_eeCycleScaleOverride == 0u)
-            g_eeCycleScalePercent.store(perSecond > 60u ? std::max(1u, 6000u / perSecond) : 100u, std::memory_order_relaxed);
+            g_eeCycleScalePercent.store(std::max(1u, 6000u * asked / (std::max(60u, vblankRate()) * std::clamp(steps, asked, 8u * asked))), std::memory_order_relaxed);
     }
 
     uint32_t vblankRate()
@@ -2392,8 +2404,8 @@ void EeScheduler::processDueDeadlines()
                 // Fast-forwarded VBlanks fire before their host deadline: the schedule restarts
                 // from now, or it would run seconds ahead and the game would wait them out.
                 const auto hostNow = std::chrono::steady_clock::now();
-                scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
-                              std::min(scheduled.hostDeadline, hostNow) + kVBlankDuration,
+                scheduleEvent(scheduled.deadlineCycle + hostDurationToEeCycles(vblankDuration()),
+                              std::min(scheduled.hostDeadline, hostNow) + vblankDuration(),
                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
                 const bool pal = m_palVideoTiming.load(std::memory_order_relaxed);
                 const auto period = vblankPeriod(pal);

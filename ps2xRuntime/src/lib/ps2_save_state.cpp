@@ -26,8 +26,9 @@ namespace ps2_stubs
 namespace
 {
     constexpr char kStateMagic[8] = {'B', 'D', 'R', 'S', 'T', 'A', 'T', 'E'};
-    constexpr uint32_t kStateVersion = 6u; // 4: the VBlank rate of a game run faster than the console; 5: SPU2 reverb;
-                                           // 6: the gp of SIF command handlers
+    constexpr uint32_t kStateVersion = 7u; // 4: the VBlank rate of a game run faster than the console; 5: SPU2 reverb;
+                                           // 6: the gp of SIF command handlers; 7: the thread may return to
+                                           // 0x208C8C (burnout_frame_rate.cpp), which older versions do not have
 
     void serializePendingTransfers(ps2x::StateArchive &archive, std::vector<PS2Memory::PendingTransfer> &transfers)
     {
@@ -103,6 +104,7 @@ void PS2Memory::serialize(ps2x::StateArchive &archive)
     archive.value(dma_regs);
     archive.vector(m_tlbEntries);
     archive.value(m_path3Masked);
+    m_fifoPath3Mask = -1; // the worker has run everything: m_path3Masked is up to date
     archive.value(m_vif1PendingPath2ImageQwc);
     archive.value(m_vif1PendingPath2DirectHl);
     {

@@ -91,6 +91,17 @@ Physics bodies have their vtable at +0x214:
 
 A race view (`0x31B888`) draws, in order: lights `0x1C5650`, sky and environment maps `0x2F0440`, a first pass of the track `0x31A688`, traffic, race cars, a second pass `0x31ADF0` and a third `0x31B0D8`, effects `0x2E2DD8`, rivals' markers `0x2D87B8`, bloom `0x1AC968`, then the blur (E031).
 
+## Drawing lists
+
+RenderWare keeps what a frame draws in a list and has two, filled in turn. An entry is two words, a kind and its data.
+
+- `0x336458(a0 = data, a1 = kind)` adds an entry. Kinds: 1 starts a VIF1 chain, 2 a GIF chain, 0x21 both (the GIF's textures wait for the VIF1 stream to let them pass), 0x40 and 0x41 a page flip, 0x4F calls a function, 0x7F goes on in another block, 0 does nothing.
+- `0x3365D0`, called at the end of the drawing (`0x343200`), adds the frame's page flip.
+- `0x336240` waits until the list before is over, then hands this one over. `0x337DE8` does so only if a frame ended since the last time; the frame function calls it after the simulation (row 7).
+- `0x3355A0` runs the entries, called by the two above and by the DMA interrupts. It stops at a page flip, which `0x335B10`, the VBlank handler, does once the last one is `gp-0x7DD4` VBlanks old: 1 in a race, 2 in the menus.
+
+So a frame's list was handed over by the next frame, and started once the list before it was on the screen: on a console, a press on the pad shows four frames later. `src/burnout_frame_rate.cpp` (`startFrame`) calls these functions at the start of each frame instead, and it shows at the next one (E039).
+
 ## Identifiers
 
 The engine names things with twelve characters packed into 64 bits, in base 40: space, `-`, `/`, `0` to `9`, `A` to `Z`, `_`, the first character in the highest place. Decoded, they give original names:

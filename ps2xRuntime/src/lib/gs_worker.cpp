@@ -49,14 +49,22 @@ void GsWorker::enqueuePresent(Job job)
         job();
         return;
     }
+    waitForPresents(); // only the game thread queues them
     {
-        ps2_wait_stats::Scope wait(ps2_wait_stats::Wait::GsWorker);
-        std::unique_lock<std::mutex> lock(m_mutex);
-        m_drained.wait(lock, [this] { return m_queuedPresents < kFramesAhead || m_stop; });
+        std::lock_guard<std::mutex> lock(m_mutex);
         m_queue.emplace_back(std::move(job), true);
         ++m_queuedPresents;
     }
     m_pushed.notify_one();
+}
+
+void GsWorker::waitForPresents()
+{
+    if (!m_thread.joinable() || onWorkerThread())
+        return;
+    ps2_wait_stats::Scope wait(ps2_wait_stats::Wait::GsWorker);
+    std::unique_lock<std::mutex> lock(m_mutex);
+    m_drained.wait(lock, [this] { return m_queuedPresents < kFramesAhead || m_stop; });
 }
 
 void GsWorker::sync()

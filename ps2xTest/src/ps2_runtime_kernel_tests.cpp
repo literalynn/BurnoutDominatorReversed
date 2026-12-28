@@ -19,6 +19,7 @@
 #include <fstream>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace ps2_syscalls;
@@ -631,10 +632,12 @@ void register_ps2_runtime_kernel_tests()
                 clock.returning = false;
             };
 
-            for (const uint32_t rate : {60u, 120u})
+            // The third: a frame of four steps, late, costs what a frame of one step does.
+            for (const auto [rate, steps] : {std::pair{60u, 1u}, {120u, 1u}, {60u, 4u}})
             {
                 ps2x::setVBlankRate(rate);
-                const uint32_t loop = 32u * 60u / rate, call = 8u * 60u / rate;
+                ps2x::setFrameSteps(steps, 1u);
+                const uint32_t loop = 32u * 60u / rate / steps, call = 8u * 60u / rate / steps;
                 restart();
                 // The first VBlank: many device batches and time slices away.
                 const uint64_t deadline = scheduler.snapshot().nextEventCycle;

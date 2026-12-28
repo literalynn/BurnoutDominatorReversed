@@ -31,6 +31,23 @@ namespace
         if ((++packets & 0x3FFFFu) == 0u)
             std::printf("[gifhash] packets %llu hash %016llx\n", (unsigned long long)packets, (unsigned long long)hash);
     }
+
+    // The PATH3 mask after a quadword sent to an idle VIF1: a MSKPATH3 among NOPs. -1 for anything else.
+    int path3MaskAfter(const uint8_t (&qword)[16])
+    {
+        int mask = -1;
+        for (size_t at = 0u; at < sizeof(qword); at += sizeof(uint32_t))
+        {
+            uint32_t code = 0u;
+            std::memcpy(&code, qword + at, sizeof(code));
+            const uint32_t command = (code >> 24u) & 0x7Fu;
+            if (command == 0x06u)
+                mask = static_cast<int>((code >> 15u) & 1u);
+            else if (command != 0u)
+                return -1;
+        }
+        return mask;
+    }
 }
 
 namespace
@@ -399,6 +416,7 @@ bool PS2Memory::initialize(size_t ramSize)
     }
     m_codeRegions.clear();
     m_path3Masked = false;
+    m_fifoPath3Mask = -1;
     m_path3Window = false;
     m_path3MaskedFifo.clear();
     m_path3FifoHead = 0;
@@ -1174,6 +1192,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
     {
         alignas(16) uint8_t fifoData[16];
         _mm_storeu_si128(reinterpret_cast<__m128i *>(fifoData), value);
+        m_fifoPath3Mask = path3MaskAfter(fifoData);
         if (m_gsWorker)
             m_gsWorker->enqueue([this, bytes = std::vector<uint8_t>(fifoData, fifoData + sizeof(fifoData))]
                                 { processVIF1Data(bytes.data(), static_cast<uint32_t>(bytes.size())); });
@@ -1304,6 +1323,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
     if (address >= 0x10003C00u && address < 0x10003E00u)
     {
         m_vifWriteCount.fetch_add(1, std::memory_order_relaxed);
+        m_fifoPath3Mask = -1;
         if (m_gsWorker)
             m_gsWorker->enqueue([this, address, value] { applyVif1RegisterWrite(address, value); });
         else
@@ -1879,6 +1899,7 @@ void PS2Memory::processPendingTransfers()
     };
     const auto vif1Submit = [this](std::vector<uint8_t> bytes)
     {
+        m_fifoPath3Mask = -1;
         const auto submit = [this](std::vector<uint8_t> &data)
         {
             processVIF1Data(data.data(), static_cast<uint32_t>(data.size()));
@@ -2697,11 +2718,18 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
 
     if (address == 0x10003020u) // GIF_STAT
     {
-        // M3P follows VIF1's MSKPATH3, which the GS worker runs. Burnout polls GIF_STAT tens of thousands of
-        // times a frame while it waits for M3P, so in a replay the EE reads it once the worker has run all
-        // it was given: otherwise the EE cycles spent polling, and the game after them, follow the worker's speed.
-        if (m_gsWorker && deterministicReplay())
+        // M3P follows VIF1's MSKPATH3, which the GS worker runs. Before each display list, Burnout writes one to
+        // the idle VIF1's FIFO and polls GIF_STAT until M3P shows it. A console answers within a few cycles; the
+        // worker may still have a frame to run, and the polls would spend the EE's next VBlank. Any other M3P is
+        // the worker's, and in a replay the EE reads it once the worker has run all it was given.
+        bool path3Masked = m_path3Masked;
+        if (m_gsWorker && m_fifoPath3Mask >= 0)
+            path3Masked = m_fifoPath3Mask != 0;
+        else if (m_gsWorker && deterministicReplay())
+        {
             m_gsWorker->sync();
+            path3Masked = m_path3Masked;
+        }
         uint32_t stat = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
         const uint32_t mode = m_ioRegisters.count(0x10003010u) ? m_ioRegisters[0x10003010u] : 0u;
         const uint32_t ctrl = m_ioRegisters.count(0x10003000u) ? m_ioRegisters[0x10003000u] : 0u;
@@ -2710,7 +2738,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
         // effective PATH3 mask controlled by the VIF1 MSKPATH3 command.
         stat = (stat & ~0xFu) |
                (mode & 0x1u) |
-               (m_path3Masked ? 0x2u : 0u) |
+               (path3Masked ? 0x2u : 0u) |
                (mode & 0x4u) |
                (ctrl & 0x8u);
         return stat;

@@ -2,6 +2,15 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Frames shown as soon as they are drawn (December 28, 2026)
+
+- Outside the upstream tree, `src/burnout_frame_rate.cpp` (`startFrame`): the game builds a frame's drawing list while the console still draws the one before, and shows it two frames later. Each frame now starts by handing over the last list and waiting until it is shown, with the game's own functions, so the pad is read right after that and the picture follows at the next VBlank: one frame from a press to the screen instead of four, 50 ms less at 60 Hz (FINDINGS E039). The pictures are the same.
+- `gs_worker.h`, `gs_worker.cpp`: `waitForPresents`, the wait that `enqueuePresent` had inside. `startFrame` calls it, so when the graphics card is the limit the frame waits before it reads the pad, not after.
+- `EeScheduler.cpp`: the VBlank keeps its share of a field above 60 a second (0.5 ms at 60, 62 us at 480). At 480 it was a quarter of a field: a frame's list could be queued before the picture of the frame before, which then waited for it, and the Fast engine fell from 480 frames a second to 345.
+- `vblank_rate.h`, `EeScheduler.cpp`: `setFrameSteps`, called with the governor's answer (0x1E6728). A frame that comes late runs up to eight simulation steps. Their emulated time was more than a VBlank, so when the graphics card was far behind, the frame missed its own VBlank and the picture before it was shown again: an integrated Radeon drew 62 frames a second instead of 68, of eight steps and of one in turn. A late frame now costs the time of a frame of one step.
+- `ps2_save_state.cpp`: version 7. A state may be taken while a frame waits at its start; an older version, which does not have that function, now refuses the state instead of stopping when it returns there.
+- `ps2_memory.cpp`, `ps2_memory.h`, `ps2_save_state.cpp`: before each list, the game writes a MSKPATH3 to the idle VIF1's FIFO and polls GIF_STAT until M3P shows it. The answer came from the GS worker, once it had run everything before: the game thread waited for it at each frame, and the polls spent the emulated time of the next VBlank, which some frames then missed. The EE now knows what that write leaves, and reads it at once. Any other M3P is still the worker's.
+
 ## The menus' texts in their proportions in 16:9 (December 28, 2026)
 
 - Outside the upstream tree, `src/burnout_hud.cpp`: in 16:9 the console stretches its menus by a third. Each text and each small picture (buttons, arrows, badges, gauges) now gets its shape back where it stands, in the front end, the pause menu, the results and the loading screen. The large art, laid from side to side, stays stretched (FINDINGS E038).

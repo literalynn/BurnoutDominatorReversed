@@ -28,6 +28,8 @@ public:
 
     void enqueue(Job job);
     void enqueuePresent(Job job);
+    // Waits until enqueuePresent would not: where a game reads its pad after it, a late frame shows a newer press.
+    void waitForPresents();
     // Returns once every job queued so far has run. A no-op on the worker thread.
     void sync();
 

@@ -8,6 +8,7 @@
 #include "burnout_scene.h"
 #include "burnout_steps.h"
 #include "burnout_texts.h"
+#include "burnout_wrap.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/car_lights.h"
@@ -283,22 +284,8 @@ struct FrequencySkip {
     uint32_t frameRate = 0; // refresh_rate above 60, else 0 (the console's VBlanks)
 } g_skip;
 
-void setArg(R5900Context* ctx, int reg, uint32_t value) {
-    ctx->r[reg] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(value)));
-}
-
-// Calls a guest function returning to a continuation; false if the scheduler stopped it.
-bool callGuest(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime, uint32_t function, uint32_t a0, uint32_t a1,
-               uint32_t a2 = 0, uint32_t a3 = 0, uint32_t continuation = g_continuation) {
-    setArg(ctx, 4, a0);
-    setArg(ctx, 5, a1);
-    setArg(ctx, 6, a2);
-    setArg(ctx, 7, a3);
-    setArg(ctx, 31, continuation);
-    ctx->pc = function;
-    runtime->lookupFunction(function)(rdram, ctx, runtime);
-    return ctx->pc == continuation && !runtime->eeClock.returning;
-}
+using burnout::callGuest;
+using burnout::setArg;
 
 void continueFrequencySkip(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     for (;;) {
@@ -311,21 +298,21 @@ void continueFrequencySkip(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtim
             std::memset(rdram + 0x1CF8084u, 0, sizeof(float));
         }
         if (step == 0) // the video mode and the flag at 0x432E98 that the frame step reads
-            finished = callGuest(rdram, ctx, runtime, 0x1B4B90u, 0x43E7C0u, g_skip.mode);
+            finished = callGuest(rdram, ctx, runtime, 0x1B4B90u, g_continuation, 0x43E7C0u, g_skip.mode);
         else if (step == 1) {
             const uint32_t fifty = g_skip.mode == 2 ? 1u : 0u;
             std::memcpy(rdram + 0x1CA61C4u, &fifty, sizeof(fifty));
-            finished = callGuest(rdram, ctx, runtime, 0x245CE8u, 0x1CA5370u, 0u);
+            finished = callGuest(rdram, ctx, runtime, 0x245CE8u, g_continuation, 0x1CA5370u, 0u);
         } else if (step == 2) { // the frame rate
             ps2x::setVBlankRate(g_skip.frameRate);
-            finished = callGuest(rdram, ctx, runtime, 0x215978u, 0x491540u, 1u);
+            finished = callGuest(rdram, ctx, runtime, 0x215978u, g_continuation, 0x491540u, 1u);
         }
         else if (step == 3 && g_skip.frontEndStep) {
             const float frames2 = g_skip.mode == 2 ? 40.0f : 100.0f / 3.0f; // ms, as 0x208E50
             const float zero = 0.0f;
             std::memcpy(&ctx->f[12], &frames2, sizeof(frames2));
             std::memcpy(&ctx->f[13], &zero, sizeof(zero));
-            finished = callGuest(rdram, ctx, runtime, 0x1E6668u, 0x51B7D0u, 0u);
+            finished = callGuest(rdram, ctx, runtime, 0x1E6668u, g_continuation, 0x51B7D0u, 0u);
         } else if (step == 3)
             continue;
         else {
@@ -432,11 +419,11 @@ void continueVideoEnd(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
         else if (step == 1 && std::strcmp(reinterpret_cast<const char*>(rdram + 0x43E1A4u), "none") == 0)
             g_videoEnd.step = 3;
         else if (step == 1)
-            finished = callGuest(rdram, ctx, runtime, 0x2480B0u, 2u, 0u, 0u, 0u, g_videoContinuation);
+            finished = callGuest(rdram, ctx, runtime, 0x2480B0u, g_videoContinuation, 2u);
         else if (step == 2)
-            finished = callGuest(rdram, ctx, runtime, 0x101AC0u, 0x43E1A4u, 0u, getRegU32(ctx, 2), 0u, g_videoContinuation);
+            finished = callGuest(rdram, ctx, runtime, 0x101AC0u, g_videoContinuation, 0x43E1A4u, 0u, getRegU32(ctx, 2));
         else if (step == 3)
-            finished = callGuest(rdram, ctx, runtime, 0x19F018u, 0x43E000u, 0u, 0u, 0u, g_videoContinuation);
+            finished = callGuest(rdram, ctx, runtime, 0x19F018u, g_videoContinuation, 0x43E000u);
         else {
             if (step == 4)
                 std::printf("[game] ended the video %.32s\n", reinterpret_cast<const char*>(rdram + 0x43E184u));

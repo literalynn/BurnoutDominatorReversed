@@ -1,4 +1,5 @@
 #include "MiniTest.h"
+#include "runtime/gs_worker.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/ps2_gs_psmct32.h"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <vector>
 
@@ -965,6 +967,36 @@ void register_ps2_memory_tests()
             mem.writeIORegister(0x10003000u, 0x8u); // GIF_CTRL: PSE
             t.Equals(mem.readIORegister(0x10003020u) & 0xDu, 0xDu,
                      "GIF_STAT should mirror GIF_MODE and GIF_CTRL status bits");
+        });
+
+        tc.Run("GIF_STAT shows a VIF1 FIFO MSKPATH3 without waiting for the GS worker", [](TestCase &t)
+        {
+            PS2Memory mem;
+            t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
+            GsWorker worker;
+            worker.start();
+            mem.setGsWorker(&worker);
+
+            std::promise<void> release;
+            worker.enqueue([&release] { release.get_future().wait(); }); // a frame it still has to run
+            const auto masked = [&mem] { return (mem.readIORegister(0x10003020u) & 0x2u) != 0u; };
+            const auto writeMask = [&mem](uint32_t imm)
+            { mem.write128(0x10005000u, _mm_set_epi32(0, 0, 0, static_cast<int32_t>(makeVifCmd(0x06u, 0u, imm)))); };
+            writeMask(0x8000u);
+            t.IsTrue(masked(), "M3P should show the mask while the worker is busy");
+            writeMask(0x0000u);
+            t.IsFalse(masked(), "M3P should show the last write");
+            writeMask(0x8000u);
+            t.IsFalse(mem.isPath3Masked(), "the worker has not run the writes yet");
+            release.set_value();
+            worker.sync();
+            t.IsTrue(mem.isPath3Masked(), "the worker should end with the same mask");
+
+            mem.writeIORegister(0x10003C10u, 0x1u); // VIF1_FBRST: RST
+            worker.sync();
+            t.IsFalse(masked(), "after anything else, M3P should be the worker's");
+            mem.setGsWorker(nullptr);
+            worker.stop();
         });
 
         tc.Run("GIF_STAT exposes synchronously drained DMA occupancy for one EE quantum", [](TestCase &t)

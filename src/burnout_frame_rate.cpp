@@ -15,6 +15,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/adaptive_resolution.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/gs_worker.h"
 #include "runtime/vblank_rate.h"
 
 #include <algorithm>
@@ -30,6 +31,7 @@ constexpr uint32_t kStepSeconds = 0x4915BC; // dt, float
 constexpr uint32_t kRateStep = 0x432F6C;    // dt as 0x1E68A0 sets it; kStepSeconds is the copy in the game state's clock
 constexpr uint32_t kStepCount = 0x3C4C10;   // steps since 0x1E68A0, which sets it back to 0
 constexpr uint32_t kWorldClock = 0x1D1CBC0;
+constexpr uint32_t kFrameContinuation = 0x208C8C; // of startFrame: the padding after the frame function, 0x208390
 constexpr uint32_t kGameState = 0x51B908;   // the state's class: 0x4C1B70 in a race, 0x4C1B38 in the front end
 
 PS2Runtime::RecompiledFunction g_setRate = nullptr;
@@ -42,6 +44,7 @@ PS2Runtime::RecompiledFunction g_aptStep = nullptr;
 PS2Runtime::RecompiledFunction g_aptInput = nullptr;
 PS2Runtime::RecompiledFunction g_aptPages = nullptr;
 PS2Runtime::RecompiledFunction g_governor = nullptr;
+PS2Runtime::RecompiledFunction g_frame = nullptr;
 
 // The host's time for a frame (a VBlank's) in the races and in the front end: a mean over about ten seconds.
 struct FrameCost {
@@ -157,7 +160,9 @@ void governor(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     }
     if (ps2x::vblankRate() && GPR_S32(ctx, 6) < 8)
         SET_GPR_S32(ctx, 6, std::min<int32_t>(8, GPR_S32(ctx, 6) * rate / consoleRate(rdram)));
+    const uint32_t asked = std::max(1u, GPR_U32(ctx, 5));
     g_governor(rdram, ctx, runtime);
+    ps2x::setFrameSteps(GPR_U32(ctx, 2), asked);
 }
 
 // The front end and the in-game menus are Apt movies (EA's Flash player, FINDINGS.md E029). Once a
@@ -223,6 +228,50 @@ void aptPages(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     }
     ctx->pc = GPR_U32(ctx, 31);
 }
+
+// The game keeps two drawing lists: a frame hands over the one before it (0x337DE8) after its own simulation, and that
+// one starts once the list before it is shown. A press on the pad was seen four frames later. A console needed that
+// time to draw; here the processor's part of a frame takes a quarter of it, so each frame of the running phase starts
+// by handing over the last list and waiting until it is shown, and its own is next: one frame (FINDINGS E039).
+// The step, a0 and ra are on the game's stack, where a save state finds them.
+void continueFrame(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    static constexpr uint32_t calls[] = {
+        0x336458u, // adds an entry that does nothing (0, 0): the list is over once its page flip is, not before
+        0x337DE8u, // hands the list over, if the last frame drew one
+        0x336240u, // waits until it is over
+    };
+    uint32_t saved[3]; // step, a0, ra
+    uint8_t* frame = rdram + (getRegU32(ctx, 29) & (PS2_RAM_SIZE - 1));
+    std::memcpy(saved, frame, sizeof(saved));
+    while (saved[0] < std::size(calls)) {
+        const uint32_t function = calls[saved[0]++];
+        // The host's own queue makes a late frame wait: here, before the pad is read, not in the middle of the frame.
+        if (GsWorker* worker = runtime->memory().gsWorker(); worker && saved[0] == std::size(calls))
+            worker->waitForPresents();
+        std::memcpy(frame, saved, sizeof(saved[0]));
+        if (!callGuest(rdram, ctx, runtime, function, kFrameContinuation))
+            return;
+    }
+    setArg(ctx, 29, getRegU32(ctx, 29) + 16u);
+    setArg(ctx, 4, saved[1]);
+    setArg(ctx, 31, saved[2]);
+    ctx->pc = 0x208390u;
+    g_frame(rdram, ctx, runtime);
+}
+
+void startFrame(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    uint32_t phase = 0;
+    std::memcpy(&phase, rdram + 0x51B950u, sizeof(phase));
+    if (phase != 5u) { // loading, or between two states
+        ps2x::setFrameSteps(1u, 1u);
+        g_frame(rdram, ctx, runtime);
+        return;
+    }
+    const uint32_t saved[3] = {0u, getRegU32(ctx, 4), getRegU32(ctx, 31)};
+    setArg(ctx, 29, getRegU32(ctx, 29) - 16u);
+    std::memcpy(rdram + (getRegU32(ctx, 29) & (PS2_RAM_SIZE - 1)), saved, sizeof(saved));
+    continueFrame(rdram, ctx, runtime);
+}
 } // namespace
 
 uint32_t consoleRate(const uint8_t* rdram) {
@@ -284,5 +333,8 @@ void installFrameRate(PS2Runtime& runtime) {
     wrap(runtime, 0x248208, g_aptInput, aptInput);
     wrap(runtime, 0x247C88, g_aptPages, aptPages);
     wrap(runtime, 0x1E6728, g_governor, governor);
+    if (runtime.hasFunction(0x208390) && !runtime.hasFunction(kFrameContinuation) &&
+        runtime.registerFunction(kFrameContinuation, continueFrame))
+        wrap(runtime, 0x208390, g_frame, startFrame);
 }
 } // namespace burnout
