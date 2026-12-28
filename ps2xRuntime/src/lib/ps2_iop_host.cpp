@@ -1,6 +1,7 @@
 #include "ps2_iop_host.h"
 #include "runtime/gamepad_rumble.h"
 #include "runtime/input_device.h"
+#include "runtime/vblank_rate.h"
 #include "runtime/video_skip.h"
 
 #include "ps2_runtime.h"
@@ -512,6 +513,12 @@ void PS2IopHostAdapter::setControllerMotors(uint32_t port, bool small, uint8_t l
         std::cerr << "[pad] the game started the vibration motors" << std::endl;
     }
     ps2x::setGamepadRumble(small, large);
+}
+
+uint32_t PS2IopHostAdapter::vblankStartRate() const
+{
+    // DS2O, the pad driver, is the disc's only module that waits for it, to read the pad.
+    return ps2x::padReadRate();
 }
 
 bool PS2IopHostAdapter::readControllerPad(uint32_t port, ps2x::iop::ControllerPadState &state)

@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The pad is read as often as the game draws (December 27, 2026)
+
+- `iop_vblank.*`, `iop_host.h` (`vblankStartRate`), `iop_emulator.cpp`, `ps2_iop_host.*`, `vblank_rate.h` (`padReadRate`). The disc's pad driver reads the pad once per `WaitVblankStart`, which returned 59.94 times a second whatever the frame rate: at 480 frames a second, seven frames in eight used an old position. The host now chooses that rate: the game's, between 240 and 1,000 a second. Only the pad driver waits for it (FINDINGS E036); `WaitVblankEnd`, which the memory cards use, keeps the console's.
+- `ps2_pad.cpp`: a notch of the mouse wheel holds its button for 50 ms, whatever the number of reads.
+- At 480 frames a second a press reaches the car after two frames, always, instead of two to nine. At 60, a press waits 4 ms at most for the driver, instead of 17. A read costs the game thread about 10 us: 0.5% of its time at 480 a second.
+
 ## Fast engine: frames shown by Vulkan itself (December 27, 2026)
 
 - `hardware/gs_renderer.*` (`ShowTarget`), `gpu_bridge.*`, `gpu.cpp`, `gs_hardware_backend.cpp`, `direct_display.*`. The Fast engine read each frame back into host memory and the window's OpenGL sent it to the graphics card again: 18 MiB each way at four times the PS2's resolution. On Windows the picture is now copied on the GPU, to its place in a frame that `direct_display` shows. The few frames that blend two circuits, as the TV mode changes, are still made on the processor and sent from there.

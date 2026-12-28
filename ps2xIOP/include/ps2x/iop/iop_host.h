@@ -131,6 +131,12 @@ namespace ps2x::iop
             return false;
         }
 
+        // How often a second WaitVblankStart returns, 0 for the console's field rate.
+        virtual uint32_t vblankStartRate() const
+        {
+            return 0u;
+        }
+
         // The game changed the vibration of the pad in a port: small motor on or off,
         // large motor 0-255.
         virtual void setControllerMotors(uint32_t port, bool small, uint8_t large)

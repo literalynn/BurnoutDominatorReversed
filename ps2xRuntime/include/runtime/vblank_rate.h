@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 namespace ps2x
@@ -9,4 +10,12 @@ namespace ps2x
     // boot); save states record it and set it back.
     void setVBlankRate(uint32_t perSecond);
     uint32_t vblankRate();
+
+    // How often a second of its time the game's pad driver reads the pad: once a frame, and 240
+    // times at least, since the IOP's fields are not in step with the EE's and a press could wait
+    // a whole one. A USB pad reports 1,000 times a second at most.
+    inline uint32_t padReadRate()
+    {
+        return std::clamp(vblankRate(), 240u, 1000u);
+    }
 }

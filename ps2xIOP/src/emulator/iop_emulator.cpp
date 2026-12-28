@@ -119,7 +119,7 @@ namespace ps2x::iop::detail
               sysmem(host, memory),
               kernel(memory),
               cdvd(host, memory, kernel),
-              vblank(kernel),
+              vblank(host, kernel),
               rpc(host, memory, kernel),
               sysclib(memory),
               stdio(host, memory),

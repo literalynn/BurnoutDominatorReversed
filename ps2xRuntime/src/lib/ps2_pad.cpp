@@ -4,6 +4,7 @@
 #include "runtime/host_settings.h"
 #include "runtime/input_device.h"
 #include "runtime/settings_menu.h"
+#include "runtime/vblank_rate.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -256,18 +257,15 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
     if (!ps2x::settingsMenuCapturesInput())
     {
         const bool alt = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
-        // A wheel notch holds its binding for three polls, then leaves three released.
-        static int wheelHeld = 0, wheelGap = 0, wheelDirection = 0;
-        if (wheelHeld > 0)
-            --wheelHeld;
-        else if (wheelGap > 0)
-            --wheelGap;
-        else if ((wheelDirection = ps2x::takeMouseWheelNotch()) != 0)
-        {
-            wheelHeld = 2;
-            wheelGap = 3;
-        }
-        const int wheelInput = wheelHeld > 0 || (wheelGap == 3 && wheelDirection != 0)
+        // A wheel notch holds its binding for 50 ms of the game's time, then leaves it released as
+        // long: the menus look at the pad 25 or 30 times a second.
+        const int wheelHold = static_cast<int>(ps2x::padReadRate() / 20u);
+        static int wheelReads = 0, wheelDirection = 0; // left of both, and the notch
+        if (wheelReads > 0)
+            --wheelReads;
+        if (wheelReads == 0 && (wheelDirection = ps2x::takeMouseWheelNotch()) != 0)
+            wheelReads = 2 * wheelHold;
+        const int wheelInput = wheelReads > wheelHold
                                    ? (wheelDirection > 0 ? ps2x::kMouseWheelUp : ps2x::kMouseWheelDown)
                                    : 0;
         const auto &keys = ps2x::hostSettings().keys;

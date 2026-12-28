@@ -23,6 +23,9 @@ namespace
         {
         }
 
+        uint32_t vblankStarts = 0u;
+        uint32_t vblankStartRate() const override { return vblankStarts; }
+
         bool readGuest(uint32_t address, void *destination, size_t size) const override
         {
             if ((!destination && size != 0u) || address > guest.size() || size > guest.size() - address)
@@ -569,7 +572,7 @@ namespace
         std::memcpy(host.guest.data() + address + codeOffset + 0x40u, importTable, sizeof(importTable));
     }
 
-    void writeVblankSchedulingIrx(TestHost &host, uint32_t address)
+    void writeVblankSchedulingIrx(TestHost &host, uint32_t address, uint32_t waitOrdinal = 5u)
     {
         constexpr uint32_t codeOffset = 0x100u;
         constexpr uint32_t loadAddress = 0x00010000u;
@@ -626,7 +629,7 @@ namespace
         const uint32_t vblankImports[] = {
             0x41E00000u, 0u, 0x00000101u,
             0x616C6276u, 0x00006B6Eu, // "vblank"
-            0x03E00008u, 0x24000005u, // WaitVblankEnd
+            0x03E00008u, 0x24000000u | waitOrdinal, // WaitVblankStart (4) or WaitVblankEnd (5)
             0u, 0u,
         };
         const uint32_t highDescriptor[] = {0u, 0u, highThreadAddress, 0x400u, 10u};
@@ -1397,10 +1400,10 @@ int main()
     if (!expect(lowPriorityMarker == 1u,
                 "WaitVblankEnd returned immediately and starved a lower-priority IOP thread")) return 1;
     // The IOP's idle time is skipped: in small steps or at once, it runs the same instructions.
-    const auto vblankRun = [&](uint64_t steps)
+    const auto vblankRun = [&](uint64_t steps, uint32_t waitOrdinal = 5u)
     {
         iop.reset();
-        writeVblankSchedulingIrx(host, 0x100u);
+        writeVblankSchedulingIrx(host, 0x100u, waitOrdinal);
         (void)iop.loadModuleBuffer(0x100u);
         for (uint64_t step = 0u; step < steps; ++step)
             iop.runEeCycles(8u * 1966080u / steps);
@@ -1410,6 +1413,14 @@ int main()
     const auto atOnce = vblankRun(1u);
     if (!expect(atOnce.second > 20u && vblankRun(2048u) == atOnce,
                 "The IOP ran differently when its time came in small steps")) return 1;
+    // The host may make WaitVblankStart return more often, and nothing else.
+    const uint64_t consoleStarts = vblankRun(1u, 4u).second;
+    host.vblankStarts = 480u;
+    const uint64_t fastStarts = vblankRun(1u, 4u).second;
+    const auto fastEnds = vblankRun(1u);
+    host.vblankStarts = 0u;
+    if (!expect(fastStarts > consoleStarts + 100u && fastEnds == atOnce, // 25 waits in that time instead of 3
+                "WaitVblankStart did not follow the host's rate, or WaitVblankEnd did")) return 1;
 
     iop.reset();
     host.logs.clear();

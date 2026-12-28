@@ -3,11 +3,12 @@
 #include "../core/iop_cpu.h"
 #include "../iop_emulator_const.h"
 #include "../core/iop_kernel.h"
+#include "ps2x/iop/iop_host.h"
 
 namespace ps2x::iop::detail
 {
-    IopVblank::IopVblank(IopKernel &kernel) noexcept
-        : m_kernel(kernel)
+    IopVblank::IopVblank(const IopHost &host, IopKernel &kernel) noexcept
+        : m_host(host), m_kernel(kernel)
     {
     }
 
@@ -22,10 +23,12 @@ namespace ps2x::iop::detail
         {
             const bool waitForEnd = ordinal == 5u || ordinal == 7u;
             const uint64_t phase = waitForEnd ? kVblankEndPhaseCycles : 0u;
-            const uint64_t fieldStart = currentCycle - (currentCycle % kVblankPeriodCycles);
+            const uint32_t rate = ordinal == 4u ? m_host.vblankStartRate() : 0u;
+            const uint64_t period = rate != 0u ? kIopClockHz / rate : kVblankPeriodCycles;
+            const uint64_t fieldStart = currentCycle - (currentCycle % period);
             uint64_t wakeCycle = fieldStart + phase;
             if (wakeCycle <= currentCycle)
-                wakeCycle += kVblankPeriodCycles;
+                wakeCycle += period;
             m_kernel.delayCurrentUntil(wakeCycle, cpu);
             cpu.gpr[2] = 0u;
             return true;
