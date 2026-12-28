@@ -18,6 +18,7 @@
 #include "gs_interface.hpp"
 #include "context.hpp"
 #include "device.hpp"
+#include "runtime/frame_queue.h"
 #include "runtime/direct_display.h" // after the Vulkan headers: the backend's side too
 #include "thread_id.hpp"
 #include <algorithm>
@@ -178,6 +179,7 @@ namespace parallel_backend
             Vulkan::Fence fence;
             uint32_t width = 0, height = 0;
             std::future<void> recorded;
+            ps2x::HandOver handedOver;
             bool pending = false; // to be returned by the next Present
         };
         Readback readbacks[2];
@@ -192,6 +194,7 @@ namespace parallel_backend
         // GsSubmit waited about 8% of a frame for the GPU on a 2-CU iGPU.
         bool deferred = false;
         int deferredReadback = -1;
+        double slack = 0.0; // gpuSlack
         // Frames shared with the window instead (runtime/shared_frames.h): an image a slot.
         std::atomic<bool> shareFrames{false};
         Vulkan::ImageHandle sharedImages[ps2x::shared_frames::kSlots];
@@ -763,6 +766,8 @@ namespace parallel_backend
             readbackIndex ^= 1u;
             auto recorded = std::make_shared<std::promise<void>>();
             current.recorded = recorded->get_future();
+            current.handedOver.reset();
+            slack = 0.0;
             gs.vsync(info, [this, &current, recorded, share, direct](ParallelGS::ScanoutResult &&scanout) {
                 current.buffer.reset(); // the frame before last's here, free unless a frame holds it
                 current.fence = {};
@@ -776,6 +781,7 @@ namespace parallel_backend
                     else
                         startReadback(*scanout.image, current);
                 }
+                current.handedOver.done();
                 recorded->set_value();
             });
             if (gpuTimes && timestampsOn)
@@ -790,7 +796,9 @@ namespace parallel_backend
                 if (!previous.pending)
                     return {};
                 previous.pending = false;
+                const int64_t since = ps2x::HandOver::now();
                 PresentationFrame frame = readBack(previous);
+                slack = current.handedOver.slack(since);
                 // Read back for want of a free slot: the window may already show the shared frame after it.
                 if (direct || share)
                     frame.view.reset();
@@ -852,6 +860,7 @@ namespace parallel_backend
 
         void deferReadbacks() override { deferred = true; }
         int takeReadback() override { return std::exchange(deferredReadback, -1); }
+        double gpuSlack() const override { return slack; }
         // Without the lock: Present writes this readback again two presentations later only
         // (GSDeferredReadback), and fence waits and host maps are thread-safe in Granite.
         PresentationFrame finishReadback(int readback) override { return readBack(readbacks[readback]); }

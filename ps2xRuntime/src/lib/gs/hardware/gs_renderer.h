@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "runtime/frame_queue.h"
 #include "runtime/texture_pack.h"
 
 namespace ps2gpu {
@@ -210,6 +211,7 @@ struct GsPicture {
     std::uint32_t width = 0, height = 0;
     std::function<const std::uint8_t*()> copied;
     std::atomic<bool> handed_over{false};
+    ps2x::HandOver when;
     /* The picture's RGBA rows, the first at the top, once the GPU has copied
        them - from any thread; null when there are none (no such target, the
        device lost). They stay as long as this does. (A shown one: not null

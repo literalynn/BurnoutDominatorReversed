@@ -1403,6 +1403,7 @@ void register_ps2_gs_tests()
                 GSTransferSnapshot GetTransferSnapshot() const override { return {}; }
                 void deferReadbacks() override { deferred = true; }
                 int takeReadback() override { return std::exchange(pending, -1); }
+                double gpuSlack() const override { return 0.0; }
                 PresentationFrame finishReadback(int readback) override
                 {
                     ++finished;

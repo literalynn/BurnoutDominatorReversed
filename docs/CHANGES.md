@@ -2,6 +2,13 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Fewer frames wait while the graphics card is the limit (December 28, 2026)
+
+- `runtime/frame_queue.h` (new), `gs_async_backend.cpp`, `gs_worker.h`, both Vulkan backends. Up to five frames were on their way between the game and the screen. One frame fewer now waits for the VU1 thread (`kFramesAhead`), always. And both backends measure for how long the graphics card had a frame's work before it finished the frame before: above 6% of a frame, none waits any more for the GS thread while that one works on another; below 2%, where the card could run out of work, one does again, for 300 frames at least.
+- Measured in a race at 480 Hz, the queue's length changing every 0.3 seconds within one run: where the card is the limit, the short queue draws as many frames on an RTX 5090 at 16 samples (accurate; 8% more with the fast engine), 17 to 19% more on a Radeon integrated GPU. Where the processor is, it would draw 5 to 16% fewer, and is not used. From the end of the game's work on a frame to the end of the card's: 10.6 to 5.4 ms on the first, 24 to 12 ms on the second.
+- Waiting for each frame before the game starts the next (no queue at all) was tried and dropped: 3 ms less, but 3 to 25% fewer frames.
+- At 50 or 60 Hz, frames read back into host memory (no direct display, no shared frames) keep the long queue: `Present` does not wait for the card there.
+
 ## The pad is read as often as the game draws (December 27, 2026)
 
 - `iop_vblank.*`, `iop_host.h` (`vblankStartRate`), `iop_emulator.cpp`, `ps2_iop_host.*`, `vblank_rate.h` (`padReadRate`). The disc's pad driver reads the pad once per `WaitVblankStart`, which returned 59.94 times a second whatever the frame rate: at 480 frames a second, seven frames in eight used an old position. The host now chooses that rate: the game's, between 240 and 1,000 a second. Only the pad driver waits for it (FINDINGS E036); `WaitVblankEnd`, which the memory cards use, keeps the console's.

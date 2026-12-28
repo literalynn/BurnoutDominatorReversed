@@ -2141,6 +2141,7 @@ void VulkanGsRenderer::ReadTarget(std::uint32_t fbp, std::uint32_t fbw, std::uin
             }
         }
     }
+    picture->when.done();
     picture->handed_over = true;
     picture->handed_over.notify_all();
 }

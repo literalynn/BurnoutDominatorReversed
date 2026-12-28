@@ -17,7 +17,7 @@ class GsWorker
 {
 public:
     using Job = std::function<void()>;
-    static constexpr uint32_t kFramesAhead = 2u;
+    static constexpr uint32_t kFramesAhead = 1u;
 
     ~GsWorker();
     void start();

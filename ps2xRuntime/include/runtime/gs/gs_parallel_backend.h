@@ -17,7 +17,7 @@ std::unique_ptr<GSRasterBackend> CreateParallelGSBackend(GSRegisters &registers)
 // Save states made with either backend load in the other. One Vulkan backend at a time.
 std::unique_ptr<GSRasterBackend> CreateHardwareGSBackend(GSRegisters &registers);
 
-// A backend whose Present can leave the wait for the frame's readback, and the copy of its
+// A backend whose Present waits for the GPU, and can leave the wait for the frame's readback, and the copy of its
 // pixels, to the thread that takes the frame: the thread that presents then records the next
 // frame while the GPU draws this one.
 class GSDeferredReadback
@@ -31,6 +31,8 @@ public:
     // Waits for that readback and returns its frame. Any thread, but before the second Present
     // after the one that submitted it, which reuses its buffer.
     virtual PresentationFrame finishReadback(int readback) = 0;
+    // HandOver::slack (runtime/frame_queue.h) in the last Present; 0 where Present does not wait for the GPU.
+    virtual double gpuSlack() const = 0;
 
 protected:
     ~GSDeferredReadback() = default;

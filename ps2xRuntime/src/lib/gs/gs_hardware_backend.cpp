@@ -9,6 +9,7 @@
 #include "gs_vulkan_common.h"
 #include "gs_interface.hpp" // paraLLEl-GS's register state, which save states hold
 #include "hardware/gpu_bridge.h"
+#include "runtime/frame_queue.h"
 #include "runtime/direct_display.h" // after the Vulkan headers: the backend's side too
 
 #include <algorithm>
@@ -75,6 +76,7 @@ namespace hardware_backend
         unsigned pictureIndex = 0;
         bool deferred = false;
         int deferredReadback = -1;
+        double slack = 0.0; // gpuSlack
         std::array<uint8_t, 8> uploadTail{};
         size_t uploadTailSize = 0;
         uint32_t scale = 1; // the internal resolution
@@ -386,6 +388,7 @@ namespace hardware_backend
                         c.pixels = gpu.ReadPicture(c.fbp, c.fbw, c.psm, c.x, c.y, c.width, c.height, shown);
                     }
             gpu.EndFrame();
+            slack = 0.0;
             scale = chooseScale(ps2x::hostSettings()); // from the next frame on
             gpu.SetScale(scale);
             static const bool profile = std::getenv("PS2HOST_GPU_PROFILE") != nullptr;
@@ -408,7 +411,16 @@ namespace hardware_backend
             }
             // Vulkan shows it as soon as it is drawn: waiting for the one before keeps the game within a frame of the GPU.
             if (direct || ps2x::vblankRate() != 0u)
-                return previous.pending ? finishPicture(previous) : PresentationFrame{};
+            {
+                if (!previous.pending)
+                    return {};
+                const int64_t since = ps2x::HandOver::now();
+                PresentationFrame frame = finishPicture(previous);
+                for (const Circuit &c : current.circuits)
+                    if (c.pixels)
+                        slack = c.pixels->when.slack(since); // the last one's: they are handed over in order
+                return frame;
+            }
             if (deferred)
             {
                 deferredReadback = int(submitted);
@@ -419,6 +431,7 @@ namespace hardware_backend
 
         void deferReadbacks() override { deferred = true; }
         int takeReadback() override { return std::exchange(deferredReadback, -1); }
+        double gpuSlack() const override { return slack; }
         PresentationFrame finishReadback(int readback) override { return finishPicture(pictures[readback]); }
 
         uint32_t ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const override

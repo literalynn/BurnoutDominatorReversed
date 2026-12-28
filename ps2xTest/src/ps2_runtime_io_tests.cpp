@@ -4,6 +4,7 @@
 #include "ps2_stubs.h"
 #include "Kernel/Stubs/MemoryCard.h"
 #include "runtime/adaptive_resolution.h"
+#include "runtime/frame_queue.h"
 #include "runtime/disc_read_ahead.h"
 #include "runtime/car_lights.h"
 #include "runtime/gamepad_rumble.h"
@@ -977,6 +978,31 @@ void register_ps2_runtime_io_tests()
             t.IsTrue(ps2x::busyForUpdate(1.0, 1.0, 100, false) == 1.0, "a GPU that draws 100 of 144 frames is busy");
             t.IsTrue(ps2x::busyForUpdate(1.0, 1.0, 100, true) == 0.6, "but not for an unlimited rate: it could draw 60");
             t.IsTrue(ps2x::busyForUpdate(1.0, 1.0, 40, true) == 1.0, "one that draws 40 is");
+        });
+
+        tc.Run("the frame queue is short while the GPU has its work early", [](TestCase &t)
+        {
+            ps2x::FrameQueue q;
+            const auto run = [&q](double slack, int frames) // of 10 ms
+            {
+                for (int i = 0; i < frames; ++i)
+                    q.presented(slack * 0.010, 0.010);
+            };
+            run(0.03, 1000);
+            t.IsFalse(q.isShort(), "3% of a frame early: the CPU is the limit or near it");
+            run(0.12, 1000);
+            t.IsTrue(q.isShort(), "12%: the GPU is");
+            run(0.03, 1000);
+            t.IsTrue(q.isShort(), "it stays so while the work still comes early");
+            q.presented(0.0003, 5.0);
+            run(0.03, 100);
+            t.IsTrue(q.isShort(), "and after a pause of the game");
+            run(0.0, 200);
+            t.IsFalse(q.isShort(), "work that comes late: a frame waits again");
+            run(0.12, 50);
+            t.IsFalse(q.isShort(), "for a while at least");
+            run(0.12, 1000);
+            t.IsTrue(q.isShort(), "then short again");
         });
 
         tc.Run("car_lights scales the colour of the noted car light glows only", [](TestCase &t)

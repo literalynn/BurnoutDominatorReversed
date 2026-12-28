@@ -1,8 +1,10 @@
+#include "runtime/frame_queue.h"
 #include "runtime/gs/gs_parallel_backend.h"
 #include "runtime/transfer_buffers.h"
 
 #include "ThreadNaming.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -101,13 +103,14 @@ namespace async_backend
         PresentationFrame Present(const GSPresentationRequest &request) override
         {
             push(Kind::Present, 0u, 0u, nullptr, 0u, &request);
-            // One earlier frame at most still to present. When the thread is the bottleneck
+            // One earlier frame at most still to present, none with a short queue
+            // (runtime/frame_queue.h). When the thread is the bottleneck
             // (16 samples a pixel at 144 frames a second), the queue grew to its byte limit,
             // about 15 frames, 100 ms behind the game, and then the GS worker waited in
             // ProcessGIF holding the GS state lock that the game thread takes at every VBlank:
             // 4 or 5 stalls of 100 ms a second. The worker now waits here, without that lock.
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_drained.wait(lock, [this] { return m_queuedPresents <= 1u; });
+            m_drained.wait(lock, [this] { return m_queuedPresents <= (m_frames.isShort() ? 0u : 1u); });
             PresentationFrame frame = std::move(m_presented);
             m_presented = {};
             const int readback = std::exchange(m_presentedReadback, -1);
@@ -246,6 +249,7 @@ namespace async_backend
             std::vector<uint8_t> bytes;
             std::vector<ps2x::SharedTransferBuffer> shared;
             std::vector<GSPresentationRequest> requests;
+            auto lastPresent = std::chrono::steady_clock::now();
             std::unique_lock<std::mutex> lock(m_mutex);
             for (;;)
             {
@@ -291,13 +295,17 @@ namespace async_backend
                     case Kind::Present:
                     {
                         PresentationFrame frame = m_inner->Present(requests[nextRequest++]);
+                        const auto end = std::chrono::steady_clock::now();
                         const int readback = m_readbacks ? m_readbacks->takeReadback() : -1;
                         {
                             std::lock_guard<std::mutex> presented(m_mutex);
                             m_presented = std::move(frame);
                             m_presentedReadback = readback;
                             --m_queuedPresents;
+                            m_frames.presented(m_readbacks ? m_readbacks->gpuSlack() : 0.0,
+                                               std::chrono::duration<double>(end - lastPresent).count());
                         }
+                        lastPresent = end;
                         m_drained.notify_all();
                         break;
                     }
@@ -328,6 +336,7 @@ namespace async_backend
         size_t m_queuedBytes = 0u; // queued or running
         size_t m_newBytes = 0u;    // queued
         uint32_t m_queuedPresents = 0u; // queued or running
+        ps2x::FrameQueue m_frames;
         bool m_busy = false;
         mutable bool m_sleeping = false;
         bool m_stop = false;
