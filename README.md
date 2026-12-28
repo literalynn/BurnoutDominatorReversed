@@ -156,7 +156,7 @@ The names below are the launcher's. In the F1 menu, *Samples per pixel* and *Hig
 | More frames a second | *Frame rate* on the hertz (Hz) of your screen, 144 for example, or on *Unlimited* |
 | A faster game on a small graphics chip | *Graphics engine* on *Fast*, *Samples per pixel* on 1, then start the game again |
 | The sharpest picture | *Samples per pixel* on 16, *High resolution* on |
-| The picture of the PS2 | *Picture shape* on 4:3, *Samples per pixel* on 1, *High resolution* off, *Graphics engine* on *Accurate*, *Smooth crashes* off |
+| The picture of the PS2 | *Picture shape* on 4:3, *Samples per pixel* on 1, *High resolution* off, *Graphics engine* on *Accurate*, *Smooth crashes* off, *Dithering* on |
 | To see more of the road | *Field of view* on 100 to 120, *Detail distance* on 200% or 400% |
 | A clearer picture at speed | *Motion blur* off |
 | Sharper cars, roads and menus | the [HD textures](#mods) |

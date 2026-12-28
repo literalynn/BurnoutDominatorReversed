@@ -2,6 +2,23 @@
 
 What changes for players, newest first. The launcher shows the entries an update brings before installing it, and each version is a release on GitHub. Technical details are in `docs/CHANGES.md` and the commit log.
 
+## 1.7.2 (December 28, 2026)
+
+- **Much faster with a strong graphics card.** With an RTX 5090 at 16 samples a pixel in 2560x1440, the Accurate engine draws a race in about half the time of 1.7.1. The graphics card shares its work better between its units, skips what a scene does not use, draws the glow and the speed blur in a few large steps instead of many small ones, and no longer decodes a texture it has already seen. The picture is the same.
+- **The Fast engine is faster on modest graphics cards**: with an integrated Radeon, a race takes 22% less time for each picture. Cars and their reflections are now drawn together. On NVIDIA cards, some colours were a hair too dark: fixed. On AMD cards in high resolution, a thin strip at the right edge sometimes showed an earlier picture: fixed.
+- **True colours.** The PS2 showed its finished picture in 16-bit colours under a pattern of dots, which is still visible today on a car's paint or in the sky. Both graphics engines now show all the colours the game draws: smooth shades, bright whites. The Accurate engine is also about 6% faster this way. Turn *Dithering* on in F1 > Effects for the PS2's look.
+- **Direct display on Windows.** Vulkan now shows the picture itself, for both graphics engines, instead of handing each frame to OpenGL: about 15% more frames a second with the Accurate engine and 50% more with the Fast one at a high resolution. The game goes back to the old way by itself when OBS or the overlay of Steam or Discord is there. If another recording program shows a black picture, or if the counter or the frame limit of RivaTuner (MSI Afterburner) no longer works, turn *Direct display* off in the launcher's settings.
+- **The controller answers sooner.** The game now reads it at your frame rate, 240 times a second at least, instead of 60: at 480 frames a second the car follows the stick after 2 frames, where it took 2 to 9.
+- **The picture answers a press three frames sooner**: 50 ms less at 60 frames a second, 25 ms at 120. The PS2 needed that time to draw, a PC does not: each frame is now shown as soon as it is drawn.
+- **Less delay on the screen when the graphics card is the limit.** Fewer frames wait for it: about half the time from the game to the finished picture (10.6 to 5.4 ms with an RTX 5090 at 16 samples, 24 to 12 ms with an integrated graphics card, which also draws about 18% more frames).
+- **High frame rates play like the console.** Above 60 frames a second, some of the game went too fast or too weakly: at 480, a slam pushed a rival eight times less, wrecks stopped eight times sooner, aftertouch was eight times too strong, traffic braked and turned too sharply, tyres, scrapes and horns sounded too often, and lights left trails eight times too short. They are now the same at every frame rate.
+- **The menus' texts in their right proportions in 16:9**: titles, buttons, numbers and arrows are no longer stretched by a third, in the front end, the pause menu, the results and the loading screen. The large pictures still are. Turn *Stretched HUD* on for the PS2's look.
+- **A profile with everything unlocked.** The launcher's *New profile* has a switch that starts it with every event and car, from a copy of your save: the game must have saved once.
+- **Videos and menus keep their speed** after the frame rate is changed while playing: they ran too fast.
+- **Discord status**: the launcher now says whether Discord shows the game, and why when it does not.
+- **Linux**: the Accurate engine crashed at start with the graphics drivers of Mesa 26.2. It no longer uses the feature at fault. This was checked without a real graphics card only: tell us on GitHub if it still crashes on yours.
+- Save states made with this version cannot be loaded by older versions; older save states still load.
+
 ## 1.7.1 (December 26, 2026)
 
 - **Mods, and HD textures in one click.** The launcher has a new *Mods* page: it downloads HD textures for the cars, the tracks and the menus (made by Panda_Venom for PCSX2) and turns each mod on or off. Both graphics engines draw them. You can also put another texture pack made for PCSX2 in the `mods` folder, if its images are `.dds` files.
