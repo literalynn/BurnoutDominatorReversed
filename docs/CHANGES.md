@@ -2,6 +2,11 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## High frame rates play like the console (December 28, 2026)
+
+- Outside the upstream tree, `src/burnout_steps.cpp` (new): the game moves most things by the time of a step, but about forty of its functions change a value by a fixed amount at each step or frame, so at 480 a slam had an eighth of its push, wrecks stopped eight times sooner, traffic braked eight times harder, aftertouch was eight times stronger and the tyres' sound ran eight times too fast (FINDINGS E037). Each is wrapped and gets the console's pace: what it reads is scaled while it runs, a damping f becomes f^(60 / rate), a limit a step is made tighter, and what counts steps or draws lots runs 60 times a second. At 50 and 60 Hz nothing changes.
+- `src/burnout_frame_rate.h` shares `consoleRate`. `docs/ENGINE.md` (new) maps the game's engine: the frame's order, the two clocks, states, events, subsystems and their addresses.
+
 ## Fewer frames wait while the graphics card is the limit (December 28, 2026)
 
 - `runtime/frame_queue.h` (new), `gs_async_backend.cpp`, `gs_worker.h`, both Vulkan backends. Up to five frames were on their way between the game and the screen. One frame fewer now waits for the VU1 thread (`kFramesAhead`), always. And both backends measure for how long the graphics card had a frame's work before it finished the frame before: above 6% of a frame, none waits any more for the GS thread while that one works on another; below 2%, where the card could run out of work, one does again, for 300 frames at least.

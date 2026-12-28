@@ -4,7 +4,8 @@
 // (0x1E6668, FINDINGS.md E019), at 60 or 50 steps a second, half that in the front end. With a
 // VBlank rate set (runtime/vblank_rate.h), the wrappers below give both that rate instead, then
 // call the original function. The few places that assume 60 or 50 steps a second and change what
-// the player sees get the rate too, so the game moves as it does at 60 Hz (FINDINGS.md E021). The
+// the player sees get the rate too, so the game moves as it does at 60 Hz (FINDINGS.md E021); what
+// changes by a fixed amount at each step is in burnout_steps.cpp (FINDINGS.md E037). The
 // front end's Apt movies keep the console's pace instead (FINDINGS.md E029).
 // Without a VBlank rate every wrapper only calls the original (the governor's still measures the host, and the
 // camera's rate is put back to the game's 60).
@@ -56,10 +57,6 @@ uint32_t g_aptElapsed = 0;
 uint32_t g_rateSets = 0;      // calls of setRate
 bool g_aptDue = true;         // this call of 0x2462F0 is a console step: Apt's frame and page logic run
 uint32_t g_aptLastInput = 0;  // the last pad input of the calls between two console steps
-
-uint32_t consoleRate(const uint8_t* rdram) {
-    return rdram[kPalFlag] ? 50u : 60u;
-}
 
 // 0x1E68A0(a0 = steps a second) sets dt (0x432F6C) and the step in ms (0x432F68).
 void setRate(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
@@ -227,6 +224,10 @@ void aptPages(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     ctx->pc = GPR_U32(ctx, 31);
 }
 } // namespace
+
+uint32_t consoleRate(const uint8_t* rdram) {
+    return rdram[kPalFlag] ? 50u : 60u;
+}
 
 // Above what the host can draw, frames come late and the governor runs more steps in some of them, eight at most:
 // that costs little (FINDINGS.md E023), while a rate below it wastes frames. A small change is not worth one.

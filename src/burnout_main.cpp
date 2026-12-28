@@ -6,6 +6,7 @@
 #include "burnout_profile.h"
 #include "burnout_hud.h"
 #include "burnout_scene.h"
+#include "burnout_steps.h"
 #include "burnout_texts.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
@@ -646,6 +647,7 @@ int main(int argc, char** argv) {
             if (!runtime.hasFunction(address) && runtime.registerFunction(address, &continueFrequencySkip))
                 g_continuation = address;
         burnout::installFrameRate(runtime);
+        burnout::installSteps(runtime);
         burnout::installScene(runtime);
         burnout::installPedals(runtime);
         burnout::installHud(runtime);

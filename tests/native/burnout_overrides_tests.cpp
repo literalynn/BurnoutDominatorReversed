@@ -1,7 +1,7 @@
 // Checks src/burnout_overrides.cpp without the generated guest code: every
 // SDK binding resolves to the intended runtime handler, and rom0:ROMVER has the
 // layout the game's parser expects. Also the text replacement of src/burnout_texts.cpp, the
-// frame rate wrappers of src/burnout_frame_rate.cpp, the scene options of src/burnout_scene.cpp, the
+// frame rate wrappers of src/burnout_frame_rate.cpp and src/burnout_steps.cpp, the scene options of src/burnout_scene.cpp, the
 // race display of src/burnout_hud.cpp, the button prompts of src/burnout_button_prompts.cpp and the
 // menu art decoders of src/burnout_menu_art.cpp.
 #include "../../src/burnout_button_prompts.h"
@@ -10,6 +10,7 @@
 #include "../../src/burnout_menu_art.h"
 #include "../../src/burnout_pedals.h"
 #include "../../src/burnout_scene.h"
+#include "../../src/burnout_steps.h"
 #include "../../src/burnout_texts.h"
 #include "game_overrides.h"
 #include "ps2_runtime.h"
@@ -382,6 +383,297 @@ void testFrameRate() {
 
     ps2x::setVBlankRate(0);
     for (const uint32_t address : {kSetRate, kSetStep, kCamera, kPowf, kMenuBox, kVBlankCount, kApt})
+        g_ps2RecompiledFunctionTable[address >> 2] = nullptr;
+}
+
+// What the game changes by a fixed amount a step: src/burnout_steps.cpp. The stand-ins do to a car what the game's
+// functions do at each step; after the same time at another rate, the car must be in the same state.
+void testSteps() {
+    constexpr uint32_t kCar = 0x200000, kDamage = 0x210000, kMatrix = 0x220000, kDriver = 0x230000, kReturn = 0x100000;
+    constexpr uint32_t kSteps = 0x3C4C10, kFrameSteps = 0x51B944, kDt = 0x1D1CBE0;
+    static std::vector<uint8_t> rdram;
+    static float dt;
+    struct Guest { // the stand-ins' view of the memory
+        static float get(uint32_t address) { float value; std::memcpy(&value, rdram.data() + address, sizeof(value)); return value; }
+        static void put(uint32_t address, float value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); }
+        static int32_t word(uint32_t address) { int32_t value; std::memcpy(&value, rdram.data() + address, sizeof(value)); return value; }
+        static void setWord(uint32_t address, int32_t value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); }
+        static void add(uint32_t address, float value) { put(address, get(address) + value); }
+        static void multiply(uint32_t address, float value) { put(address, get(address) * value); }
+        static float towards(float value, float last, float away, float back) {
+            return std::clamp(value, last - (last > 0 ? back : away), last + (last > 0 ? away : back));
+        }
+    };
+    using G = Guest;
+    static uint32_t runs;
+    const auto runtime = std::make_unique<PS2Runtime>();
+    std::vector<uint32_t> addresses;
+    const auto game = [&](uint32_t address, PS2Runtime::RecompiledFunction function) {
+        runtime->registerFunction(address, function);
+        addresses.push_back(address);
+    };
+#define GAME(address, body) game(address, [](uint8_t*, R5900Context* ctx, PS2Runtime*) { body; ctx->pc = getRegU32(ctx, 31); })
+    GAME(0x30F7E8, setReg(*ctx, 2, G::word(kSteps) % 6 == 0));
+    GAME(0x308FF0, G::add(kCar + 0x2C, G::get(kCar + 0x28) * ctx->f[12]));
+    GAME(0x309FC0, G::put(kCar + 0x28, std::max(G::get(kCar + 0x28) + G::get(kCar + 0x14), 0.0f)));
+    GAME(0x314790, {
+        const float last = G::get(kCar + 0x140);
+        G::put(kCar + 0x140, G::towards(0.5f, last, 0.01f, 0.03f));
+        G::put(kCar + 0x500, 1.0f / G::get(kCar + 0x134) * std::max(20.0f * dt, 225.0f * dt)); // how far it looks
+        G::put(kCar + 0xB4, G::get(kCar + 0xB4) * 0.9f + 3.0f * dt * G::get(kCar + 0x164));    // it turns by 3 dt
+        G::put(kCar + 0xBC, G::get(kCar + 0xBC) * 0.95f - 0.05f * G::get(kCar + 0x168));
+    });
+    GAME(0x2CDDA8, { ++rdram[kCar + 0x3650]; G::add(kCar + 0x504, G::get(0x1EB4924)); });
+    GAME(0x2D0070, { G::put(kCar + 0x730, G::towards(60.0f, G::get(kCar + 0x73C), 2.4f, 8.1f)); G::put(kCar + 0x73C, G::get(kCar + 0x730)); });
+    GAME(0x2FE070, G::setWord(kCar + 0x2CF8, G::word(kCar + 0x2CF8) + 1));
+    GAME(0x2CF008, G::setWord(kCar + 0x3644, G::word(kCar + 0x3644) + 1));
+    GAME(0x266C30, { std::memcpy(rdram.data() + kCar + 0x14B0, &ctx->r[5], 16); G::put(kCar + 0x14D4, ctx->f[12]); G::put(kCar + 0x14D8, ctx->f[13]); G::put(kCar + 0x14DC, ctx->f[14]); });
+    GAME(0x27D160, {
+        if (G::get(kCar + 0x14D4) <= 30000.0f) {
+            if (!rdram[kCar + 0x14FA]) { ctx->pc = getRegU32(ctx, 31); return; }
+            G::put(kCar + 0x14D4, G::get(kCar + 0x14D8));
+            G::put(kCar + 0x14B0, -G::get(kMatrix + 0x20));
+            rdram[kCar + 0x14FA] = 0;
+        }
+        const float now = G::get(kCar + 0x14D4) * G::get(kCar + 0x14DC);
+        G::add(kCar + 0x508, G::get(kCar + 0x14B0) * now * dt / 1500.0f); // the car's speed
+        G::add(kCar + 0x14D4, -now);
+        ++runs;
+    });
+    GAME(0x27D748, { G::put(kCar + 0x1394, G::towards(G::get(kCar + 0x1394), G::get(kCar + 0x13B4), 0.11f, 0.11f)); G::put(kCar + 0x13B4, G::get(kCar + 0x1394)); });
+    GAME(0x282DA8, G::put(kCar + 0x5C, std::clamp(100.0f, G::get(kCar + 0x5C) - 8.0f, G::get(kCar + 0x5C) + 15.0f)));
+    GAME(0x265960, G::put(kCar + 0x50C, (G::get(kCar + 0x50C) + dt) * (1.0f - G::get(kCar + 0x1338) * (G::get(kCar + 0x1334) - std::fabs(G::get(kCar + 0x1394))))));
+    GAME(0x27EAB0, G::add(kCar + 0x510, 0.04f * G::get(kCar + 0x137C)));
+    GAME(0x290178, G::add(kCar + 0x514, G::get(0x432F9C)));
+    GAME(0x2842E0, { // after 0x284630's part
+        for (uint32_t i = 0; i < 3; ++i) G::multiply(kCar + (rdram[kCar + 0x200] ? 0xA0 : 0xD0) + 4 * i, 0.98f);
+        if (int8_t(rdram[kCar + 0x12D4]) <= 30) ++rdram[kCar + 0x12D4];
+    });
+    GAME(0x25D048, if (rdram[kCar + 0x205] == 8) { G::multiply(kCar + 0xA0, 0.9f * 0.95f); G::multiply(kCar + 0xAC, 0.9f * 0.95f); G::multiply(kCar + 0xD0, 0.95f); if (G::get(kCar + 0xAC) < 5.0f) G::multiply(kCar + 0xD0, 0.95f); });
+    GAME(0x285830, G::multiply(kCar + 0x5BC, rdram[kCar + 0x614] ? 0.99f * 0.8f : 0.99f));
+    GAME(0x2569D8, G::multiply(kCar + 0xD0, 0.98f));
+    GAME(0x261668, {
+        const float speed = G::get(kCar + 0xAC);
+        G::multiply(kCar + 0x10B4, 0.95f);
+        G::multiply(kCar + 0xA0, (speed + 0.5f) / speed);
+        G::put(kCar + 0xAC, speed + 0.5f);
+    });
+    GAME(0x287A00, G::add(kCar + 0x518, dt / (G::get(kDt) * 60.0f)));
+    GAME(0x2E3DE0, G::add(kCar + 0x51C, std::floor(150.0f * G::get(kCar + 0x23664))));
+    GAME(0x2E6660, G::add(kCar + 0x520, ctx->f[12]));
+    GAME(0x2B5538, { G::put(kCar + 0x524, float(G::word(kSteps))); G::add(kCar + 0x528, G::get(kDt)); });
+    GAME(0x2B5730, { G::multiply(kCar + 0x6EA4, 0.9f); G::multiply(kCar + 0x6EA8, 0.99f); G::add(kCar + 0x528, G::get(0x4915BC)); });
+    GAME(0x2C0370, G::put(kCar + 0x34, std::min(G::get(kCar + 0x34) + 0.33f, 1.0f)));
+    GAME(0x2EE0D0, G::add(kCar + 0x52C, 90.0f * G::get(kCar + 0x23664)));
+    GAME(0x2EB428, { // a body that slides at 5 m/s: how thick its smoke is, how long and how many sparks
+        G::put(kCar + 0x530, 5.0f * G::get(kCar + 0x23664) / 0.1f);
+        ctx->f[12] = 0.3f;
+        for (const auto [function, from] : {std::pair{0x2E6660u, 0x2EB96Cu}, {0x2EE0D0u, 0x2EC1ECu}}) {
+            setReg(*ctx, 31, from);
+            g_ps2RecompiledFunctionTable[function >> 2](rdram.data(), ctx, nullptr);
+        }
+        setReg(*ctx, 31, kReturn);
+    });
+    GAME(0x2EC498, ++runs);
+    GAME(0x2C0558, if (rdram[kCar + 0x28]) --rdram[kCar + 0x28]);
+    for (const uint32_t address : {0x1C3600u, 0x2E6DB8u, 0x2B1070u, 0x2B1290u, 0x2A6A78u, 0x2BA860u, 0x2A0A50u, 0x2A06D0u, 0x2A7C10u})
+        GAME(address, ++runs);
+#undef GAME
+    burnout::installSteps(*runtime);
+
+    // Calls a function at each step (or each frame of `frame` steps) for a time, then gives back a value of the car.
+    const auto after = [&](uint32_t rate, float seconds, uint32_t address, const std::function<void(R5900Context&)>& start, int frame = 1,
+                           uint32_t returnAddress = kReturn) {
+        rdram.assign(PS2_RAM_SIZE, 0);
+        ps2x::setVBlankRate(rate == 60 ? 0 : rate);
+        dt = 1.0f / static_cast<float>(rate);
+        runs = 0;
+        G::put(kDt, dt);
+        G::put(0x4915BC, dt);
+        G::setWord(kFrameSteps, frame);
+        G::setWord(kCar + 0x1F4, kMatrix);
+        G::setWord(kCar + 0xA08, kDamage);
+        G::setWord(kCar + 0x1500, kDriver);
+        R5900Context ctx{};
+        for (int step = 1; step <= std::lround(seconds * rate); ++step) {
+            G::setWord(kSteps, step);
+            if (step % frame)
+                continue;
+            setReg(ctx, 4, kCar);
+            setReg(ctx, 5, 0);
+            setReg(ctx, 6, kCar);
+            setReg(ctx, 31, returnAddress);
+            if (step == frame)
+                start(ctx);
+            setReg(ctx, 31, returnAddress);
+            g_ps2RecompiledFunctionTable[address >> 2](rdram.data(), &ctx, runtime.get());
+        }
+    };
+    // The value at `address` after that time, at 144 and 480 against the console's.
+    const auto same = [&](const char* what, float tolerance, float seconds, uint32_t function, uint32_t address,
+                          const std::function<void(R5900Context&)>& start) {
+        after(60, seconds, function, start);
+        const float console = G::get(address);
+        for (const uint32_t rate : {144u, 480u}) {
+            after(rate, seconds, function, start);
+            const float value = G::get(address);
+            check(std::fabs(value - console) <= tolerance * std::fabs(console),
+                  std::string(what) + ": " + std::to_string(value) + " at " + std::to_string(rate) + ", " + std::to_string(console) + " at 60");
+        }
+    };
+    const auto starts = [](uint32_t address, float value) { return [=](R5900Context&) { G::put(address, value); }; };
+
+    // Traffic: decisions, then five changes of speed between two of them.
+    for (const uint32_t rate : {60u, 144u, 480u}) {
+        int decided = 0;
+        after(rate, 3.0f, 0x309FC0, [](R5900Context&) { G::put(kCar + 0x28, 10.0f); G::put(kCar + 0x14, 0.08f); });
+        G::put(kCar + 0x28, 10.0f);
+        R5900Context ctx{};
+        for (int step = 1; step <= int(rate) * 3; ++step) {
+            G::setWord(kSteps, step);
+            const auto call = [&](uint32_t address) {
+                setReg(ctx, 4, kCar);
+                setReg(ctx, 31, kReturn);
+                ctx.f[12] = dt * 6.0f;
+                g_ps2RecompiledFunctionTable[address >> 2](rdram.data(), &ctx, runtime.get());
+                return getRegU32(&ctx, 2);
+            };
+            const bool decides = call(0x30F7E8) != 0;
+            decided += decides;
+            call(decides ? 0x308FF0 : 0x309FC0);
+        }
+        check(decided == (rate == 144 ? 432 / 14 : 30), "traffic decides ten times a second at " + std::to_string(rate));
+        check(std::fabs(G::get(kCar + 0x28) - 22.0f) < 0.4f && std::fabs(G::get(kCar + 0x2C) - 48.5f) < 1.5f,
+              "traffic speeds up and moves on as on the console at " + std::to_string(rate) + ": " + std::to_string(G::get(kCar + 0x28)) + " m/s, " +
+                  std::to_string(G::get(kCar + 0x2C)) + " m");
+    }
+    const auto trafficCar = [](R5900Context&) { G::put(kCar + 0x140, 0.01f); G::put(kCar + 0x134, 1.0f); G::put(kCar + 0x164, 1.0f); G::put(kCar + 0x168, 1.0f); };
+    same("a traffic car's steering", 0.01f, 0.5f, 0x314790, kCar + 0x140, trafficCar);
+    same("how far it looks ahead", 0.01f, 0.5f, 0x314790, kCar + 0x500, trafficCar);
+    same("its lean in a bend", 0.03f, 0.1f, 0x314790, kCar + 0xB4, trafficCar);
+    same("its dive", 0.03f, 0.1f, 0x314790, kCar + 0xBC, trafficCar);
+    check(G::get(kCar + 0x134) == 1.0f && G::get(kCar + 0x164) == 1.0f && G::get(kCar + 0x168) == 1.0f, "its own values are put back");
+
+    same("a far rival's turn", 0.01f, 1.0f, 0x2CDDA8, kCar + 0x504, starts(0x1EB4924, 1.0f));
+    same("a rival's steering", 0.01f, 0.25f, 0x2D0070, kCar + 0x730, starts(kCar + 0x73C, 1.0f));
+    const auto counts = [&](uint32_t rate, uint32_t function, uint32_t address) {
+        after(rate, 1.0f, function, [](R5900Context&) {});
+        return address == kCar + 0x3650 || address == kCar + 0x12D4 ? int(rdram[address]) : G::word(address);
+    };
+    for (const uint32_t rate : {60u, 144u, 480u}) {
+        check(std::abs(counts(rate, 0x2CDDA8, kCar + 0x3650) - 60) <= 1, "steps in a section of the track");
+        check(std::abs(counts(rate, 0x2FE070, kCar + 0x2CF8) - 60) <= 1, "steps off the track");
+        check(std::abs(counts(rate, 0x2CF008, kCar + 0x3644) - 60) <= 1, "steps under the road");
+        check(std::abs(counts(rate, 0x2842E0, kCar + 0x12D4) - 31) <= 1, "steps at rest");
+        for (const uint32_t address : {0x1C3600u, 0x2B1070u, 0x2B1290u, 0x2A6A78u, 0x2BA860u, 0x2A0A50u, 0x2A06D0u, 0x2A7C10u}) {
+            after(rate, 1.0f, address, [](R5900Context&) {});
+            check(runs == 60, "60 updates a second at " + std::to_string(rate));
+        }
+        after(rate, 1.0f, 0x2E6DB8, [](R5900Context&) {}, 1, 0x2DE388);
+        check(runs == 60, "the menus' smoke");
+        after(rate, 1.0f, 0x2E6DB8, [](R5900Context&) {});
+        check(runs == rate, "other particles are the game's");
+    }
+    after(480, 1.0f, 0x2B1070, [](R5900Context&) {}, 8);
+    check(runs == 60, "eight steps a frame are a console frame");
+
+    // A slam, a shunt that brakes afterwards, then the car's own controls.
+    const auto pushed = [&](float brake) {
+        return [=, &runtime](R5900Context& ctx) {
+            const float direction[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+            std::memcpy(&ctx.r[5], direction, sizeof(direction));
+            ctx.f[12] = 2.0e6f, ctx.f[13] = brake, ctx.f[14] = 0.22f;
+            G::put(kMatrix + 0x20, 1.0f);
+            rdram[kCar + 0x14FA] = brake > 0.0f;
+            g_ps2RecompiledFunctionTable[0x266C30 >> 2](rdram.data(), &ctx, runtime.get());
+        };
+    };
+    same("the push of a slam", 0.03f, 1.0f, 0x27D160, kCar + 0x508, pushed(0.0f));
+    same("a slam's force after a quarter of a second", 0.03f, 0.25f, 0x27D160, kCar + 0x14D4, pushed(0.0f));
+    same("the push of a shunt", 0.05f, 1.0f, 0x27D160, kCar + 0x508, pushed(1.0e6f));
+    check(rdram[kCar + 0x14FA] == 0 && G::get(kCar + 0x508) > 0.0f, "a shunt brakes once");
+    for (const auto [rate, most] : {std::pair{60u, 0.11f}, {480u, 0.11f / 8}}) {
+        after(rate, 1.0f / rate, 0x27D748, [](R5900Context&) { G::put(kCar + 0x1394, 1.0f); G::put(kCar + 0x1308, 0.11f); });
+        check(closeTo(G::get(kCar + 0x1394), most), "the steering's limit");
+    }
+    same("the revs down", 0.01f, 0.25f, 0x282DA8, kCar + 0x5C, [](R5900Context&) { G::put(kCar + 0x5C, 700.0f); G::setWord(kCar + 0x74, 3); });
+    same("the revs up", 0.01f, 0.25f, 0x282DA8, kCar + 0x5C, [](R5900Context&) { G::put(kCar + 0x5C, -150.0f); G::setWord(kCar + 0x74, 3); });
+    for (const auto [share, most] : {std::pair{0.9f, 1.0f}, {0.12f, 0.95f}})
+        same("a slow car's turn", 0.02f, 2.0f, 0x265960, kCar + 0x50C, [=](R5900Context&) { G::put(kCar + 0x1338, share); G::put(kCar + 0x1334, most); G::put(kCar + 0x1394, -0.5f); });
+    for (const float cosine : {0.2f, 0.95f}) // a rival that rubs a wall, then one that has its nose in it
+        for (const uint32_t rate : {60u, 144u, 480u})
+            for (const bool rival : {true, false}) {
+                after(rate, 0.5f, 0x25D048, [=](R5900Context& ctx) { G::put(kCar + 0xA0, 40.0f); G::setWord(kDriver + 0x2D78, rival); ctx.f[21] = cosine; }, 1, 0x27CCD8);
+                // the game multiplies by the factors just before: 30 or so times on the console, eight times more at 480
+                const float factor = (1.0f - std::max(cosine - 0.707f, 0.0f) * 0.1f) * (rival ? 0.99f : 1.0f), steps = rate * 0.5f;
+                check(std::fabs(G::get(kCar + 0xA0) * std::pow(factor, steps) - 40.0f * std::pow(factor, 30.0f)) < 0.1f,
+                      "a car along a wall at " + std::to_string(rate));
+            }
+
+    // Wrecks.
+    same("aftertouch", 0.01f, 1.0f, 0x27EAB0, kCar + 0x510, starts(kCar + 0x137C, 1.0f));
+    same("the wear of a part", 0.01f, 1.0f, 0x290178, kCar + 0x514, starts(0x432F9C, 0.008f));
+    same("a wreck's spin in the air", 0.01f, 0.5f, 0x2842E0, kCar + 0xD0, [](R5900Context&) { G::put(kCar + 0xD0, 9.0f); rdram[kCar + 0x10B8] = 1; });
+    same("its slide against a body", 0.01f, 0.5f, 0x2842E0, kCar + 0xA0, [](R5900Context&) { G::put(kCar + 0xA0, 9.0f); rdram[kCar + 0x10B8] = rdram[kCar + 0x200] = 1; });
+    same("a wreck's wheels", 0.01f, 0.5f, 0x285830, kCar + 0x5BC, [](R5900Context&) { G::put(kCar + 0x5BC, 90.0f); rdram[kCar + 0x1FF] = rdram[kCar + 0x10BA] = 1; });
+    after(480, 1.0f / 480, 0x285830, [](R5900Context&) { G::put(kCar + 0x5BC, 90.0f); rdram[kCar + 0x1FF] = rdram[kCar + 0x10BA] = rdram[kCar + 0x10BC] = rdram[kCar + 0x614] = 1; });
+    check(closeTo(G::get(kCar + 0x5BC), 90.0f * 0.792f), "the wheels of a wreck that drives at a pile-up are set at each step");
+    same("a loose part in the air", 0.01f, 0.5f, 0x2569D8, kCar + 0xD0, [](R5900Context&) { G::put(kCar + 0xD0, 9.0f); rdram[kCar + 0x2CA] = 1; });
+    for (const uint32_t rate : {60u, 480u}) {
+        const auto slides = [](R5900Context&) { G::put(kCar + 0xA0, 9.0f); G::put(kCar + 0xAC, 9.0f); G::put(kCar + 0xD0, 9.0f); G::put(kCar + 0x1E0, 50.0f); G::put(kCar + 0x160, 1.0f); G::put(kMatrix + 0x10, 1.0f); rdram[kCar + 0x205] = 8; };
+        after(rate, 0.25f, 0x25D048, slides, 1, 0x25C3C0); // flat and under 5 m/s after 4 console steps
+        check(std::fabs(G::get(kCar + 0xA0) - 9.0f * std::pow(0.855f, 15.0f)) < 0.02f && std::fabs(G::get(kCar + 0xD0) - 9.0f * std::pow(0.95f, 26.5f)) < 0.1f,
+              "a part that slides on the ground at " + std::to_string(rate));
+        const auto turns = [](R5900Context& ctx) { // a wreck of 800 kg at 1 m/s that turns: the point that touches slides at 4
+            const float point[4] = {4.0f, 3.0f, 0.0f, 0.0f}, ground[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+            std::memcpy(&ctx.r[6], point, sizeof(point));
+            std::memcpy(&ctx.r[7], ground, sizeof(ground));
+            G::put(kCar + 0xA0, 1.0f);
+            G::put(kCar + 0xAC, 1.0f);
+            G::put(kCar + 0x1E0, 800.0f);
+            rdram[kCar + 0x205] = 4;
+        };
+        after(rate, 1.0f / rate, 0x25D048, turns, 1, 0x25C3C0);
+        check(G::get(kCar + 0xA0) == 1.0f, "what slides fast for its weight only has the force");
+    }
+    const auto drives = [](R5900Context&) { G::put(kCar + 0xA0, 5.0f); G::put(kCar + 0xAC, 5.0f); G::put(kCar + 0x10B4, 20.0f); rdram[kCar + 0x10BC] = 1; };
+    same("the speed of a car that joins a pile-up", 0.01f, 1.0f, 0x261668, kCar + 0xAC, drives);
+    same("its steering", 0.01f, 0.5f, 0x261668, kCar + 0x10B4, drives);
+    same("its grip", 0.01f, 1.0f, 0x287A00, kCar + 0x518, [](R5900Context&) {});
+
+    // Particles and sounds.
+    for (const uint32_t rate : {60u, 144u, 480u}) {
+        after(rate, 1.0f, 0x2E3DE0, [&](R5900Context&) { G::put(kCar + 0x23664, dt); });
+        check(G::get(kCar + 0x51C) == 120.0f, "the sparks of a car close to its end"); // two a console step
+        after(rate, 1.0f, 0x2B5538, [](R5900Context&) {});
+        check(G::get(kCar + 0x524) == 60.0f && G::word(kSteps) == int(rate), "the wobble of the revs");
+        after(rate, 0.25f, 0x2C0558, [](R5900Context&) { rdram[kCar + 0x28] = 15; });
+        check(rdram[kCar + 0x28] == 0, "a flash's sound may play again after a quarter of a second");
+        after(rate, 0.2f, 0x2C0558, [](R5900Context&) { rdram[kCar + 0x28] = 15; });
+        check(rdram[kCar + 0x28] >= 2 && rdram[kCar + 0x28] <= 4, "and not before");
+    }
+    same("the thickness of a slide's smoke", 0.01f, 1.0f, 0x2EB428, kCar + 0x530, [&](R5900Context&) { G::put(kCar + 0x23664, dt); });
+    same("its length", 0.01f, 1.0f, 0x2EB428, kCar + 0x520, [&](R5900Context&) { G::put(kCar + 0x23664, dt); });
+    same("its sparks", 0.01f, 1.0f, 0x2EB428, kCar + 0x52C, [&](R5900Context&) { G::put(kCar + 0x23664, dt); });
+    same("a scrape's volume", 0.03f, 0.05f, 0x2C0370, kCar + 0x34, starts(kCar + 0x34, 0.0f));
+    for (const uint32_t function : {0x2B5538u, 0x2B5730u})
+        for (const int frame : {1, 2, 4}) {
+            after(480, 1.0f, function, [](R5900Context&) {}, frame);
+            check(std::fabs(G::get(kCar + 0x528) - 1.0f) < 0.001f, "a second of a sound's timer");
+        }
+    after(480, 1.0f, 0x2E6660, [](R5900Context&) {}); // f12 is 0
+    for (const auto [from, metres] : {std::pair{0x2EB96Cu, 0.3f / 8}, {kReturn, 0.3f}}) {
+        R5900Context ctx{};
+        G::put(kCar + 0x520, 0.0f);
+        ctx.f[12] = 0.3f;
+        setReg(ctx, 31, from);
+        g_ps2RecompiledFunctionTable[0x2E6660 >> 2](rdram.data(), &ctx, runtime.get());
+        check(closeTo(G::get(kCar + 0x520), metres), "the smoke of a slide");
+    }
+    same("the engine's sound in a jump", 0.01f, 0.5f, 0x2B5730, kCar + 0x6EA4, [](R5900Context&) { G::put(kCar + 0x6EA4, 1.0f); rdram[kCar + 0x6EA1] = 1; });
+
+    ps2x::setVBlankRate(0);
+    for (const uint32_t address : addresses)
         g_ps2RecompiledFunctionTable[address >> 2] = nullptr;
 }
 
@@ -1128,6 +1420,7 @@ int main() {
     testRomVersion();
     testPcTexts();
     testFrameRate();
+    testSteps();
     testAptPace();
     testScene();
     testPedals();

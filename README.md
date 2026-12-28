@@ -315,6 +315,7 @@ python tools/project.py run
 | [STATUS](docs/STATUS.md) | history of the project and what is left |
 | [BOOT](docs/BOOT.md) | how the game starts, diagnostics |
 | [NATIVE_RENDERER](docs/NATIVE_RENDERER.md) | the graphics programs and where the time goes |
+| [ENGINE](docs/ENGINE.md) | map of the game's own engine: its frame, clocks, states, subsystems and their addresses |
 | [CHANGES](docs/CHANGES.md) | every change made to PS2Recomp |
 | [SDK_FUNCTIONS](docs/SDK_FUNCTIONS.md) · [FINDINGS](docs/FINDINGS.md) | reverse-engineering evidence |
 

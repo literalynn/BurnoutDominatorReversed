@@ -10,6 +10,9 @@ namespace burnout {
 // call the original.
 void installFrameRate(PS2Runtime& runtime);
 
+// The steps a second of a race on the console: 60, or 50.
+uint32_t consoleRate(const uint8_t* rdram);
+
 // After the game set another rate in the menus: the clock of the world behind them follows it.
 void rescaleWorldClock(uint8_t* rdram);
 

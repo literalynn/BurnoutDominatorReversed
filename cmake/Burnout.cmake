@@ -27,6 +27,7 @@ if(BDR_BUILD_GAME)
         "${PROJECT_SOURCE_DIR}/src/burnout_pedals.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_profile.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_scene.cpp"
+        "${PROJECT_SOURCE_DIR}/src/burnout_steps.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_texts.cpp")
     # Keep hand-written sources out of the generated unity batches so editing
     # them recompiles one file instead of a batch of guest functions.
@@ -92,6 +93,7 @@ if(TARGET ps2_runtime AND TARGET ps2_test_function_table)
         "${PROJECT_SOURCE_DIR}/src/burnout_overrides.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_pedals.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_scene.cpp"
+        "${PROJECT_SOURCE_DIR}/src/burnout_steps.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_texts.cpp"
         $<TARGET_OBJECTS:ps2_test_function_table>)
     target_include_directories(burnout_overrides_tests PRIVATE "${PROJECT_SOURCE_DIR}/ps2xRuntime/include")
