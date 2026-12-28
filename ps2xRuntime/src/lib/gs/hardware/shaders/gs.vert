@@ -12,6 +12,11 @@ layout(location = 4) in float fog;  // F, 0-1
 // A sprite on a target drawn larger: the S, T the GS reads at its first and
 // last pixels (s0, t0, s1, t1) - the texture coordinates kept inside them.
 layout(location = 5) in vec4 range;
+#ifdef REFLECTION
+// [Burnout] The second pass over the same triangle, a car's reflection (gs.frag).
+layout(location = 6) in vec4 reflection_colour;
+layout(location = 7) in vec3 reflection_stq;
+#endif
 
 layout(push_constant) uniform Target {
     vec2 size;          // the target, in pixels
@@ -33,6 +38,10 @@ layout(location = 0) out vec4 shade;
 layout(location = 1) noperspective out vec3 coordinate;
 layout(location = 2) noperspective out float fog_out;
 layout(location = 3) flat out vec4 range_out;
+#ifdef REFLECTION
+layout(location = 4) out vec4 reflection_shade;
+layout(location = 5) noperspective out vec3 reflection_coordinate;
+#endif
 
 void main() {
     vec2 at = position;
@@ -46,4 +55,8 @@ void main() {
     coordinate = stq;
     fog_out = fog;
     range_out = range;
+#ifdef REFLECTION
+    reflection_shade = reflection_colour;
+    reflection_coordinate = reflection_stq;
+#endif
 }

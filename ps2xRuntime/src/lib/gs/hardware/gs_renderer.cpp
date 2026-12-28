@@ -42,6 +42,8 @@
 #include "shaders/gs_frag_single.spv.h"
 #include "shaders/gs_frag_blend.spv.h"
 #include "shaders/gs_vert.spv.h"
+#include "shaders/gs_reflection_frag.spv.h"
+#include "shaders/gs_reflection_vert.spv.h"
 #include "shaders/date_frag.spv.h"
 #include "shaders/date_vert.spv.h"
 #include "shaders/swizzle_comp.spv.h"
@@ -386,13 +388,40 @@ int Blender16(const GsDrawState& s) {
    The cars' reflections, a second pass over the body: the depth test leaves one of them a pixel. */
 bool OneCopy(const GsDrawState& s) { return s.blend && s.c == BlendAlpha::Dest && !s.sprite_prim && s.fbw > 2; }
 
+/* [Burnout] A blend that leaves the source as it is, as most of a race is drawn: (Cs - Cd) * 1 + Cd. The blender is then
+   left out: nothing to read from the target, nothing to round. */
+bool SourceOnly(const GsDrawState& s) {
+    return !s.blend || (s.a == s.b && s.d == BlendColour::Source) ||
+           (s.a == BlendColour::Source && s.b == s.d && s.b != BlendColour::Source && s.c == BlendAlpha::Fix &&
+            s.fix == 0x80);
+}
+
+/* [Burnout] Whether `s` is the reflection over `body`, a part of a car: an opaque batch and the same target again,
+   blended by the alpha the body wrote, no Z written. The same triangles (Flush) are then drawn once, both in the shader
+   (gs.frag's REFLECTION): the depth test leaves the two passes the same pixels, and the reflection need not wait for the
+   body's to be in the target. */
+bool Reflects(const GsDrawState& body, const GsDrawState& s) {
+    using C = BlendColour;
+    const auto plain = [](const GsDrawState& x) {
+        return x.psm == 0 && x.fbmsk == 0 && x.depth && x.ztst == 2 && !x.date && !x.dimx && !x.pabe && !x.sprite &&
+               !x.sprite_prim && !x.reduces;
+    };
+    return OneCopy(s) && plain(s) && plain(body) && SourceOnly(body) && body.depth_write && !body.texture_target &&
+           (!body.alpha_test || body.atst == 1) && s.a == C::Source && s.b == C::Dest && s.d == C::Dest &&
+           !s.depth_write && (!s.alpha_test || s.atst == 1 || s.afail == 1) && s.textured && s.texture_target &&
+           s.tex_fbp != s.fbp && s.tex_format == 0 && s.tfx == TextureFunction::Modulate && s.tcc && s.bilinear &&
+           !s.mip && s.wms == 1 && s.wmt == 1 && s.tw && s.th && !s.fog && s.fbp == body.fbp && s.fbw == body.fbw &&
+           s.zbp == body.zbp && s.scissor_x0 == body.scissor_x0 && s.scissor_y0 == body.scissor_y0 &&
+           s.scissor_x1 == body.scissor_x1 && s.scissor_y1 == body.scissor_y1;
+}
+
 /* [Burnout] What the shader takes off the source for the blender, which rounds to the nearest, to come out as the
    GS, which cuts: Cv = ((A - B) * C >> 7) + D. Under a cloud of smoke, ten layers, the picture was 5 to 12 of 255
    too bright. 1: the source is multiplied by C; 2: it is added whole and the target multiplied. 0: neither (a 16-bit
-   target's blend is cut otherwise: Blender16). */
+   target's blend is cut otherwise: Blender16; a factor of 1 leaves nothing to cut, and NVIDIA's rounding took one off). */
 int CutLikeGs(const GsDrawState& s) {
     using C = BlendColour;
-    if (!s.blend || Is16Bit(s.psm) || s.c == BlendAlpha::Dest) return 0;
+    if (!s.blend || Is16Bit(s.psm) || s.c == BlendAlpha::Dest || (s.c == BlendAlpha::Fix && s.fix == 0x80)) return 0;
     if (s.a == C::Source && s.b != C::Source && s.d != C::Source) return 1;
     if (s.a == C::Dest && s.b == C::Zero && s.d == C::Source) return 2;
     return 0;
@@ -417,8 +446,9 @@ bool ShaderBlend(const GsDrawState& s) {
     return s.c == BlendAlpha::Fix && s.fix > 0x80;
 }
 constexpr std::uint32_t kShaderBlend = 1u << 15;
+constexpr std::uint32_t kReflection = 1u << 29;     // [Burnout] a body and its reflection at once (Reflects)
 // The bits of a key that pick its shaders (modules, features): VulkanGsRenderer::ShaderGroup.
-constexpr std::uint32_t kShaderGroupBits = kShaderBlend | (kFeatureBits << kFeatureShift);
+constexpr std::uint32_t kShaderGroupBits = kShaderBlend | kReflection | (kFeatureBits << kFeatureShift);
 
 /* A start's list in the order the workers best take it: a pipeline of each
    shaders (ShaderGroup) first, the rest of each after. */
@@ -447,6 +477,7 @@ std::uint32_t PipelineKey(const GsDrawState& s) {
         return masked | 1u | std::uint32_t(a) << 1 | std::uint32_t(b) << 3 | std::uint32_t(BlendAlpha::Fix) << 5 |
                std::uint32_t(BlendColour::Dest) << 7;
     }
+    if (SourceOnly(s) && !Is16Bit(s.psm)) return masked;
     return masked | 1u | std::uint32_t(s.a) << 1 | std::uint32_t(s.b) << 3 | std::uint32_t(s.c) << 5 |
            std::uint32_t(s.d) << 7 | (ShaderBlend(s) ? kShaderBlend : 0u);
 }
@@ -834,6 +865,7 @@ private:
 
     VulkanGpu& g_;
     VkShaderModule vert_ = VK_NULL_HANDLE, frag_ = VK_NULL_HANDLE, frag_blend_ = VK_NULL_HANDLE;
+    VkShaderModule reflection_vert_ = VK_NULL_HANDLE, reflection_frag_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     bool keep_colour_ = false;      /* ReloadKeepsColour */
@@ -882,6 +914,14 @@ private:
     std::shared_ptr<PictureBuffer> FreePictureBuffer(VkDeviceSize size, VkExtent2D shown = {});
     void ShowTarget(Image& t, VkOffset3D from, VkExtent3D size, GsPicture& picture);
     PendingRanges ranges_;          // empty, or as many as pending_ (RangesWanted)
+    /* [Burnout] The batch before the pending one, a car's body whose reflection is pending (Reflects): Flush draws the
+       two at once, or one after the other. */
+    GsDrawState held_state_;
+    PendingVertices held_;
+    PendingRanges held_ranges_;
+    bool HoldBody(const GsDrawState& next);
+    Image* ReflectionImage();
+    void DrawBatch(Image* reflection = nullptr);
     /* Whether a batch can read its ranges: textured on a target drawn larger,
        a sprite or a flat quad (DrawTriangles) - at the PS2's own resolution
        none. */
@@ -1290,7 +1330,9 @@ bool VulkanGsRenderer::Init(std::string* error, bool packs) {
     g_dual_source_blend = g_.dual_source;
     g_masks_in_shader = !g_.logic_op || std::getenv("PS2HOST_GPU_NO_LOGIC_OP") != nullptr;
     frag_blend_ = module(spirv_gs_frag_blend, sizeof spirv_gs_frag_blend);
-    if (!vert_ || !frag_ || !frag_blend_) {
+    reflection_vert_ = module(spirv_gs_reflection_vert, sizeof spirv_gs_reflection_vert);
+    reflection_frag_ = module(spirv_gs_reflection_frag, sizeof spirv_gs_reflection_frag);
+    if (!vert_ || !frag_ || !frag_blend_ || !reflection_vert_ || !reflection_frag_) {
         if (error) *error = "the GS shaders did not load";
         return false;
     }
@@ -2467,17 +2509,18 @@ void VulkanGsRenderer::DropImages() {
    comes). */
 constexpr std::uint32_t kGamePipelines[] = {
     0x02BE2200, 0x02BE4200, 0x02FE2200, 0x02FE4200, 0x068C8089, 0x06BC8089, 0x06EC8089, 0x06FC8089,
-    0x0AFE2E00, 0x0AFE4E00, 0x0E8E1089, 0x0E9600D5, 0x0EB20089, 0x0EB20091, 0x0EB200C9, 0x0EB200D1,
-    0x0EB21089, 0x0EB21091, 0x0EB210D1, 0x0EB60089, 0x0EB60091, 0x0EB600C9, 0x0EB600D1, 0x0EB600D5,
-    0x0EB61053, 0x0EB61089, 0x0EB61091, 0x0EB680A9, 0x0EB680B1, 0x0ED60055, 0x0ED60E89, 0x0EEE1089,
-    0x0EF20089, 0x0EF20091, 0x0EF200C9, 0x0EF200D1, 0x0EF21089, 0x0EF21091, 0x0EF210D1, 0x0EF60055,
-    0x0EF60089, 0x0EF60091, 0x0EF600C9, 0x0EF600D1, 0x0EF600D5, 0x0EF60151, 0x0EF60E55, 0x0EF60E89,
-    0x0EF61053, 0x0EF61055, 0x0EF61089, 0x0EF61091, 0x0EF610C9, 0x0EF680A9, 0x0EF680B1, 0x0EF690A9,
-    0x0EF69151, 0x0EFE0055, 0x0EFE0E55, 0x0EFF0000, 0x0EFF0055, 0x0EFF0089, 0x0EFF0091, 0x0EFF00D5,
-    0x0EFF0149, 0x0EFF1089, 0x0EFF1091, 0x0EFF1149, 0x0EFF80B1, 0x0EFF8143, 0x0F7F1085, 0x0FA600C9,
-    0x0FB200C9, 0x0FB21089, 0x0FB60089, 0x0FB600C9, 0x0FB60151, 0x0FB61089, 0x0FB61091, 0x0FDE9149,
-    0x0FE600C9, 0x0FF200C9, 0x0FF21089, 0x0FF60089, 0x0FF600C9, 0x0FF60151, 0x0FF61089, 0x0FF61091,
-    0x0FFE1000, 0x0FFE9149, 0x0FFF0000, 0x0FFF0151, 0x0FFF1000, 0x0FFF1055};
+    0x0AFE2E00, 0x0AFE4E00, 0x0E8E1089, 0x0E9600D5, 0x0EB20000, 0x0EB20089, 0x0EB20091, 0x0EB200D1,
+    0x0EB21089, 0x0EB21091, 0x0EB210D1, 0x0EB60000, 0x0EB60089, 0x0EB60091, 0x0EB600D1, 0x0EB600D5,
+    0x0EB61053, 0x0EB61089, 0x0EB61091, 0x0EB680A9, 0x0EB680B1, 0x0ED60000, 0x0ED60E89, 0x0EEE1089,
+    0x0EF20000, 0x0EF20089, 0x0EF20091, 0x0EF200D1, 0x0EF21089, 0x0EF21091, 0x0EF210D1, 0x0EF60000,
+    0x0EF60089, 0x0EF60091, 0x0EF600C9, 0x0EF600D1, 0x0EF600D5, 0x0EF60E00, 0x0EF60E89, 0x0EF61000,
+    0x0EF61053, 0x0EF61089, 0x0EF61091, 0x0EF610C9, 0x0EF680A9, 0x0EF680B1, 0x0EF690A9, 0x0EF69151,
+    0x0EFE0000, 0x0EFE0E00, 0x0EFF0000, 0x0EFF0089, 0x0EFF0091, 0x0EFF00D5, 0x0EFF0149, 0x0EFF1089,
+    0x0EFF1091, 0x0EFF1149, 0x0EFF80B1, 0x0EFF8143, 0x0F7F1085, 0x0FA60000, 0x0FB20000, 0x0FB200C9,
+    0x0FB21089, 0x0FB60000, 0x0FB60089, 0x0FB600C9, 0x0FB60151, 0x0FB61089, 0x0FB61091, 0x0FDE9149,
+    0x0FE60000, 0x0FF20000, 0x0FF200C9, 0x0FF21089, 0x0FF60000, 0x0FF60089, 0x0FF600C9, 0x0FF60151,
+    0x0FF61089, 0x0FF61091, 0x0FFE1000, 0x0FFE9149, 0x0FFF0000, 0x0FFF0089, 0x0FFF0151, 0x0FFF1000,
+    0x2FB60000, 0x2FF60000};
 
 /* The pipelines the game is known to draw with (kGamePipelines), made by the workers from the start rather than when a
    race first needs one. (Baked states: not known, made as they come.) */
@@ -2581,7 +2624,7 @@ VkPipeline VulkanGsRenderer::PipelineFor(std::uint32_t key) {
     // kind's own made here instead, the first time a player meets each, took
     // up to 0.7 s on an integrated GPU's cold driver).
     if ((key >> kFeatureShift) & kFeatureBits) {
-        const VkPipeline stand_in = PipelineFor(key & ((1u << kFeatureShift) - 1));
+        const VkPipeline stand_in = PipelineFor(key & ~(kFeatureBits << kFeatureShift));
         if (stand_in) {
             if (pipelines_asked_.insert(key).second) AskWorker(key, true);
             return stand_in;
@@ -2607,7 +2650,7 @@ VkPipeline VulkanGsRenderer::BakedPipelineFor(std::uint32_t key, std::uint32_t b
     // A kind of draw's own asked of the worker, the whole shader's with the
     // same states meanwhile (PipelineFor's way).
     if ((key >> kFeatureShift) & kFeatureBits) {
-        const VkPipeline stand_in = BakedPipelineFor(key & ((1u << kFeatureShift) - 1), baked);
+        const VkPipeline stand_in = BakedPipelineFor(key & ~(kFeatureBits << kFeatureShift), baked);
         if (stand_in) {
             if (pipelines_asked_.insert(id).second) AskWorker(id, true);
             return stand_in;
@@ -2672,30 +2715,34 @@ VkPipeline VulkanGsRenderer::MakePipeline(std::uint32_t key, std::uint32_t baked
     VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                                  {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vert_;
+    const bool reflection = (key & kReflection) != 0;
+    stages[0].module = reflection ? reflection_vert_ : vert_;
     stages[0].pName = "main";
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = key & kShaderBlend ? frag_blend_ : frag_;
+    stages[1].module = reflection ? reflection_frag_ : key & kShaderBlend ? frag_blend_ : frag_;
     stages[1].pName = "main";
     const std::uint32_t features = ~(key >> kFeatureShift);     // all of them for a key without
     const VkSpecializationMapEntry feature_entry{0, 0, sizeof features};
     VkSpecializationInfo specialisation{1, &feature_entry, sizeof features, &features};
     stages[1].pSpecializationInfo = &specialisation;
-    VkVertexInputBindingDescription bindings[2] = {{0, sizeof(PackedVertex), VK_VERTEX_INPUT_RATE_VERTEX},
-                                                   {1, sizeof(VertexRange), VK_VERTEX_INPUT_RATE_VERTEX}};
+    VkVertexInputBindingDescription bindings[3] = {{0, sizeof(PackedVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                                   {1, sizeof(VertexRange), VK_VERTEX_INPUT_RATE_VERTEX},
+                                                   {2, sizeof(PackedVertex), VK_VERTEX_INPUT_RATE_VERTEX}};
     // (Baked: the ranges a vertex each, or one for all - stride 0.)
     if (baked != kDynamicStates && !(baked & kBakedRanges)) bindings[1].stride = 0;
-    VkVertexInputAttributeDescription attributes[6] = {
+    VkVertexInputAttributeDescription attributes[8] = {
         {0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(PackedVertex, x)},
         {1, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(PackedVertex, r)},
         {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(PackedVertex, s)},
         {3, 0, VK_FORMAT_R32_UINT, offsetof(PackedVertex, z)},
         {4, 0, VK_FORMAT_R8_UNORM, offsetof(PackedVertex, fog)},
-        {5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0}};
+        {5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+        {6, 2, VK_FORMAT_R8G8B8A8_UNORM, offsetof(PackedVertex, r)},
+        {7, 2, VK_FORMAT_R32G32B32_SFLOAT, offsetof(PackedVertex, s)}};
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    input.vertexBindingDescriptionCount = 2;
+    input.vertexBindingDescriptionCount = reflection ? 3 : 2;
     input.pVertexBindingDescriptions = bindings;
-    input.vertexAttributeDescriptionCount = 6;
+    input.vertexAttributeDescriptionCount = reflection ? 8 : 6;
     input.pVertexAttributeDescriptions = attributes;
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -3252,7 +3299,7 @@ Image* VulkanGsRenderer::DepthFor(std::uint32_t key, std::uint32_t width, std::u
 
 void VulkanGsRenderer::DrawTriangles(const GsDrawState& state, const GsVertex* v, std::size_t count) {
     RecordShuffle();
-    if (!SameBatch(state, state_)) Flush();
+    if (!SameBatch(state, state_) && !HoldBody(state)) Flush();
     // A primitive sampling the target it draws into, where the batch has
     // drawn already: the batch so far first (the next takes a new copy).
     const bool feedback = state.textured && state.texture_target && state.tex_fbp == state.fbp &&
@@ -3596,8 +3643,53 @@ void VulkanGsRenderer::FlatQuadRange(FlatQuad& q, const GsDrawState& state) {
     }
 }
 
+/* [Burnout] The pending batch kept for the one that comes, its reflection. */
+bool VulkanGsRenderer::HoldBody(const GsDrawState& next) {
+    if (pending_.empty() || !held_.empty() || !Reflects(state_, next)) return false;
+    std::swap(pending_, held_);
+    std::swap(ranges_, held_ranges_);
+    held_state_ = state_;
+    sprites_.clear();
+    quads_.clear();
+    last_flat_valid_ = false;
+    return true;
+}
+
+/* [Burnout] What the pending reflection reads, where it covers the held body: the same triangles. Else null. */
+Image* VulkanGsRenderer::ReflectionImage() {
+    if (pending_.size() != held_.size()) return nullptr;
+    for (std::size_t i = 0; i < pending_.size(); ++i) {
+        const PackedVertex &a = pending_[i], &b = held_[i];
+        if (a.x != b.x || a.y != b.y || a.z != b.z) return nullptr;
+    }
+    const auto found = targets_.find(Key{state_.tex_fbp, state_.tex_fbw, state_.tex_target_psm});
+    return found != targets_.end() && found->second.scale == 1 && SampledSet(found->second) ? &found->second : nullptr;
+}
+
 void VulkanGsRenderer::Flush() {
     RecordShuffle();
+    if (held_.empty()) return DrawBatch();
+    Image* const reflection = ReflectionImage();
+    const auto exchange = [this] {
+        std::swap(pending_, held_);
+        std::swap(ranges_, held_ranges_);
+        std::swap(state_, held_state_);
+    };
+    const bool read_any = read_any_, read_all = read_all_;      // (the reflection's: a body reads nothing)
+    exchange();
+    DrawBatch(reflection);
+    exchange();
+    if (reflection) {
+        pending_.clear();
+        ranges_.clear();
+    }
+    read_any_ = read_any;
+    read_all_ = read_all;
+    DrawBatch();
+}
+
+/* The pending batch - with `reflection`, what the batch after it (held_: Flush) reads, the two at once. */
+void VulkanGsRenderer::DrawBatch(Image* reflection) {
     drawn_any_ = false;
     sprites_.clear();
     quads_.clear();
@@ -3610,13 +3702,14 @@ void VulkanGsRenderer::Flush() {
     const VkDeviceSize bytes = pending_.size() * sizeof(PackedVertex);
     VkBuffer vertex_buffer = VK_NULL_HANDLE;
     VkDeviceSize vertex_offset = 0;
-    void* vertex_data = Vertices(bytes, &vertex_buffer, &vertex_offset);
+    void* vertex_data = Vertices(reflection ? 2 * bytes : bytes, &vertex_buffer, &vertex_offset);
     if (!vertex_data) {
         pending_.clear();
         ranges_.clear();
         return;
     }
     std::memcpy(vertex_data, pending_.data(), bytes);
+    if (reflection) std::memcpy(static_cast<std::uint8_t*>(vertex_data) + bytes, held_.data(), bytes);
     Image* t = TargetFor(state_);
     if (!t) {
         pending_.clear();
@@ -3724,9 +3817,7 @@ void VulkanGsRenderer::Flush() {
     // which replace blending, so only where the blend leaves the source as it
     // is (Burnout 3's race writes two bits of each half of its frame's pixels
     // through a 16-bit view). Otherwise the channel is written whole.
-    const bool source_only = !state_.blend || (state_.a == state_.b && state_.d == BlendColour::Source) ||
-                             (state_.a == BlendColour::Source && state_.b == BlendColour::Zero &&
-                              state_.c == BlendAlpha::Fix && state_.fix == 0x80 && state_.d == BlendColour::Zero);
+    const bool source_only = SourceOnly(state_);
     const bool logic = !g_masks_in_shader && PartlyMasked(kept) && source_only;
     std::vector<Pass> passes;
     if (!state_.alpha_test || state_.atst == 1) {
@@ -3779,6 +3870,10 @@ void VulkanGsRenderer::Flush() {
         params.dimx[1] = std::uint32_t(state_.dimx >> 32) & 0x77777777u;
         for (int i = 0; i < 3; ++i) params.dimx[0] |= (t->scale >> i & 1u) << (7 + 4 * i);
     }
+    if (reflection) {       // (gs.frag: neither is a batch's that has one)
+        params.aref = held_state_.tw | held_state_.th << 16;
+        params.keep = reflection->pw() | reflection->ph() << 16;
+    }
     const std::uint32_t count = std::uint32_t(pending_.size());
     static int complaints = 0;
     if (!set && complaints < 5) {
@@ -3792,7 +3887,8 @@ void VulkanGsRenderer::Flush() {
             const VkImageLayout drawn_in = t->in_place ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
                                                        : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             const bool outside = state_.date || copy_first || (in_place && open_target_ == t && t->layout != drawn_in) ||
-                                 (source && source->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                                 (source && source->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) ||
+                                 (reflection && reflection->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             if (outside || open_target_ != t || open_depth_ != depth)
                 EndPass(cmd, state_.date ? kEndDate : copy_first ? kEndFeedback : outside ? kEndSource
                              : open_target_ != t ? kEndTarget : kEndDepth);
@@ -3840,6 +3936,9 @@ void VulkanGsRenderer::Flush() {
             // driver not).
             if (source && source != t)
                 Transition(cmd, *source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            if (reflection)
+                Transition(cmd, *reflection, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
             if (!open_target_) {
             Transition(cmd, *t, drawn_in,
@@ -3901,7 +4000,8 @@ void VulkanGsRenderer::Flush() {
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, d.sets, 0, nullptr);
             }
             // Set 2: the copy blending in the shader reads, or the blank texture (bound all the same).
-            const VkDescriptorSet set2 = destination_set ? destination_set : SampledSet(blank_.image);
+            const VkDescriptorSet set2 = reflection ? SampledSet(*reflection)
+                                         : destination_set ? destination_set : SampledSet(blank_.image);
             if (set2 && d.set2 != set2) {
                 d.set2 = set2;
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 2, 1, &set2, 0, nullptr);
@@ -3954,6 +4054,11 @@ void VulkanGsRenderer::Flush() {
                 if (baked) vkCmdBindVertexBuffers(cmd, 0, 2, buffers, offsets);
                 else vkCmdBindVertexBuffers2(cmd, 0, 2, buffers, offsets, nullptr, strides);
             }
+            if (reflection) {       // (its vertices after the body's)
+                const VkDeviceSize offset = (own_ranges ? vertex_offset : 0) + bytes, stride = sizeof(PackedVertex);
+                if (baked) vkCmdBindVertexBuffers(cmd, 2, 1, &vertex_buffer, &offset);
+                else vkCmdBindVertexBuffers2(cmd, 2, 1, &vertex_buffer, &offset, nullptr, &stride);
+            }
             // PABE splits each pass again: blended where As >= 0x80 (the shader's
             // pabe 1), not blended below (pabe 2, the pipeline without blending).
             const bool split = state_.blend && state_.pabe;
@@ -3970,6 +4075,7 @@ void VulkanGsRenderer::Flush() {
                 for (std::uint32_t half = split ? 1 : 0; half <= (split ? 2u : 0u); ++half) {
                     std::uint32_t key = (PipelineKey(state_) & ~(0xFu << 9)) | ((~pass.write_mask & 0xFu) << 9);
                     if (half == 2) key &= 0xFu << 9;                // blending off
+                    if (reflection) key = kReflection;              // (both written whole)
                     // Partly masked: AND with the kept bits, then OR the rest
                     // in (a channel this pass leaves alone keeps every bit).
                     std::uint32_t keep = kept;
@@ -3999,7 +4105,7 @@ void VulkanGsRenderer::Flush() {
                         }
                         if (!baked && d.depth_write != depth_write)
                             vkCmdSetDepthWriteEnable(cmd, VkBool32(d.depth_write = depth_write));
-                        params.keep = keep;
+                        if (!reflection) params.keep = keep;
                         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, kFragmentOffset,
                                            sizeof params, &params);
                         ++g_draws;
@@ -4065,6 +4171,8 @@ VulkanGsRenderer::~VulkanGsRenderer() {
     if (vert_) vkDestroyShaderModule(g_.device, vert_, nullptr);
     if (frag_) vkDestroyShaderModule(g_.device, frag_, nullptr);
     if (frag_blend_) vkDestroyShaderModule(g_.device, frag_blend_, nullptr);
+    if (reflection_vert_) vkDestroyShaderModule(g_.device, reflection_vert_, nullptr);
+    if (reflection_frag_) vkDestroyShaderModule(g_.device, reflection_frag_, nullptr);
     if (swizzle_pipeline_) vkDestroyPipeline(g_.device, swizzle_pipeline_, nullptr);
     if (shuffle_pipeline_) vkDestroyPipeline(g_.device, shuffle_pipeline_, nullptr);
     if (shuffle_layout_) vkDestroyPipelineLayout(g_.device, shuffle_layout_, nullptr);

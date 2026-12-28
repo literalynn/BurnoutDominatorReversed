@@ -2314,6 +2314,111 @@ void register_ps2_gs_tests()
             });
         }
 
+        // A car's reflection is a second pass over each part, by the alpha the part wrote: the fast engine draws the two at
+        // once (Reflects), which must give the pixels of one after the other.
+        for (const auto &[name, create] : kGpuBackends)
+        {
+            tc.Run(std::string(name) + " draws a part and its reflection as one after the other", [create](TestCase &t)
+            {
+                constexpr uint32_t kWidth = 320u, kHeight = 224u, kParts = 60u, kReflected = 100u; // (a page of FRAME)
+                const auto draw = [&](uint32_t seed, bool apart, std::vector<uint8_t> &vram)
+                {
+                    GSRegisters regs{};
+                    const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                    if (!backend)
+                        return false;
+                    vram.assign(PS2_GS_VRAM_SIZE, 0u);
+                    for (uint32_t i = 0; i < 64u * 64u; ++i)
+                        GSMem::WriteCT32(vram.data(), 8192u, 1u, i % 64u, i / 64u, i * 2654435761u);
+                    backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                    std::vector<uint64_t> packet = {0ull, 0xEull}; // the tag, in send
+                    const auto send = [&]
+                    {
+                        packet[0] = (packet.size() / 2u - 1u) | (1ull << 15) | (1ull << 60); // PACKED A+D
+                        backend->ProcessGIF(1, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                        packet.resize(2u);
+                    };
+                    const auto random = [&seed](uint32_t below) { return (seed = seed * 1664525u + 1013904223u) / 65536u % below; };
+                    const auto frame = [](uint64_t page, uint64_t width) { return page | (width << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24); };
+                    const uint64_t noise = 8192ull | (1ull << 14) | (6ull << 26) | (6ull << 30) | (1ull << 34);
+                    const uint64_t shaded = static_cast<uint64_t>(GS_PRIM_TRIANGLE) | (1ull << 3) | (1ull << 4) | (1ull << 6);
+                    // What is reflected: a picture drawn before, 256 by 64.
+                    packet.insert(packet.end(), {
+                        1ull, GS_REG_PRMODECONT, frame(kReflected, 4u), GS_REG_FRAME_1, 200ull | (1ull << 32), GS_REG_ZBUF_1,
+                        (255ull << 16) | (63ull << 48), GS_REG_SCISSOR_1, 0x30000ull, GS_REG_TEST_1, noise, GS_REG_TEX0_1,
+                        static_cast<uint64_t>(GS_PRIM_SPRITE) | (1ull << 4) | (1ull << 8), GS_REG_PRIM, 0x80808080ull, GS_REG_RGBAQ,
+                        0ull, GS_REG_UV, 0ull, GS_REG_XYZ2, (64ull * 16u) | ((64ull * 16u) << 16), GS_REG_UV,
+                        (256ull * 16u) | ((64ull * 16u) << 16), GS_REG_XYZ2,
+                        frame(0u, kWidth / 64u), GS_REG_FRAME_1, ((kWidth - 1ull) << 16) | ((kHeight - 1ull) << 48), GS_REG_SCISSOR_1,
+                        (1ull << 5) | (1ull << 6), GS_REG_TEX1_1});
+                    for (uint32_t part = 0; part < kParts; ++part)
+                    {
+                        const uint32_t triangles = 1u + random(6);
+                        std::vector<uint64_t> places;
+                        for (uint32_t i = 0; i < triangles * 3u; ++i)
+                            places.push_back(random(kWidth * 16u) | (random(kHeight * 16u) << 16) | (static_cast<uint64_t>(1u + random(1u << 20)) << 32));
+                        // One reflection in eight is another part's: nothing to draw at once.
+                        const bool other = random(8) == 0;
+                        const auto pass = [&](bool reflection)
+                        {
+                            for (uint32_t i = 0; i < triangles * 3u; ++i)
+                            {
+                                const float q = 0.5f + random(100) / 100.0f, st[2] = {random(300) / 200.0f * q, random(300) / 200.0f * q};
+                                uint64_t stBits;
+                                uint32_t qBits;
+                                std::memcpy(&stBits, st, 8);
+                                std::memcpy(&qBits, &q, 4);
+                                const uint64_t colour = random(256) | (random(256) << 8) | (random(256) << 16) | (static_cast<uint64_t>(random(256)) << 24);
+                                packet.insert(packet.end(), {stBits, GS_REG_ST, colour | (static_cast<uint64_t>(qBits) << 32), GS_REG_RGBAQ,
+                                                             places[i] + (reflection && other ? 16u : 0u), GS_REG_XYZ2});
+                            }
+                            if (apart)
+                            {
+                                send();
+                                backend->Flush();
+                            }
+                        };
+                        packet.insert(packet.end(), {
+                            200ull, GS_REG_ZBUF_1, (1ull << 0) | (1ull << 1) | (2ull << 17) | (1ull << 16), GS_REG_TEST_1, 0ull, GS_REG_CLAMP_1,
+                            noise, GS_REG_TEX0_1, (0x80ull << 32) | (1ull << 2) | (2ull << 4) | (1ull << 6), GS_REG_ALPHA_1, shaded, GS_REG_PRIM});
+                        pass(false);
+                        packet.insert(packet.end(), {
+                            200ull | (1ull << 32), GS_REG_ZBUF_1, 1ull | (1ull << 12) | (2ull << 17) | (1ull << 16), GS_REG_TEST_1, 5ull, GS_REG_CLAMP_1,
+                            (kReflected * 32ull) | (4ull << 14) | (8ull << 26) | (6ull << 30) | (1ull << 34), GS_REG_TEX0_1,
+                            (1ull << 2) | (1ull << 4) | (1ull << 6), GS_REG_ALPHA_1, shaded, GS_REG_PRIM});
+                        pass(true);
+                    }
+                    if (!apart)
+                        send();
+                    backend->Flush();
+                    backend->SnapshotVram(vram);
+                    return true;
+                };
+                const auto settings = ps2x::hostSettings();
+                for (int samples : {1, 4})
+                {
+                    ps2x::hostSettings().superSampling = samples;
+                    ps2x::hostSettings().highResolution = samples > 1; // (the fast engine then draws larger)
+                    for (uint32_t seed = 1; seed <= 4; ++seed)
+                    {
+                        std::vector<uint8_t> together, apart;
+                        if (!draw(seed, false, together) || !draw(seed, true, apart))
+                            break;
+                        uint32_t different = 0, lit = 0;
+                        for (uint32_t i = 0; i < kWidth * kHeight; ++i)
+                        {
+                            const uint32_t pixel = GSMem::ReadCT32(together.data(), 0u, 5u, i % kWidth, i / kWidth);
+                            different += pixel != GSMem::ReadCT32(apart.data(), 0u, 5u, i % kWidth, i / kWidth);
+                            lit += pixel != 0u;
+                        }
+                        t.IsTrue(lit > kWidth * kHeight / 2u, "the parts cover the frame");
+                        t.Equals(different, 0u, "seed " + std::to_string(seed) + ", " + std::to_string(samples) + " samples: the same pixels");
+                    }
+                }
+                ps2x::hostSettings() = settings;
+            });
+        }
+
         tc.Run("each GPU engine goes on from a save state of the other", [](TestCase &t)
         {
             for (int from = 0; from < 2; ++from)

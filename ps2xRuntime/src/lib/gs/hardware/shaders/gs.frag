@@ -9,10 +9,20 @@
 // SINGLE_OUTPUT for devices without dual-source blending, and a third with
 // SHADER_BLEND: the GS's blend done here, from a copy of the target - for a
 // factor the blender cannot have (FIX over 0x80: more than 1.0, which a
-// fixed-point target clamps to 1).
+// fixed-point target clamps to 1). [Burnout] A fourth with REFLECTION: a car's
+// body and its reflection, the same triangles again blended over it by the
+// alpha it wrote, drawn at once (gs_renderer.cpp's Reflects) - the second
+// pass had to wait for the first, a hundred times a picture.
 #ifdef SHADER_BLEND
 #define SINGLE_OUTPUT
 layout(set = 2, binding = 0) uniform sampler2D destination;
+#endif
+#ifdef REFLECTION
+#define SINGLE_OUTPUT
+layout(set = 2, binding = 0) uniform sampler2D reflection_image;
+layout(set = 2, binding = 1) uniform usampler2D reflection_words;
+layout(location = 4) in vec4 reflection_shade;
+layout(location = 5) noperspective in vec3 reflection_coordinate;
 #endif
 
 #include "gs_depth.glsl"
@@ -36,7 +46,7 @@ layout(push_constant) uniform Params {
     uint tfx;           // 0 MODULATE, 1 DECAL, 2 HIGHLIGHT, 3 HIGHLIGHT2
     uint tcc;           // the texel's alpha counts
     uint atst;          // 0 NEVER, 1 ALWAYS, 2 LESS, 3 LEQUAL, 4 EQUAL, 5 GEQUAL, 6 GREATER, 7 NOTEQUAL
-    uint aref;
+    uint aref;          // (REFLECTION: the reflection's TEX0 size, width in bits 0-15, height 16-31)
     uint fix_factor;    // blend with FIX rather than the source alpha
     uint fix;
     uint afail;         // which pixels this pass draws: 0 passing, 1 failing, 2 all
@@ -52,7 +62,7 @@ layout(push_constant) uniform Params {
     uint image_size;    // the bound image's size in its pixels, width in bits 0-15, height 16-31 - not
                         // asked of the image (textureSize: a sampler's message per pixel on some GPUs)
     uint logic;         // FBMSK masking part of a channel: 1 the AND pass, 2 the OR pass, 0 neither
-    uint keep;          // ...the bits FBMSK keeps, RGBA bytes as the target holds them
+    uint keep;          // ...the bits FBMSK keeps, RGBA bytes as the target holds them (REFLECTION: its image's size)
     uint scale;         // a target drawn larger (the internal resolution): its pixels to a GS texel
     uint blend_ops;     // bits 0-7, SHADER_BLEND: ALPHA's A, B, C, D, two bits each; 8-15: Snap's scale;
                         // 16: a 16-bit target (five bits a channel stored); 17-18: its blend made
@@ -305,6 +315,40 @@ float Dither() {
     return float(bitfieldExtract(int(at.y < 2 ? p.dimx.x : p.dimx.y), ((at.y & 1) * 4 + at.x) * 4, 3));
 }
 
+#ifdef REFLECTION
+// The reflection's colour: MODULATE by a target at the PS2's own resolution, bilinear, clamped - Sample, Neighbours
+// and main for that one case.
+vec4 Reflection() {
+    const ivec2 size = ivec2(int(p.aref & 0xFFFFu), int(p.aref >> 16));
+    const ivec2 image = ivec2(int(p.keep & 0xFFFFu), int(p.keep >> 16));
+    const vec2 uv = reflection_coordinate.xy / reflection_coordinate.z * vec2(size);
+    const ivec2 xy = ivec2(floor((uv - 0.5) * 16.0 + kEdge * 16.0));
+    const vec4 f = vec4(xy & 15, 0, 0);
+    const ivec2 a = min(clamp(xy >> 4, ivec2(0), size - 1), image - 1);
+    const ivec2 b = min(clamp((xy >> 4) + 1, ivec2(0), size - 1), image - 1);
+    vec4 c00, c10, c01, c11;
+    if (b == a + 1) {
+        const uvec4 w = textureGather(reflection_words, vec2(b) / vec2(image), 0);
+        c01 = unpackUnorm4x8(w.x) * 255.0;
+        c11 = unpackUnorm4x8(w.y) * 255.0;
+        c10 = unpackUnorm4x8(w.z) * 255.0;
+        c00 = unpackUnorm4x8(w.w) * 255.0;
+    } else {
+        c00 = texelFetch(reflection_image, a, 0) * 255.0;
+        c10 = texelFetch(reflection_image, ivec2(b.x, a.y), 0) * 255.0;
+        c01 = texelFetch(reflection_image, ivec2(a.x, b.y), 0) * 255.0;
+        c11 = texelFetch(reflection_image, b, 0) * 255.0;
+    }
+    c00 = round(c00);
+    c10 = round(c10);
+    c01 = round(c01);
+    c11 = round(c11);
+    const vec4 top = c00 + floor((c10 - c00) * f.x / 16.0), bottom = c01 + floor((c11 - c01) * f.x / 16.0);
+    const vec4 t = top + floor((bottom - top) * f.y / 16.0);
+    return min(floor(t * round(reflection_shade * 255.0) / 128.0), vec4(255.0));
+}
+#endif
+
 void main() {
     vec4 v = round(shade * 255.0);
     vec4 c = v;
@@ -386,7 +430,11 @@ void main() {
         if (p.pabe == 2u && c.a >= 128.0) discard;
     }
 
-#ifdef SHADER_BLEND
+#ifdef REFLECTION
+    // (Cs - Cd) * Ad + Cd over what the body writes, and the reflection's alpha.
+    const vec4 over = Reflection();
+    c = vec4(clamp(floor((over.rgb - c.rgb) * c.a / 128.0) + c.rgb, 0.0, 255.0), over.a);
+#elif defined(SHADER_BLEND)
     // Cv = ((A - B) * C >> 7) + D, clamped (COLCLAMP), as the software GS.
     vec4 dst = round(texelFetch(destination, ivec2(gl_FragCoord.xy), 0) * 255.0);
     // (A 16-bit target's five bits: a sum the blender clamped at 255 is 248.)

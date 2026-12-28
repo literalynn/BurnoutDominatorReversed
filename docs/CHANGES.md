@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Fast engine: a car's part and its reflection drawn at once (December 28, 2026)
+
+- `hardware/gs_renderer.cpp` (`Reflects`, `HoldBody`, `ReflectionImage`, `DrawBatch`), `shaders/gs.vert`, `shaders/gs.frag` (`REFLECTION`, two new `.spv.h`), `tools/hardware_gs_shaders.py`: the game draws each part of a car, then the same triangles again with the reflection, blended by the alpha the part wrote. The second pass read the target in place, so the graphics card waited for the first, 140 times a picture; a card that cannot read in place copied the target each time. The part is now kept until its reflection is complete, and where the triangles are the same, one draw does both in the shader. Translucent parts, and those whose reflection has other triangles, stay as they were: one in seven.
+- `SourceOnly`: (Cs - Cd) * 1 + Cd, which draws most of a race, leaves the source as it is. The blender is left out: the target is not read. `CutLikeGs` took just under half a step off these too, before a blend that had nothing to round, and NVIDIA's cards lost one of 255 there: on an RTX 5090, 2 to 5% of the picture's pixels came out a step darker.
+- `kGamePipelines`: the keys drawn with now.
+- A race frame takes 14% less time on an integrated Radeon at 1x, 8% less in high resolution, 27% less at 1x where the card cannot read in place (`PS2HOST_READ_IN_PLACE=0`); 10% less on an RTX 5090 at 480 Hz.
+- Every picture of six scenes on the RTX 5090, at 1x and in high resolution, and on the Radeon at 1x is what two passes give. `ps2_gs_tests.cpp`: random parts and reflections, drawn together and one pass at a time, leave the same pixels in both engines, on both cards, with copies instead of in-place reads, and through the older Vulkan paths.
+
 ## Motion blur in 15 passes instead of 34 (December 28, 2026)
 
 - `parallel-gs/gs_interface.*` (`hold_sprite`, `sprite_waits`, `draw_held_sprites`), `page_tracker.cpp`: Burnout's motion blur zooms a 320x224 buffer onto itself three times, in 60 sprites, each reading a pixel or two of its neighbours. A sprite that read what the open render pass draws ended it, and the graphics card finished all its work before the next. Such a sprite now waits for the next pass, and those after it still join the open one unless they touch what a waiting sprite reads or draws. At 480 Hz and 16 samples on an RTX 5090, a race frame takes 4.9% less time; at 1 sample on an integrated Radeon, 0.4%.

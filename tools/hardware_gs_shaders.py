@@ -17,9 +17,11 @@ LIB = pathlib.Path(__file__).resolve().parent.parent / "ps2xRuntime" / "src" / "
 # Header (and array spirv_<name>): source and defines.
 VARIANTS = {
     "gs_vert": ("gs.vert",),
+    "gs_reflection_vert": ("gs.vert", "-DREFLECTION"),
     "gs_frag": ("gs.frag",),
     "gs_frag_single": ("gs.frag", "-DSINGLE_OUTPUT"),
     "gs_frag_blend": ("gs.frag", "-DSHADER_BLEND"),
+    "gs_reflection_frag": ("gs.frag", "-DREFLECTION"),
     "date_vert": ("date.vert",),
     "date_frag": ("date.frag",),
     "swizzle_comp": ("swizzle.comp",),
