@@ -127,7 +127,10 @@ void haze(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
 // 0x1ACD48(a0 = the glow's values, a1 and a2 = the picture's size, a3 and t0 = its place, t1 and t2 = its page and
 // columns, t3 = the depth buffer's page, stack = the page and the columns of the result): what is brighter than the
 // threshold, amplified, at half the size. For each strip of 64 pixels it copies the picture less the threshold into
-// two columns that hold the threshold, then shrinks them. Here in two halves of the picture, or in one.
+// two columns that hold the threshold, then shrinks them. Here in two halves of the picture, or in one. Its buffers lie
+// over the depth buffer, which nothing reads any more: a bit in FRAME says so to the fast engine.
+constexpr uint64_t kDepthDone = 1ull << 23;
+
 void bright(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     const uint32_t width = GPR_U32(ctx, 5), height = GPR_U32(ctx, 6), x = GPR_U32(ctx, 7), y = GPR_U32(ctx, 8), depth = GPR_U32(ctx, 11);
     const uint32_t half = READ32(GPR_U32(ctx, 29)), halfColumns = READ32(GPR_U32(ctx, 29) + 8);
@@ -143,7 +146,7 @@ void bright(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     const std::vector<Quad> game = readPacket(rdram, ctx, runtime, from, from + 29 * 16);
     const uint64_t threshold = game[5].low, colour = game[26].high;
     std::vector<Quad> packet;
-    registers(packet, {{target(scratch, columns) | kOneSample, FRAME}, {kColourOnly, TEST}, game[16], game[9], game[11], game[14], game[8],
+    registers(packet, {{target(scratch, columns) | kOneSample | kDepthDone, FRAME}, {kColourOnly, TEST}, game[16], game[9], game[11], game[14], game[8],
                        {texture(game[10].low, scratch, columns), TEX0 + 1}, game[12], game[13], {clampTo(width, lines), CLAMP + 1}, game[17]});
     for (uint32_t round = 0; round < rounds; ++round) {
         const uint32_t top = round * lines;

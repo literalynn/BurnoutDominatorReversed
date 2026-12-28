@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The fast engine copies the depth buffer no more in a race (December 28, 2026)
+
+The game keeps its smoke's texture in the top bytes of the depth buffer and its glow's buffers over the rest, so that the fast engine wrote the whole depth buffer to memory twice a picture and read it back once: 5% of an integrated Radeon's time.
+
+- `gs/hardware/gpu_bridge.cpp`: `Owned::stale_top` keeps apart the pages whose words' top bytes may have changed. A PSMT8H texture read from an image (`Sample`) needs those alone, and a 24-bit image's drawing does not touch them.
+- `gs/hardware/gpu_bridge.cpp`: bit 23 of FRAME, which the console ignores, says that nothing reads the depth buffer any more in this picture (`kDepthDone`, `DepthDone`). It is then neither written back nor reloaded until the end of the picture. `src/burnout_effects.cpp` sets it on the glow's first step, with one player.
+- A race frame takes 5.5% less time on the integrated Radeon. The pictures are the same to the bit in twelve scenes and menus, at one sample a pixel and at 4x.
+
 ## The scene no longer cut in two by the reflections (December 28, 2026)
 
 - `parallel-gs/gs_renderer.cpp` (`for_each_render_pass_flush`): a render pass that draws into several buffers is cut where two of them share memory, and everything drawn so far went first. The cars' reflections, cleared through one buffer and drawn through three, cut the sky from the road this way. A buffer that shares no memory with the others is now drawn once, whole.

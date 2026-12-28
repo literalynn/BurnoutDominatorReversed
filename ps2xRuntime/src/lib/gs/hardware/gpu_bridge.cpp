@@ -118,6 +118,7 @@ struct Owned {
     bool stale = true;              // local memory changed since the image was loaded
     bool stale_beyond = false;      // ...in rows past `end`: stale when it grows into them
     int why = 0;                    // what made it stale: 0 new, 1 memory written, 2 a draw over it, 3 another's write-back
+    bool done = false;              // [Burnout] a depth buffer nothing reads any more in this picture (kDepthDone)
     bool by16 = false;              // ...only ever a 16-bit view's drawing (Burnout 3's depth into the frame's alpha)
     // The rows a reload brings back (stale ones), [stale_row0, stale_row1):
     // a reload was the whole image, and the race's blur passes, drawn into
@@ -131,6 +132,7 @@ struct Owned {
     // depth buffer, while drawing Z into other pages of it - 200 reloads,
     // each with the depth buffer's write-back, a picture).
     Pages stale_pages, dirty_pages;
+    Pages stale_top;                // [Burnout] of stale_pages, those whose words' top bytes may have changed too
     u64 reloads[4] = {};            // reloads, by why
     u64 drawn_serial = 0;           // when the GPU last drew into it (Bridge::serial)
     u64 checked = 0;                // Bridge::newer_epoch when Use last looked at the others
@@ -402,23 +404,27 @@ void Coherent(Bridge& b, u32 begin, u32 end, bool to_gpu) {
 }
 
 /* `o` stale for `why`, in the rows over blocks [b0, b1) (all of it, past its
-   blocks or by default). */
-void MarkStale(Bridge& b, Owned& o, int why, u32 b0 = 0, u32 b1 = ~0u, const Pages* pages = nullptr, bool by16 = false) {
+   blocks or by default), another image of format `by` drawn there. */
+void MarkStale(Bridge& b, Owned& o, int why, u32 b0 = 0, u32 b1 = ~0u, const Pages* pages = nullptr, u32 by = gs::PSMCT32) {
+    if (o.done) return;
     ++b.mutations;
+    Pages changed;
     if (pages) {
-        o.stale_pages |= *pages;
+        changed = *pages;
     } else if (b1 != ~0u && b0 < b1) {
-        for (u32 p = b0 / 32; p <= (b1 - 1) / 32 && p < 512; ++p) o.stale_pages.set(p);
+        for (u32 p = b0 / 32; p <= (b1 - 1) / 32 && p < 512; ++p) changed.set(p);
     } else {
-        o.stale_pages.set();
+        changed.set();
     }
+    o.stale_pages |= changed;
+    if (by != gs::PSMCT24 && by != gs::PSMZ24) o.stale_top |= changed;
     u32 r0 = 0, r1 = ~0u;
     if (b1 != ~0u && b0 < b1 && b1 > o.begin) {
         const u32 page_rows = Is16(o.psm) ? 64 : 32, row_blocks = std::max(1u, o.fbw) * 32;
         r0 = (std::max(b0, o.begin) - o.begin) / row_blocks * page_rows;
         r1 = (b1 - o.begin + row_blocks - 1) / row_blocks * page_rows;
     }
-    o.by16 = (o.stale ? o.by16 : true) && by16;
+    o.by16 = (o.stale ? o.by16 : true) && Is16(by);
     if (!o.stale) {
         o.stale = true;
         o.why = why;
@@ -468,6 +474,24 @@ bool DrewOn(const Owned& o, u32 block) {
     const u32 fbw = std::max(1u, o.fbw);
     const auto& at = places[o.psm % 64][block % 32];
     return (page - base) % fbw * 64 + at[0] < o.x1 && (page - base) / fbw * (Is16(o.psm) ? 64 : 32) + at[1] < o.y1;
+}
+
+/* [Burnout] FRAME, a bit the console ignores, from the game's glow (src/burnout_effects.cpp): the depth buffer's
+   memory is the effects' from here to the end of the picture. What it holds is not written back, and what they
+   draw over it does not come back: the menus' and the dials' draws over it are nearer than anything. */
+constexpr u64 kDepthDone = u64(1) << 23;
+
+void DepthDone(Bridge& b, Owned& z) {
+    ++b.mutations;
+    z.done = true;
+    z.stale = z.stale_beyond = z.gpu_newer = z.drew_top = false;
+    z.stale_pages.reset();
+    z.stale_top.reset();
+    z.stale_row0 = 0;
+    z.stale_row1 = ~0u;
+    z.dirty_pages.reset();
+    z.dirty_begin = ~0u;
+    z.dirty_end = 0;
 }
 
 /* What the GPU drew into an image, swizzled into the GPU's local memory - on
@@ -630,6 +654,7 @@ Owned& Use(Bridge& b, u32 fbp, u32 fbw, u32 psm, bool depth, u32 width, u32 heig
         o.full_end = Blocks(fbp, fbw, psm, height).second;
         o.drawn_end = o.begin;
         o.stale_pages.set();
+        o.stale_top.set();
     } else {
         const u32 end = Blocks(fbp, fbw, psm, rows).second;
         if (end > o.end) {
@@ -645,7 +670,7 @@ Owned& Use(Bridge& b, u32 fbp, u32 fbw, u32 psm, bool depth, u32 width, u32 heig
         if (&other != &o && other.gpu_newer && other.dirty_begin < o.end && o.begin < other.dirty_end) {
             const u32 b0 = other.dirty_begin, b1 = other.dirty_end;
             WriteBack(b, other);
-            MarkStale(b, o, 3, b0, b1, nullptr, Is16(other.psm));
+            MarkStale(b, o, 3, b0, b1, nullptr, other.psm);
         }
     o.checked = b.newer_epoch;
     if (o.stale) {
@@ -681,6 +706,7 @@ Owned& Use(Bridge& b, u32 fbp, u32 fbw, u32 psm, bool depth, u32 width, u32 heig
         o.stale_row0 = 0;
         o.stale_row1 = ~0u;
         o.stale_pages.reset();
+        o.stale_top.reset();
         o.stale = o.stale_beyond = false;
     }
     return o;
@@ -771,7 +797,7 @@ void DrewAnew(Bridge& b, Owned& o, u32 x0, u32 x1, u32 y1, u32 y0) {
     for (Owned& other : b.owned) {
         if (&other == &o || de <= other.begin || other.full_end <= db) continue;
         if (db < other.end) {
-            MarkStale(b, other, 2, db, de, &pages, Is16(o.psm));
+            MarkStale(b, other, 2, db, de, &pages, o.psm);
         } else {
             other.stale_beyond = true;
         }
@@ -818,11 +844,15 @@ bool SampledPages(const Owned& o, u64 clamp, u32 tw, u32 th, const ps2gpu::GsVer
 
 /* Target `o` about to be sampled as a texture, over `pages`: brought up to
    date (Use) only if what it lacks lies there - changed under it since it
-   was loaded, or drawn by another image the GPU has not written back. */
-void Sample(Bridge& b, Owned& o, const Pages& pages) {
-    bool needed = o.stale && (o.stale_pages & pages).any();
+   was loaded, or drawn by another image the GPU has not written back.
+   [Burnout] top: its words' top bytes alone are read (PSMT8H), which a 24-bit
+   image's drawing leaves (HighBitsOf24): the race's smoke is a texture in those
+   of the depth buffer, written back and reloaded for it every picture. */
+void Sample(Bridge& b, Owned& o, const Pages& pages, bool top) {
+    bool needed = o.stale && ((top ? o.stale_top : o.stale_pages) & pages).any();
     for (auto it = b.owned.begin(); !needed && it != b.owned.end(); ++it)
-        needed = &*it != &o && (*it).gpu_newer && ((*it).dirty_pages & pages).any();
+        needed = &*it != &o && (*it).gpu_newer && !(top && ((*it).psm == gs::PSMCT24 || (*it).psm == gs::PSMZ24)) &&
+                 ((*it).dirty_pages & pages).any();
     if (needed) Use(b, o.fbp, o.fbw, o.psm, false, o.width, o.height, 1);   // sampling grows nothing
 }
 
@@ -1610,13 +1640,18 @@ bool Shuffle(Bridge& s, const gs::Gs::DrawCall& call, const gs::Context& c, u32 
     return true;
 }
 
+/* Whether the target the fast state samples is behind memory, in what the state reads of it (Sample). */
+bool SourceStale(const Bridge::Fast& fast) {
+    return fast.source && fast.source->stale && (fast.state.tex_format != 4 || fast.source->stale_top.any());
+}
+
 /* A triangle with no register changed since the primitive before, nor anything else
    that one depended on (Bridge::Fast): most of a frame's, drawn as DrawWhole's own fast
    path would, four numbers at a time. False: not such a one, nothing done. */
 bool DrawSame(Bridge& s, const gs::Gs::DrawCall& call) {
     Bridge::Fast& fast = s.fast;
     if (!fast.valid || !fast.triangle || fast.generation != call.generation || fast.mutations != s.mutations ||
-        fast.context != call.context || (fast.source && fast.source->stale))
+        fast.context != call.context || SourceStale(fast))
         return false;
     __m128i first[3], second[3];                // x, y, z, colour; s, t, q, fog
     for (int i = 0; i < 3; ++i) {
@@ -1760,7 +1795,7 @@ void DrawWhole(Bridge& s, const gs::Gs::DrawCall& call) {
     if (!same_registers) gather();
     if (fast.valid && fast.mutations == s.mutations && fast.context == call.context &&
         rows <= fast.rows && (same_registers || std::memcmp(regs, fast.regs, sizeof regs) == 0) &&
-        (!fast.source || !fast.source->stale)) {
+        !SourceStale(fast)) {
         fast.generation = call.generation;
         ps2gpu::GsDrawState& st = fast.state;      // (the renderer copies what it keeps)
         st.gouraud = gouraud;
@@ -1787,6 +1822,8 @@ void DrawWhole(Bridge& s, const gs::Gs::DrawCall& call) {
     }
     if (same_registers) gather();
     fast.valid = false;
+    if (c.frame & kDepthDone)
+        if (Owned* z = s.owned.Find(Images::Key(Bits(c.zbuf, 0, 9), std::max(1u, Bits(c.frame, 16, 6)), 0x30 | Bits(c.zbuf, 24, 4), true)); z && !z->done) DepthDone(s, *z);
     ps2gpu::GsDrawState state;
     state.fbp = Bits(c.frame, 0, 9);
     state.fbw = std::max(1u, Bits(c.frame, 16, 6));
@@ -1885,7 +1922,7 @@ void DrawWhole(Bridge& s, const gs::Gs::DrawCall& call) {
                 Owned& source = *found;
                 Pages sampled;
                 if (SampledPages(source, c.clamp, tw, th, v, n, &sampled))
-                    Sample(s, source, sampled);
+                    Sample(s, source, sampled, tex_format == 4);
                 else
                     Use(s, tex_fbp, tex_fbw, psm, false, source.width, source.height, 1);       // sampling grows nothing
                 tex_source = &source;
@@ -2125,6 +2162,8 @@ void ImagesDropped(Bridge& b) {
         o.stale_row0 = 0;
         o.stale_row1 = ~0u;
         o.stale_pages.set();
+        o.stale_top.set();
+        o.done = false;
         o.gpu_newer = false;
         o.dirty_begin = ~0u;
         o.dirty_end = 0;
@@ -2230,6 +2269,7 @@ std::shared_ptr<ps2gpu::GsPicture> GpuGs::ReadPicture(u32 fbp, u32 fbw, u32 psm,
 void GpuGs::EndFrame() {
     if (ps2gpu::DeviceLost()) RecoverLostGpu(*state_);
     ++state_->picture;
+    for (Owned& o : state_->owned) o.done = false;
     state_->pack_frame_bytes = 0;
     if (state_->pack)
         for (auto read = state_->pack->takeLoaded(); read.entry; read = state_->pack->takeLoaded())

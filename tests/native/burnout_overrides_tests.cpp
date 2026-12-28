@@ -1073,7 +1073,7 @@ void testEffects() {
     };
     glow(1);
     check(read() && quads == 47, "the glow's first step is written again in two halves");
-    check(targets.size() == 1 && targets[0] == (0xFF000000ull << 32 | 1ull << 31 | 10 << 16 | 0x118),
+    check(targets.size() == 1 && targets[0] == (0xFF000000ull << 32 | 1ull << 31 | 1 << 23 | 10 << 16 | 0x118),
           "the glow's first step is drawn at the end of the depth buffer, without its top byte");
     glow(2);
     read();

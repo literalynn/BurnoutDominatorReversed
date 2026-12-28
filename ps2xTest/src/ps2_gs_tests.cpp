@@ -2452,6 +2452,80 @@ void register_ps2_gs_tests()
             });
         }
 
+        // Burnout's smoke is a texture in the top bytes of the depth buffer, and its glow lies over the rest: the fast engine
+        // neither copies depth for the first, nor brings it back after the second (bit 23 of FRAME, src/burnout_effects.cpp).
+        for (const auto &[name, create] : kGpuBackends)
+        {
+            tc.Run(std::string(name) + " reads a texture in the depth buffer's top bytes and lets go of its depth", [create](TestCase &t)
+            {
+                constexpr uint32_t kWidth = 320u, kHeight = 128u, kDepth = 200u, kEffect = 205u, kPalette = 8192u; // (pages and a block)
+                const auto draw = [&](bool writesDepth, uint64_t done, std::vector<uint8_t> &vram)
+                {
+                    GSRegisters regs{};
+                    const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                    if (!backend)
+                        return false;
+                    vram.assign(PS2_GS_VRAM_SIZE, 0u);
+                    for (uint32_t i = 0; i < 256u; ++i)
+                        GSMem::WriteCT32(vram.data(), kPalette, 1u, i % 16u, i / 16u, (i * 2654435761u) | 0x80000000u);
+                    backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                    std::vector<uint64_t> packet = {0ull, 0xEull, 1ull, GS_REG_PRMODECONT, 0ull, GS_REG_TEX1_1, 0ull, GS_REG_CLAMP_1,
+                        (kDepth * 32ull) | (2ull << 14) | (0x1Bull << 20) | (7ull << 26) | (6ull << 30) | (1ull << 34) | (1ull << 35) |
+                            (static_cast<uint64_t>(kPalette) << 37) | (1ull << 61), GS_REG_TEX0_1};
+                    uint32_t seed = 1u;
+                    const auto random = [&seed](uint64_t below) { return (seed = seed * 1664525u + 1013904223u) / 65536u % below; };
+                    const auto sprite = [&](uint64_t prim, uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint64_t z)
+                    {
+                        packet.insert(packet.end(), {GS_PRIM_SPRITE | prim, GS_REG_PRIM, random(65536u) | (random(256u) << 16) | (random(256u) << 24), GS_REG_RGBAQ,
+                            8ull | (8ull << 16), GS_REG_UV, (x * 16u) | (y << 20) | (z << 32), GS_REG_XYZ2,
+                            (w * 16u + 8u) | ((h * 16u + 8u) << 16), GS_REG_UV, ((x + w) * 16u) | ((y + h) << 20) | (z << 32), GS_REG_XYZ2});
+                    };
+                    const auto into = [&](uint64_t frame, uint64_t columns, uint64_t test, bool depth)
+                    {
+                        packet.insert(packet.end(), {frame | (columns << 16), GS_REG_FRAME_1, test, GS_REG_TEST_1,
+                            kDepth | (1ull << 24) | (depth ? 0ull : 1ull << 32), GS_REG_ZBUF_1,
+                            ((columns * 64u - 1u) << 16) | ((kHeight - 1ull) << 48), GS_REG_SCISSOR_1});
+                    };
+                    for (uint32_t round = 0; round < 4u; ++round)
+                    {
+                        into(kDepth | (0x00FFFFFFull << 32), round ? 5u : 2u, 0x30000ull, false); // the texture, then parts of it through another view
+                        for (uint32_t i = 0; i < (round ? 2u : 32u); ++i)
+                            sprite(0u, round ? random(112u) : i % 8u * 16u, round ? random(16u) : i / 8u * 16u, 16u, 16u, 0u);
+                        into(0u, 5u, 0x30000ull, writesDepth); // the scene
+                        for (uint32_t i = 0; i < 20u; ++i)
+                        {
+                            sprite(0u, random(kWidth - 64u), random(kHeight - 32u), 64u, 32u, random(0xFFFFFFu));
+                            sprite((1ull << 4) | (1ull << 8), random(kWidth - 128u), random(kHeight - 64u), 128u, 64u, random(0xFFFFFFu));
+                        }
+                    }
+                    into(kEffect | done, 5u, 0x31001ull, true); // the glow, then what is nearer than all
+                    sprite(0u, 0u, 0u, kWidth, 32u, 0u);
+                    into(0u, 5u, 0x50000ull, true);
+                    sprite(0u, 40u, 8u, 200u, 100u, 0xFFFFFFu);
+                    into(kEffect, 5u, 0x31001ull, true);
+                    sprite(1ull << 6, 16u, 4u, 90u, 20u, 0u);
+                    packet[0] = (packet.size() / 2u - 1u) | (1ull << 15) | (1ull << 60); // PACKED A+D
+                    backend->ProcessGIF(1, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                    backend->Flush();
+                    backend->SnapshotVram(vram);
+                    return true;
+                };
+                const auto different = [&](std::vector<uint8_t> a, std::vector<uint8_t> b)
+                {
+                    uint32_t count = 0;
+                    for (uint32_t i = 0; i < kWidth * kHeight; ++i)
+                        count += GSMem::ReadCT32(a.data(), 0u, 5u, i % kWidth, i / kWidth) != GSMem::ReadCT32(b.data(), 0u, 5u, i % kWidth, i / kWidth);
+                    return count;
+                };
+                std::vector<uint8_t> plain, noDepth, done;
+                if (!draw(true, 0u, plain) || !draw(false, 0u, noDepth) || !draw(true, 1ull << 23, done))
+                    return;
+                t.Equals(different(plain, noDepth), 0u, "the texture is the same whether depth is written or not");
+                t.Equals(different(plain, done), 0u, "nothing on screen needs the depth let go");
+                t.IsTrue(different(plain, std::vector<uint8_t>(PS2_GS_VRAM_SIZE)) > kWidth * kHeight / 2u, "and something was drawn");
+            });
+        }
+
         // Burnout's haze copies bits 8 to 15 of depth into the picture's alpha, then draws a palette by it. Bit 30 of FRAME says
         // that nothing else needs the alpha (src/burnout_effects.cpp): paraLLEl-GS then reads depth itself.
         for (const auto &[name, create] : kGpuBackends)
