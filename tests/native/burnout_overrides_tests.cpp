@@ -991,12 +991,81 @@ void testHud() {
     check(original(), "the other scenes are the console's");
     draw(kDisplay, true, false, 1, 0x1A2A00);
     check(original(), "what is drawn without a scene is the console's");
+    draw(kDisplay, true, false, 1, 0x1A2BA0);
+    check(g_hudX[0] == 537.5f && g_hudX[20] == 320.0f && g_hudX[21] == 80.0f, "the loading screen's word comes closer to the middle");
     draw(kSong, true, false, 1, kFromScene);
     check(g_hudX[21] == 0.0f && g_hudX[20] == 240.0f, "the song's title stays on the left");
 
     settings = saved;
     for (const uint32_t address : {kScene, kBegin, kBand, kSend})
         g_ps2RecompiledFunctionTable[address >> 2] = nullptr;
+}
+
+void menuPieceStub(uint8_t*, R5900Context*, PS2Runtime*) {}
+
+void testMenuPieces() {
+    constexpr uint32_t kDraw = 0x1E9CE0, kDrawn = 0x100000, kPieces = 0x100100, kData = 0x100200, kPoints = 0x100300, kMatrix = 0x100400;
+    const auto runtime = std::make_unique<PS2Runtime>();
+    runtime->registerFunction(kDraw, &menuPieceStub);
+    burnout::installHud(*runtime);
+    std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0);
+    R5900Context ctx{};
+    const auto put = [&](uint32_t address, auto value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); };
+    using Matrix = std::array<float, 6>;
+    const Matrix slanted{1.0f, -0.125f, 0.0f, 1.0f, 40.0f, 60.0f};
+    ps2x::HostSettings& settings = ps2x::hostSettings();
+    const ps2x::HostSettings saved = settings;
+    settings.stretchedHud = false;
+    rdram[0x43E7CD] = 1;
+    put(kDrawn, kPieces);
+    put(kDrawn + 4, int16_t{1});
+    put(kPieces + 8, kData);
+    const auto draw = [&](uint32_t caller = 0x247020u) {
+        put(kMatrix, slanted);
+        setReg(ctx, 5, kDrawn);
+        setReg(ctx, 6, kMatrix);
+        setReg(ctx, 31, caller);
+        g_ps2RecompiledFunctionTable[kDraw >> 2](rdram.data(), &ctx, runtime.get());
+        Matrix m{};
+        std::memcpy(m.data(), rdram.data() + kMatrix, sizeof(m));
+        return m;
+    };
+    const auto at = [](const Matrix& m, float px, float py) {
+        return std::array<float, 2>{m[0] * px + m[2] * py + m[4], m[1] * px + m[3] * py + m[5]};
+    };
+    // A text in a box at 8, 200 wide, aligned on the left, the middle or the right.
+    put(kPieces + 4, 2u);
+    put(kData, 8.0f);
+    put(kData + 8, 200.0f);
+    for (const uint8_t align : {0, 1, 2}) {
+        rdram[kData + 0x2A] = align;
+        const float still = 8.0f + 100.0f * align;
+        const Matrix m = draw();
+        check(at(m, still, 0.0f) == at(slanted, still, 0.0f), "a menu's text stays where it is aligned");
+        check(at(m, still + 40.0f, 0.0f) == at(slanted, still + 30.0f, 0.0f), "three quarters as wide, on its line");
+        check(at(m, still, 16.0f)[1] - at(m, still, 0.0f)[1] == 16.0f, "and as high");
+    }
+    // A picture of 64 x 32.
+    put(kPieces + 4, 1u);
+    put(kData, kPoints);
+    put(kData + 4, int16_t{2});
+    const auto size = [&](float width, float height) {
+        put(kPoints, std::array<float, 4>{0.0f, 0.0f, width, height});
+        return draw();
+    };
+    const Matrix small = size(64.0f, 32.0f);
+    check(at(small, 0.0f, 0.0f) == std::array<float, 2>{48.0f, 60.0f} && at(small, 64.0f, 32.0f) == std::array<float, 2>{96.0f, 84.0f},
+          "a small picture gets its shape back around its middle");
+    check(size(640.0f, 32.0f) == slanted && size(32.0f, 200.0f) == slanted, "the art of a page still crosses the screen");
+    size(64.0f, 32.0f);
+    check(draw(0x1EA3A8) == slanted, "a mask stays");
+    settings.stretchedHud = true;
+    check(draw() == slanted, "stretched_hud = true leaves the console's menus");
+    settings.stretchedHud = false;
+    rdram[0x43E7CD] = 0;
+    check(draw() == slanted, "4:3 leaves the menus alone");
+    settings = saved;
+    g_ps2RecompiledFunctionTable[kDraw >> 2] = nullptr;
 }
 
 // Stand-ins for the front end's Apt step 0x2462F0 (records f12 and dt), its pad input 0x248208
@@ -1425,6 +1494,7 @@ int main() {
     testScene();
     testPedals();
     testHud();
+    testMenuPieces();
     testButtonPrompts();
     testMenuArt();
     if (g_failures) {

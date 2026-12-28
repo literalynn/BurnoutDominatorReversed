@@ -5,12 +5,16 @@
 // The scheduler may stop a game function midway and resume it without its wrapper: everything here
 // is done before the original runs. The game computes the places again from the parts' own, so a
 // change made in F1 shows as soon as the menu closes.
+// The menus (pages of EA's Apt: front end, pause, results) are stretched too, with art laid from side to side: there,
+// each text and each small picture gets its shape back where it stands (FINDINGS.md E038).
 #include "burnout_hud.h"
 
 #include "burnout_wrap.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/host_settings.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace burnout {
@@ -26,6 +30,9 @@ constexpr uint32_t kPacket = 0x48C860;             // the 2D renderer's packet
 constexpr uint32_t kPacketEnd = 0x48E840;          // the pointer to its end
 constexpr int32_t kLeft = 2048 - 320;              // of the screen, in pixels on the GS
 constexpr uint32_t kBandVertices = 6 + 4 + 4 + 4;
+constexpr uint32_t kFromLoading = 0x1A2BA0;        // return addresses: the loading screen's packet,
+constexpr uint32_t kFromMask = 0x1EA3A8;           // and a mask of the menus
+constexpr float kLargeArt = 100.0f;                // from this size, in pixels, a picture is a part of the page
 
 // A frame: x and y, then at +0x10 its scale. +0x40: its place on the screen, a 2 x 2 matrix then x
 // and y. +0x74: its children, a list of links followed by a frame.
@@ -37,6 +44,7 @@ PS2Runtime::RecompiledFunction g_renderScene = nullptr;
 PS2Runtime::RecompiledFunction g_beginPacket = nullptr;
 PS2Runtime::RecompiledFunction g_renderBand = nullptr;
 PS2Runtime::RecompiledFunction g_sendPacket = nullptr;
+PS2Runtime::RecompiledFunction g_menuPiece = nullptr;
 
 uint32_t g_scene = 0;  // the 2D scene being drawn
 int32_t g_still = 0;   // the x its vertices come closer to, or 0
@@ -134,8 +142,9 @@ void renderScene(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     g_renderScene(rdram, ctx, runtime);
 }
 
-// The other callers of 0x1F1138 (menus, loading screen) draw without a scene. Split screen keeps
-// the console's display: each half of the screen has its own, cut at fixed places.
+// The other callers of 0x1F1138 draw without a scene: the menus, which menuPiece takes care of, and
+// the word LOADING with its bar, centred. Split screen keeps the console's display: each half of the
+// screen has its own, cut at fixed places.
 void beginPacket(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     const uint32_t caller = GPR_U32(ctx, 31);
     const bool narrow = !ps2x::hostSettings().stretchedHud;
@@ -148,7 +157,8 @@ void beginPacket(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
             g_still = narrow ? kLeft + 320 : 0;
         } else if (g_scene == kSongTitle) // on the left
             g_still = narrow ? kLeft : 0;
-    }
+    } else if (rdram[kWidescreen] == 1u && caller == kFromLoading)
+        g_still = narrow ? kLeft + 320 : 0;
     g_beginPacket(rdram, ctx, runtime);
 }
 
@@ -165,6 +175,41 @@ void sendPacket(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
     g_done = 0;
     g_sendPacket(rdram, ctx, runtime);
 }
+
+// 0x1E9CE0(a1 = what to draw: a list of pieces, then how many; a2 = its matrix a, b, c, d, x, y: a point goes to
+// a * px + c * py + x and b * px + d * py + y). A piece: a colour, its kind (2 is a text), its data. Apt writes the
+// matrix again for each one drawn.
+void menuPiece(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime) {
+    const uint32_t pieces = read<uint32_t>(rdram, GPR_U32(ctx, 5)), matrix = GPR_U32(ctx, 6);
+    const int32_t count = read<int16_t>(rdram, GPR_U32(ctx, 5) + 4);
+    if (rdram[kWidescreen] == 1u && !ps2x::hostSettings().stretchedHud && count > 0 && GPR_U32(ctx, 31) != kFromMask) {
+        auto m = read<std::array<float, 6>>(rdram, matrix);
+        if (read<uint32_t>(rdram, pieces + 4) == 2u) { // along its line, from the side or the middle it is aligned on
+            const uint32_t text = read<uint32_t>(rdram, pieces + 8);
+            const uint32_t align = (read<uint32_t>(rdram, text + 0x28) >> 16) & 3u; // left, middle, right
+            const float still = read<float>(rdram, text) + read<float>(rdram, text + 8) * 0.5f * static_cast<float>(align);
+            m = {m[0] * 0.75f, m[1] * 0.75f, m[2], m[3], m[4] + m[0] * still * 0.25f, m[5] + m[1] * still * 0.25f};
+        } else {
+            float left = 1e9f, right = -1e9f, top = 1e9f, bottom = -1e9f;
+            for (int32_t i = 0; i < count; ++i) {
+                const uint32_t shape = read<uint32_t>(rdram, pieces + 12 * i + 8); // its points, then how many
+                const int32_t points = read<uint32_t>(rdram, pieces + 12 * i + 4) < 2u ? read<int16_t>(rdram, shape + 4) : 0;
+                for (int32_t point = 0; point < points; ++point) {
+                    const auto [px, py] = read<std::array<float, 2>>(rdram, read<uint32_t>(rdram, shape) + 8 * point);
+                    const float x = m[0] * px + m[2] * py + m[4], y = m[1] * px + m[3] * py + m[5];
+                    left = std::min(left, x);
+                    right = std::max(right, x);
+                    top = std::min(top, y);
+                    bottom = std::max(bottom, y);
+                }
+            }
+            if (right - left < kLargeArt && bottom - top < kLargeArt) // towards its own middle
+                m = {m[0] * 0.75f, m[1], m[2] * 0.75f, m[3], m[4] * 0.75f + (left + right) * 0.125f, m[5]};
+        }
+        std::memcpy(rdram + (matrix & (PS2_RAM_SIZE - 4)), m.data(), sizeof(m));
+    }
+    g_menuPiece(rdram, ctx, runtime);
+}
 } // namespace
 
 void installHud(PS2Runtime& runtime) {
@@ -172,5 +217,6 @@ void installHud(PS2Runtime& runtime) {
     wrap(runtime, 0x1F1138, g_beginPacket, beginPacket);
     wrap(runtime, 0x228B00, g_renderBand, renderBand);
     wrap(runtime, 0x1F0CC8, g_sendPacket, sendPacket);
+    wrap(runtime, 0x1E9CE0, g_menuPiece, menuPiece);
 }
 } // namespace burnout

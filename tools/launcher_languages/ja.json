@@ -164,7 +164,7 @@
     "Field of view": "視野角",
     "How much the camera behind your car sees. 90 is the original.": "車の後ろのカメラに映る範囲です。90がオリジナルです。",
     "Stretched HUD": "HUDを横に広げる",
-    "In 16:9, the display of a race a third wider, as on the PS2.": "16:9のとき、レース中の表示をPS2と同じように3分の1だけ横に広げます。",
+    "In 16:9, the race display and the texts of the menus a third wider, as on the PS2.": "16:9のとき、レース中の表示とメニューの文字をPS2と同じように3分の1だけ横に広げます。",
     "Start in full screen": "フルスクリーンで起動",
     "F11 or Alt+Enter switches while you play.": "プレイ中はF11かAlt+Enterで切り替えられます。",
     "Window size": "ウィンドウサイズ",

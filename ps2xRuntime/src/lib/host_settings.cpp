@@ -390,7 +390,7 @@ namespace ps2x
                 "# car_lights makes the glow of every car's headlights, tail lights and indicators\n"
                 "# brighter, in percent: 100 is the original, 150 and 200 show traffic from further away.\n"
                 "car_lights = " << s.carLights << "\n"
-                "# stretched_hud shows the display of a race a third wider in 16:9, as the PS2 does.\n"
+                "# stretched_hud shows the race display and the menus' texts a third wider in 16:9, as the PS2 does.\n"
                 "stretched_hud = " << (s.stretchedHud ? "true" : "false") << "\n"
                 "# field_of_view is that of the camera behind your car, in degrees of a 4:3 picture (16:9 shows\n"
                 "# about 10 more): 90 (original) to 120.\n"

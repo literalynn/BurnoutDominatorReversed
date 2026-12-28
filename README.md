@@ -174,7 +174,7 @@ The file is in the installation folder (in a Git copy, at the root of the reposi
 |---|---|---|
 | `aspect` | 16:9 | `16:9`, `4:3`, or `stretch` to fill the window. Applies from the game's next start |
 | `field_of_view` | 90 | how much the camera behind your car sees: `90` (original), `100`, `110` or `120` degrees, for a 4:3 picture (16:9 shows about 10 more) |
-| `stretched_hud` | false | in 16:9, `true` makes the display of a race a third wider, as the PS2 does |
+| `stretched_hud` | false | in 16:9, `true` makes the race display and the menus' texts a third wider, as the PS2 does |
 | `fullscreen` | false | borderless full screen |
 | `window_width`, `window_height` | 1280, 720 | the window's size at the start |
 | `refresh_rate` | 60 | frames the game computes a second: `50` or `60` as on a console, any number up to `1000`, or `unlimited`: as many as your PC can draw, measured in each race for the next one (from the menus for the first). More frames are more work for the processor. Applies at the game's next menu page, not during a race |
@@ -273,7 +273,7 @@ The folder is `mods`, next to `settings.ini`. To remove a mod, delete its folder
 
 - The sky can flicker or change colour for a moment in some races.
 - The game's speed can vary briefly on some PCs.
-- In 16:9, the menus and the results are still stretched.
+- In 16:9, the large pictures of the menus (the logo, the tracks, the cars) are still stretched.
 - At two and four times the resolution, a faint line can show where a menu picture is made of several pieces.
 - A save state keeps the picture shape (4:3 or 16:9) it was made with. Just after loading one, a texture can have wrong colours for an instant.
 - With the HD textures, a few textures of a race stay the PS2's.

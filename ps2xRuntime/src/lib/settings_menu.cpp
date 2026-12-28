@@ -526,7 +526,7 @@ namespace
         switch (row)
         {
         case RowFieldOfView: return "How much the camera behind your car sees";
-        case RowStretchedHud: return "The race display a third wider in 16:9, as on a PS2";
+        case RowStretchedHud: return "Race display and menu texts a third wider in 16:9, as on a PS2";
         case RowFullscreen: return "F11 changes it at any time";
         case RowRefresh:
             return ps2x::hostSettings().refreshRate == "unlimited"

@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## The menus' texts in their proportions in 16:9 (December 28, 2026)
+
+- Outside the upstream tree, `src/burnout_hud.cpp`: in 16:9 the console stretches its menus by a third. Each text and each small picture (buttons, arrows, badges, gauges) now gets its shape back where it stands, in the front end, the pause menu, the results and the loading screen. The large art, laid from side to side, stays stretched (FINDINGS E038).
+- `ps2xRuntime/include/runtime/host_settings.h`, `src/lib/host_settings.cpp`, `src/lib/settings_menu.cpp`: `stretched_hud = true` gives back the console's menus too, and its description says so.
+- Seen with the accurate engine: profile, main menu, World Tour, event and car select, driver details, progress, multiplayer, create a game, loading, medal table, pause, its options, results. With the fast engine: event select, pause options, results. In 4:3 nothing changes.
+
 ## High frame rates play like the console (December 28, 2026)
 
 - Outside the upstream tree, `src/burnout_steps.cpp` (new): the game moves most things by the time of a step, but about forty of its functions change a value by a fixed amount at each step or frame, so at 480 a slam had an eighth of its push, wrecks stopped eight times sooner, traffic braked eight times harder, aftertouch was eight times stronger and the tyres' sound ran eight times too fast (FINDINGS E037). Each is wrapped and gets the console's pace: what it reads is scaled while it runs, a damping f becomes f^(60 / rate), a limit a step is made tighter, and what counts steps or draws lots runs 60 times a second. At 50 and 60 Hz nothing changes.

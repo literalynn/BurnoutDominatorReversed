@@ -16,7 +16,7 @@ A map of the game's own code, for whoever wants to read or change it. Addresses 
 | 6 | `0x209248` | once | sound, then both camera managers |
 | 7 | `0x209338` | once | the governor: how many steps the next frame runs (E019) |
 | 8 | `0x2093A0` | once | drawing (the state's vtable +0x24) |
-| 9 | `0x2462F0`, `0x246390` | once | menus and in-game pages: Apt's update, then its drawing (E029) |
+| 9 | `0x2462F0`, `0x246390` | once | menus and in-game pages: Apt's update, then its drawing (E029), a call of `0x1E9CE0` for each shape and text (E038) |
 | 10 | `0x1B5BE0` | once | shows the frame |
 
 "Every step" is `0x51B944` times a frame: once, or more when frames come late. The simulation does not run while the pause menu is open, nor outside the running phase.
