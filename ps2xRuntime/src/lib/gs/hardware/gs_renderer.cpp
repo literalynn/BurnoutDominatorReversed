@@ -228,6 +228,11 @@ std::uint64_t g_feedback_blend = 0;     // of them, for the shader's blending al
 enum PassEnd { kEndDate, kEndFeedback, kEndSource, kEndTarget, kEndDepth, kEndOther, kEndWhys };
 std::uint64_t g_pass_ends[kEndWhys] = {};
 
+/* [Burnout] Whatever was written. MEMORY_WRITE says it all, but AMD's Windows driver did not take it for what a pass draws
+   into a target it may also read (VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT): the picture was copied before
+   its last triangles were in it, one time in ten to twenty. */
+constexpr VkAccessFlags kAnyWrite = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
 void Transition(VkCommandBuffer cmd, Image& t, VkImageLayout to, VkAccessFlags dst_access,
                 VkPipelineStageFlags dst_stage) {
     if (t.layout == to) return;
@@ -235,7 +240,7 @@ void Transition(VkCommandBuffer cmd, Image& t, VkImageLayout to, VkAccessFlags d
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.oldLayout = t.layout;
     b.newLayout = to;
-    b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    b.srcAccessMask = kAnyWrite;
     b.dstAccessMask = dst_access;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = t.image;
@@ -244,21 +249,23 @@ void Transition(VkCommandBuffer cmd, Image& t, VkImageLayout to, VkAccessFlags d
     t.layout = to;
 }
 
-/* [Burnout] What the open pass has drawn, visible to the draws after it that read their own target in place. */
-void ReadInPlaceBarrier(VkCommandBuffer cmd) {
+/* [Burnout] What is drawn, visible to the draws after it that read their own target in place: by the open pass, or by
+   those before the one about to begin (a barrier in a pass is only for what that pass draws). */
+void ReadInPlaceBarrier(VkCommandBuffer cmd, bool in_pass) {
     ++g_barriers;
     VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         VK_DEPENDENCY_BY_REGION_BIT | VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT, 1, &b, 0, nullptr, 0, nullptr);
+                         in_pass ? VK_DEPENDENCY_BY_REGION_BIT | VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT : 0, 1, &b, 0, nullptr,
+                         0, nullptr);
 }
 
 /* Everything written so far, visible to everything after. */
 void MemoryBarrier(VkCommandBuffer cmd) {
     ++g_barriers;
     VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    b.srcAccessMask = kAnyWrite;
     b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b, 0,
                          nullptr, 0, nullptr);
@@ -3940,6 +3947,7 @@ void VulkanGsRenderer::DrawBatch(Image* reflection) {
             if (reflection)
                 Transition(cmd, *reflection, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            if (in_place && (open_target_ || t->layout == drawn_in)) ReadInPlaceBarrier(cmd, open_target_ != nullptr);
             if (!open_target_) {
             Transition(cmd, *t, drawn_in,
                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
@@ -3971,7 +3979,6 @@ void VulkanGsRenderer::DrawBatch(Image* reflection) {
             open_target_ = t;
             open_depth_ = depth;
             }
-            if (in_place) ReadInPlaceBarrier(cmd);
             // ZTST: NEVER, ALWAYS, GEQUAL, GREATER - the larger Z is nearer.
             static const VkCompareOp kCompare[4] = {VK_COMPARE_OP_NEVER, VK_COMPARE_OP_ALWAYS,
                                                     VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_GREATER};

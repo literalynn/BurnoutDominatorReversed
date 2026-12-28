@@ -2,6 +2,12 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Fast engine: the end of a picture no longer missing on AMD (December 28, 2026)
+
+- `hardware/gs_renderer.cpp` (`kAnyWrite`, `Transition`, `MemoryBarrier`): on an integrated Radeon in high resolution, one picture in ten to twenty kept a strip of an earlier one at its right edge (12 GS pixels wide, a race). The final copy waited for `VK_ACCESS_MEMORY_WRITE_BIT`, which covers every write; AMD's Windows driver did not count among them what a pass draws into a target it may also read (`VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT`). `VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT` is now named too.
+- `ReadInPlaceBarrier`: it was inside the pass even for the pass's first draw, where it covers only what that pass drew. It now comes before the pass when the draws it waits for do.
+- The same race and crash run twice on the Radeon, at 1x and in high resolution: 0 of 929 pictures differ; before, 16 of 160 of the race in high resolution. Six scenes on an RTX 5090 are unchanged, and so is the speed of both cards.
+
 ## Fast engine: a car's part and its reflection drawn at once (December 28, 2026)
 
 - `hardware/gs_renderer.cpp` (`Reflects`, `HoldBody`, `ReflectionImage`, `DrawBatch`), `shaders/gs.vert`, `shaders/gs.frag` (`REFLECTION`, two new `.spv.h`), `tools/hardware_gs_shaders.py`: the game draws each part of a car, then the same triangles again with the reflection, blended by the alpha the part wrote. The second pass read the target in place, so the graphics card waited for the first, 140 times a picture; a card that cannot read in place copied the target each time. The part is now kept until its reflection is complete, and where the triangles are the same, one draw does both in the shader. Translucent parts, and those whose reflection has other triangles, stay as they were: one in seven.
