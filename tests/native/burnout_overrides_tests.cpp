@@ -2,9 +2,11 @@
 // SDK binding resolves to the intended runtime handler, and rom0:ROMVER has the
 // layout the game's parser expects. Also the text replacement of src/burnout_texts.cpp, the
 // frame rate wrappers of src/burnout_frame_rate.cpp and src/burnout_steps.cpp, the scene options of src/burnout_scene.cpp, the
+// glow and blur of src/burnout_effects.cpp, the
 // race display of src/burnout_hud.cpp, the button prompts of src/burnout_button_prompts.cpp and the
 // menu art decoders of src/burnout_menu_art.cpp.
 #include "../../src/burnout_button_prompts.h"
+#include "../../src/burnout_effects.h"
 #include "../../src/burnout_frame_rate.h"
 #include "../../src/burnout_hud.h"
 #include "../../src/burnout_menu_art.h"
@@ -967,6 +969,129 @@ void testScene() {
 constexpr uint32_t kHudPacket = 0x48C860, kHudPacketEnd = 0x48E840;
 std::vector<float> g_hudX; // of the vertices sent, in pixels of the 640 of the screen
 
+// Stand-ins for the glow's and the blur's functions, which write GS packets from the pointer 0x432B48 on.
+struct Quad {
+    uint64_t low, high;
+};
+constexpr uint32_t kEffectPacket = 0x200000;
+
+void addQuads(uint8_t* rdram, std::initializer_list<Quad> quads) {
+    uint32_t to = 0;
+    std::memcpy(&to, rdram + 0x432B48, sizeof(to));
+    std::memcpy(rdram + to, std::data(quads), quads.size() * sizeof(Quad));
+    to += static_cast<uint32_t>(quads.size() * sizeof(Quad));
+    std::memcpy(rdram + 0x432B48, &to, sizeof(to));
+}
+
+// Sprites, a corner a quadword (UV and XYZ2): two that go on from one another.
+void addSprites(uint8_t* rdram) {
+    addQuads(rdram, {{2ull | 1ull << 58 | 4ull << 60, 0x5353}, {0, 0}, {512ull | 256 << 16, 256ull | 128 << 16}, {512, 256}, {1024ull | 256 << 16, 512ull | 128 << 16}});
+}
+
+void brightStub(uint8_t* rdram, R5900Context*, PS2Runtime*) {
+    for (uint64_t i = 0; i < 128; ++i)
+        addQuads(rdram, {{i == 10 ? 0x4000ull << 20 : 0x1000 + i, i == 26 ? 0x2000ull : 0x42ull}});
+}
+
+void shrinkStub(uint8_t* rdram, R5900Context*, PS2Runtime*) {
+    addQuads(rdram, {{3ull | 1ull << 60, 0xE}, {1, 0x06}, {0x16B, 0x4C}, {2, 0x14}});
+    addSprites(rdram);
+}
+
+int g_blurZooms = 3;
+void blendStub(uint8_t* rdram, R5900Context*, PS2Runtime*) {
+    addQuads(rdram, {{1ull | 1ull << 60, 0xE}, {3, 0x47}});
+    addSprites(rdram);
+    addQuads(rdram, {{1ull | 1ull << 60, 0xE}, {4, 0x06}});
+    for (int i = 0; i < g_blurZooms; ++i)
+        addSprites(rdram);
+    addQuads(rdram, {{1ull | 1ull << 60, 0xE}, {5, 0x42}});
+    addSprites(rdram);
+}
+
+void testEffects() {
+    constexpr uint32_t kBright = 0x1ACD48, kShrink = 0x1BA688, kBlend = 0x1BB348, kStack = 0x100000;
+    const auto runtime = std::make_unique<PS2Runtime>();
+    runtime->registerFunction(kBright, &brightStub);
+    runtime->registerFunction(kShrink, &shrinkStub);
+    runtime->registerFunction(kBlend, &blendStub);
+    burnout::installEffects(*runtime);
+    std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0);
+    const auto put32 = [&](uint32_t address, uint32_t value) { std::memcpy(rdram.data() + address, &value, sizeof(value)); };
+    R5900Context ctx{};
+    const auto call = [&](uint32_t address, std::initializer_list<uint32_t> arguments) {
+        int reg = 4;
+        for (const uint32_t value : arguments)
+            setReg(ctx, reg++, value);
+        setReg(ctx, 29, kStack);
+        g_ps2RecompiledFunctionTable[address >> 2](rdram.data(), &ctx, runtime.get());
+    };
+    // The packet from kEffectPacket to the pointer: its quadwords, the pages drawn into and the sprites drawn.
+    size_t quads = 0;
+    std::vector<uint64_t> targets;
+    size_t sprites = 0;
+    const auto read = [&] {
+        uint32_t to = 0;
+        std::memcpy(&to, rdram.data() + 0x432B48, sizeof(to));
+        quads = (to - kEffectPacket) / sizeof(Quad);
+        targets.clear();
+        sprites = 0;
+        std::vector<Quad> packet(quads);
+        std::memcpy(packet.data(), rdram.data() + kEffectPacket, quads * sizeof(Quad));
+        size_t at = 0;
+        while (at < quads) {
+            const uint64_t tag = packet[at++].low, loops = tag & 0x7FFF;
+            if (tag >> 58 & 3) {
+                sprites += loops;
+                at += loops * 2;
+                continue;
+            }
+            for (uint64_t i = 0; i < loops && at < quads; ++i, ++at)
+                if (packet[at].high == 0x4C)
+                    targets.push_back(packet[at].low);
+        }
+        return at == quads;
+    };
+    // A picture of 640 x 448, its depth buffer at page 0xD2, the half-size glow at 0xEE and the kept one at 0x15E.
+    const auto glow = [&](uint32_t players) {
+        put32(0x1E87A10, players);
+        put32(0x432B48, kEffectPacket);
+        put32(0x43ECE0, 0x15E << 5);
+        put32(kStack, 0xEE);
+        put32(kStack + 8, 5);
+        call(kBright, {0x43EA20, 640, 448, 0, 0, 0x46, 10, 0xD2});
+    };
+    glow(1);
+    check(read() && quads == 47, "the glow's first step is written again in two halves");
+    check(targets.size() == 1 && targets[0] == (0xFF000000ull << 32 | 1ull << 31 | 10 << 16 | 0x118),
+          "the glow's first step is drawn at the end of the depth buffer, without its top byte");
+    glow(2);
+    read();
+    check(quads == 128, "the glow stays the console's in split screen");
+
+    const auto blur = [&](uint32_t players, int zooms) {
+        put32(0x1E87A10, players);
+        g_blurZooms = zooms;
+        const Quad colour{0x1234, 0x01};
+        std::memcpy(rdram.data() + kEffectPacket - 0x20, &colour, sizeof(colour));
+        put32(0x432B48, kEffectPacket);
+        put32(kStack, 448);
+        call(kShrink, {0x43E900, 0, 10, 0x16B, 5, 0, 0, 640});
+        call(kBlend, {0x43E900});
+    };
+    blur(1, 3);
+    check(read() && sprites == 10, "the blur's sprites that go on from one another are one at both ends");
+    check(targets == std::vector<uint64_t>{0xFF000000ull << 32 | 5 << 16 | 0x13B, 0xFF000000ull << 32 | 5 << 16 | 0x16B,
+                                           0xFF000000ull << 32 | 5 << 16 | 0x13B, 0xFF000000ull << 32 | 5 << 16 | 0x16B},
+          "each zoom of the blur goes from one buffer to the other and the last ends in the game's");
+    blur(1, 2);
+    read();
+    check(sprites == 10 && targets.size() == 1 && targets[0] == 0x16B, "a blur packet of another shape stays as it is");
+    blur(2, 3);
+    read();
+    check(sprites == 12 && targets.size() == 1, "the blur stays the console's in split screen");
+}
+
 void hudVertices(uint8_t* rdram, int count, float x) {
     uint32_t end = 0;
     std::memcpy(&end, rdram + kHudPacketEnd, 4);
@@ -1599,6 +1724,7 @@ int main() {
     testSteps();
     testAptPace();
     testScene();
+    testEffects();
     testPedals();
     testHud();
     testMenuPieces();
@@ -1609,6 +1735,6 @@ int main() {
         return 1;
     }
     std::cout << "Burnout override tests passed (" << std::size(kExpected)
-              << " bindings, ROM0 profile, frame rate, scene, race display, button prompts, menu art)\n";
+              << " bindings, ROM0 profile, frame rate, scene, glow and blur, race display, button prompts, menu art)\n";
     return 0;
 }

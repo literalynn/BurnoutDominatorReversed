@@ -724,13 +724,14 @@ void GSRenderer::kick_compilation_tasks()
 		if (bdr_precompile_options.dynamic_super_sampling && configured > 4)
 			add_rate(rate_index(4));
 
-		// The triangle setup of each rate, with and without super-sampled textures.
+		// The triangle setup of each rate, with and without super-sampled textures (the glow's first step reads some
+		// at one sample a pixel).
 		cmd->set_program(shaders.triangle_setup);
 		cmd->set_specialization_constant_mask(0xf);
 		for (uint32_t order = 0; order < rate_count; order++)
 		{
 			const auto &pass_rates = sampling_rates[rate_order[order]];
-			for (uint32_t array = 0; array < (pass_rates.sample_y ? 2u : 1u); array++)
+			for (uint32_t array = 0; array < (rate_count > 1 ? 2u : 1u); array++)
 			{
 				cmd->set_specialization_constant(0, pass_rates.sample_x);
 				cmd->set_specialization_constant(1, pass_rates.sample_y);
@@ -747,6 +748,7 @@ void GSRenderer::kick_compilation_tasks()
 		// (reference bit, texture arrays). Then what these passes leave unused (unused_features, shifted).
 		static const struct { uint32_t color_psm, depth_psm, flags, feedback_psm, feedback_cpsm; uint8_t unused[10]; } burnout_keys[] = {
 			{ PSMCT32, UINT32_MAX, 16, 0, 0, { 0x7f, 0x7d, 0x7b, 0x6f, 0x5d } },
+			{ PSMCT32, UINT32_MAX, 17, PSMT8H, PSMCT32, {} },
 			{ PSMCT32, UINT32_MAX, 80, 0, 0, { 0x7f, 0x7d, 0x7b, 0x6f, 0x5d } },
 			{ PSMCT32, PSMZ32, 24, 0, 0, { 0x7f, 0x7b, 0x5d, 0x1d } },
 			{ PSMCT32, PSMZ32, 26, 0, 0, { 0x55, 0x15 } },

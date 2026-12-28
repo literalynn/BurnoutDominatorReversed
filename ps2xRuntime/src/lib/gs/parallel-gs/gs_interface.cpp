@@ -235,8 +235,11 @@ void GSInterface::flush_render_pass(FlushReason reason)
 
 			// This should be possible to vary based on dynamic usage.
 			// If there are only trivial UI passes, we should make it single-sampled.
-			pass.sampling_rate_x_log2 = sampling_rate_x_log2;
-			pass.sampling_rate_y_log2 = sampling_rate_y_log2;
+			// [Burnout] One sample is enough for a picture that is only made to be shrunk: src/burnout_effects.cpp says so
+			// with a bit of FRAME that the console ignores.
+			const bool one_sample = (inst.frame.bits >> 31 & 1) != 0 && !render_pass.field_aware_rendering;
+			pass.sampling_rate_x_log2 = one_sample ? 0 : sampling_rate_x_log2;
+			pass.sampling_rate_y_log2 = one_sample ? 0 : sampling_rate_y_log2;
 
 			// Any FBMASK that masks more than the global mask must be demoted from OPAQUE.
 			pass.opaque_fbmask = ~inst.color_write_mask;

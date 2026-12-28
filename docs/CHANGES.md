@@ -2,6 +2,14 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Glow and speed blur in whole passes (December 28, 2026)
+
+- Outside the upstream tree, `src/burnout_effects.cpp` (new): the console draws the glow and the blur in strips of 32 or 64 pixels that share the same memory, so the graphics card finished each before the next, for up to 30% of a race's frame. The game's functions still compute their packets; each is then written again, the same drawing in whole passes, in the memory of the depth buffer (FINDINGS E041). In split screen, and where a packet is not the one expected, the console's strips stay.
+- `parallel-gs/gs_interface.cpp` (`flush_render_pass`): bit 31 of FRAME, which the console ignores, asks for one sample a pixel. The glow's first step sets it: a picture that is only made to be shrunk.
+- `parallel-gs/gs_renderer.cpp` (`kick_compilation_tasks`): the two shaders this adds are compiled at start-up with the others.
+- A race frame takes 13% less time on an RTX 5090 at 480 Hz and 16 samples, 4% less at 1; with the Fast engine 3% less, 6.5% less on an integrated Radeon. The accurate engine at 1 sample takes 1.8% more on that Radeon.
+- Compared in twelve scenes, with both engines, on both cards, at 448 and 512 lines: the glow is the same, the blur differs in four rows at mid-height (30 of 255 at most). `burnout_overrides_tests.cpp` checks the packets.
+
 ## The finished picture in all its colours, setting `dithering` (December 28, 2026)
 
 - The game ends each frame with a copy: 20 sprites of 32 columns, from its 24-bit picture into the 16-bit display buffer, colours times 255/128, dithered. Everything else is drawn in 24 bits, so 32 levels a colour and the pattern of dots come from this copy alone.

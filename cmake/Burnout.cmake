@@ -19,6 +19,7 @@ if(BDR_BUILD_GAME)
     set_property(TARGET ps2EntryRunner PROPERTY SOURCES "${BDR_RUNNER_SOURCES}")
     set(BDR_PROJECT_SOURCES
         "${PROJECT_SOURCE_DIR}/src/burnout_button_prompts.cpp"
+        "${PROJECT_SOURCE_DIR}/src/burnout_effects.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_frame_rate.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_hud.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_main.cpp"
@@ -87,6 +88,7 @@ if(TARGET ps2_runtime AND TARGET ps2_test_function_table)
     add_executable(burnout_overrides_tests
         "${PROJECT_SOURCE_DIR}/tests/native/burnout_overrides_tests.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_button_prompts.cpp"
+        "${PROJECT_SOURCE_DIR}/src/burnout_effects.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_frame_rate.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_hud.cpp"
         "${PROJECT_SOURCE_DIR}/src/burnout_menu_art.cpp"

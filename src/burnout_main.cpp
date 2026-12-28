@@ -1,5 +1,6 @@
 // Project runner: original disc sectors, local saves and bounded diagnostics.
 #include "burnout_button_prompts.h"
+#include "burnout_effects.h"
 #include "burnout_frame_rate.h"
 #include "burnout_menu_art.h"
 #include "burnout_pedals.h"
@@ -635,6 +636,7 @@ int main(int argc, char** argv) {
                 g_continuation = address;
         burnout::installFrameRate(runtime);
         burnout::installSteps(runtime);
+        burnout::installEffects(runtime);
         burnout::installScene(runtime);
         burnout::installPedals(runtime);
         burnout::installHud(runtime);

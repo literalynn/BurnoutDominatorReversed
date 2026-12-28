@@ -140,13 +140,13 @@ After the third pass, a race view ends with, in order:
 | brightness | `0x1B59B0` | multiplies by the part of the track's brightness, not drawn when neutral |
 | effects | `0x2E3058` | flashes, fades (`0x2EEB20`) and the takedown's tint (`0x2E3488`), all drawn by `0x1B50A8` |
 | markers, sun test | `0x2D87B8`, `0x2F0388` | |
-| bloom | `0x1AC968` | what is brighter than white, spread, with trails above 100 mph (E040); it uses the depth buffer's memory, so nothing can read depth afterwards; switch `0x43E818` |
+| bloom | `0x1AC968` | what is brighter than white, spread, with trails above 100 mph (E040); it uses the depth buffer's memory, so nothing can read depth afterwards; drawn in whole passes here (E041); switch `0x43E818` |
 | sun flare | `0x2F0408` | |
-| one blur | `0x1C0178` or `0x1BA1E0` | towards a direction (impact, boost, camera moves), else from the centre, full from 45 mph; switch `0x43E81A` |
+| one blur | `0x1C0178` or `0x1BA1E0` | towards a direction (impact, boost, camera moves), else from the centre, full from 45 mph, in whole passes here (E041); switch `0x43E81A` |
 
 Then come the HUD and the menus, and `0x1B5BE0` ends the frame: a contrast pass, (colour - 3) x 141/128 (`0x1B5850`, switch `0x1CA7166`), then the copy to the display (`0x1B1C68`), the only pass with dithering: from 32 bits to 16, with one of four patterns in turn, unless the runner keeps all the colours. The scene is drawn at half range, 128 for white, and the copy doubles it.
 
-GS memory in a race, in pages of 8 KB: the display `0` (640x512, 16 bits), the scene `0x50` (32 bits), depth `0xF0` (24 bits), the kept glow `0x190`, the blurs' half-size picture `0x19D` to `0x1C4`, over the environment maps that the next view draws again.
+GS memory in a race, in pages of 8 KB: the display `0` (640x512, 16 bits), the scene `0x50` (32 bits), depth `0xF0` (24 bits, the top byte holds textures), the kept glow `0x190`, the blurs' half-size picture `0x19D` to `0x1C4`, over the environment maps that the next view draws again.
 
 ## Drawing lists
 
