@@ -600,6 +600,22 @@ private:
 	void drawing_kick_primitive(bool adc);
 	template <bool list_primitive, bool fan_primitive, bool quad, unsigned num_vertices>
 	void drawing_kick_append();
+	// [Burnout] Sprites that wait for pixels of the open render pass (hold_sprite, gs_interface.cpp).
+	struct HeldSprite
+	{
+		VertexPosition pos[2];
+		VertexAttribute attr[2];
+		ivec4 draws, reads;
+	};
+	std::vector<HeldSprite> held_sprites;
+	RegisterState held_registers = {};
+	bool keep_held_sprites = false;
+	bool held_pages_unmarked = false;
+	bool drawing_held_sprites = false;
+	bool hold_sprite(const VertexPosition *pos, const VertexAttribute *attr, FBFeedbackMode feedback_mode,
+	                 const ivec4 &uv_bb, const ivec4 &bb);
+	bool sprite_waits(const ivec4 &draws, const ivec4 &reads, size_t num_held) const;
+	void draw_held_sprites();
 	template <bool quad, unsigned num_vertices>
 	PrimitiveAttribute drawing_kick_primitive_attribute() const;
 	bool triangles_are_steady() const;

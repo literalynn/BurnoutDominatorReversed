@@ -2237,6 +2237,83 @@ void register_ps2_gs_tests()
             });
         }
 
+        // Motion blur is strips of a buffer drawn onto itself: paraLLEl-GS lets the independent ones go first (hold_sprite).
+        for (const auto &[name, create] : kGpuBackends)
+        {
+            tc.Run(std::string(name) + " draws sprites that read their own frame in order", [create](TestCase &t)
+            {
+                constexpr uint32_t kWidth = 320u, kHeight = 224u, kSprites = 300u;
+                const auto draw = [&](uint32_t seed, bool oneAtATime, std::vector<uint8_t> &vram)
+                {
+                    GSRegisters regs{};
+                    const std::unique_ptr<GSRasterBackend> backend = orNoGpu(create, regs);
+                    if (!backend)
+                        return false;
+                    vram.assign(PS2_GS_VRAM_SIZE, 0u);
+                    for (uint32_t i = 0; i < kWidth * kHeight; ++i)
+                        GSMem::WriteCT32(vram.data(), 0u, kWidth / 64u, i % kWidth, i / kWidth, (i * 2654435761u) | 0x80000000u);
+                    backend->Initialize(vram.data(), static_cast<uint32_t>(vram.size()));
+                    std::vector<uint64_t> packet = {0ull, 0xEull}; // the tag, in send
+                    const auto send = [&]
+                    {
+                        packet[0] = (packet.size() / 2u - 1u) | (1ull << 15) | (1ull << 60); // PACKED A+D
+                        backend->ProcessGIF(1, reinterpret_cast<const uint8_t *>(packet.data()), static_cast<uint32_t>(packet.size() * 8u));
+                        packet.resize(2u);
+                    };
+                    packet.insert(packet.end(), {
+                        (5ull << 16) | (static_cast<uint64_t>(GS_PSM_CT32) << 24), GS_REG_FRAME_1,
+                        200ull | (1ull << 32), GS_REG_ZBUF_1,
+                        ((kWidth - 1ull) << 16) | ((kHeight - 1ull) << 48), GS_REG_SCISSOR_1,
+                        0x30000ull, GS_REG_TEST_1,
+                        (5ull << 14) | (9ull << 26) | (8ull << 30) | (1ull << 34) | (1ull << 35), GS_REG_TEX0_1,
+                        (1ull << 5) | (1ull << 6), GS_REG_TEX1_1,
+                        2ull | (2ull << 2) | ((kWidth - 1ull) << 14) | ((kHeight - 1ull) << 34), GS_REG_CLAMP_1,
+                        0x4000000064ull, GS_REG_ALPHA_1, // half of it over what is there
+                        1ull, GS_REG_PRMODECONT,
+                        static_cast<uint64_t>(GS_PRIM_SPRITE) | (1ull << 4) | (1ull << 6) | (1ull << 8), GS_REG_PRIM,
+                    });
+                    const auto random = [&seed](uint32_t below) { return (seed = seed * 1664525u + 1013904223u) / 65536u % below; };
+                    for (uint32_t i = 0; i < kSprites; ++i)
+                    {
+                        const uint64_t w = 16u << random(3), h = 16u << random(3), x = random(kWidth - 70u), y = random(kHeight - 70u);
+                        // Zooms, up to four texels off (paraLLEl-GS takes smaller sprites, or the same size a texel off, for a warp
+                        // that does without the order).
+                        const uint64_t u = x * 16u + random(65), v = y * 16u + random(65), zoom = 8u + random(24);
+                        if (random(24) == 0) // another state: what waits goes first
+                            packet.insert(packet.end(), {0x4000000064ull - (static_cast<uint64_t>(random(2)) << 5), GS_REG_ALPHA_1});
+                        packet.insert(packet.end(), {
+                            u | (v << 16), GS_REG_UV, (x * 16u) | ((y * 16u) << 16), GS_REG_XYZ2,
+                            (u + w * 16u - zoom) | ((v + h * 16u - zoom) << 16), GS_REG_UV, ((x + w) * 16u) | (((y + h) * 16u) << 16), GS_REG_XYZ2});
+                        if (oneAtATime)
+                        {
+                            send();
+                            backend->Flush();
+                        }
+                    }
+                    if (!oneAtATime)
+                        send();
+                    backend->Flush();
+                    backend->SnapshotVram(vram);
+                    return true;
+                };
+                // (One sample a pixel: with more, a texture drawn before this pass is read sample by sample, another is not.)
+                const int samples = std::exchange(ps2x::hostSettings().superSampling, 1);
+                for (uint32_t seed = 1; seed <= 4; ++seed)
+                {
+                    std::vector<uint8_t> together, apart;
+                    if (!draw(seed, false, together) || !draw(seed, true, apart))
+                        break;
+                    uint32_t different = 0;
+                    for (uint32_t i = 0; i < kWidth * kHeight; ++i)
+                        different += GSMem::ReadCT32(together.data(), 0u, 5u, i % kWidth, i / kWidth) !=
+                                     GSMem::ReadCT32(apart.data(), 0u, 5u, i % kWidth, i / kWidth);
+                    t.Equals(different, 0u, "seed " + std::to_string(seed) + ": the same pixels as one sprite at a time");
+                    t.IsTrue(together == apart, "and the same memory around them");
+                }
+                ps2x::hostSettings().superSampling = samples;
+            });
+        }
+
         tc.Run("each GPU engine goes on from a save state of the other", [](TestCase &t)
         {
             for (int from = 0; from < 2; ++from)

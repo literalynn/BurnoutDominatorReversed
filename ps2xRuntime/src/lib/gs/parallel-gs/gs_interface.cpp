@@ -2676,9 +2676,134 @@ PrimitiveAttribute GSInterface::drawing_kick_primitive_attribute() const
 	return prim_attr;
 }
 
+// [Burnout] Burnout's motion blur zooms a 320 by 224 buffer onto itself three times, in 60 sprites of 32 by 112
+// pixels. Each reads a pixel or two of its neighbours, and one that reads what the open render pass draws ended
+// it: 34 render passes a race frame, a GPU drain each. Such a sprite now waits for the next pass, and those after
+// it still join the open one unless they touch the pixels of a sprite that waits: 15 passes, the same pixels.
+static bool boxes_overlap(const ivec4 &a, const ivec4 &b)
+{
+	return a.x <= b.z && a.z >= b.x && a.y <= b.w && a.w >= b.y;
+}
+
+// A pass reads its textures before it draws: a sprite may draw over what an earlier one of the pass reads.
+bool GSInterface::sprite_waits(const ivec4 &draws, const ivec4 &reads, size_t num_held) const
+{
+	for (uint32_t i = 0; i < render_pass.primitive_count; i++)
+		if (boxes_overlap(ivec4(render_pass.prim[i].bb), reads))
+			return true;
+	for (size_t i = 0; i < num_held; i++)
+	{
+		auto &held = held_sprites[i];
+		if (boxes_overlap(held.draws, reads) || boxes_overlap(held.reads, draws) || boxes_overlap(held.draws, draws))
+			return true;
+	}
+	return false;
+}
+
+// Called with the registers of the primitive before, which the open render pass or the sprites that wait hold.
+// True: the sprite waits. The caller ends with keep_held_sprites (drawing_kick_primitive).
+bool GSInterface::hold_sprite(const VertexPosition *pos, const VertexAttribute *attr, FBFeedbackMode feedback_mode,
+                              const ivec4 &uv_bb, const ivec4 &bb)
+{
+	auto &ctx = registers.ctx[registers.prim.desc.CTXT];
+	auto &inst = render_pass.instances[render_pass.current_instance];
+	const uint32_t wrap_u = ctx.clamp.desc.WMS, wrap_v = ctx.clamp.desc.WMT;
+	const bool clamp_u = wrap_u == CLAMPBits::REGION_CLAMP, clamp_v = wrap_v == CLAMPBits::REGION_CLAMP;
+	const ivec4 reads(std::max(uv_bb.x, clamp_u ? int(ctx.clamp.desc.MINU) : 0),
+	                  std::max(uv_bb.y, clamp_v ? int(ctx.clamp.desc.MINV) : 0),
+	                  std::min(uv_bb.z, clamp_u ? int(ctx.clamp.desc.MAXU) : (1 << int(ctx.tex0.desc.TW)) - 1),
+	                  std::min(uv_bb.w, clamp_v ? int(ctx.clamp.desc.MAXV) : (1 << int(ctx.tex0.desc.TH)) - 1));
+
+	// The texture is the pass's own frame buffer, texel = pixel, as in texture_page_rects_read_full.
+	const bool can_wait = feedback_mode == FBFeedbackMode::Sliced && render_pass.num_instances == 1 &&
+	                      render_pass.primitive_count <= 256 && !render_pass.is_depth_feedback &&
+	                      bb.z <= render_pass.scissor_hi_x_fb && !render_pass.is_potential_channel_shuffle &&
+	                      !state_is_z_sensitive() && !inst.z_sensitive && !registers.prim.desc.enables_aa1() &&
+	                      uint32_t(ctx.tex0.desc.TBP0) == uint32_t(ctx.frame.desc.FBP) * PGS_BLOCKS_PER_PAGE &&
+	                      ctx.tex0.desc.TBW == ctx.frame.desc.FBW && ctx.tex0.desc.PSM == ctx.frame.desc.PSM &&
+	                      !ctx.tex1.desc.mmin_has_mipmap() && (clamp_u || wrap_u == CLAMPBits::CLAMP) &&
+	                      (clamp_v || wrap_v == CLAMPBits::CLAMP) && reads.x <= reads.z && reads.y <= reads.w &&
+	                      reads.z < int(uint32_t(ctx.frame.desc.FBW) * PGS_BUFFER_WIDTH_SCALE);
+
+	if (!can_wait || held_sprites.size() >= 256)
+	{
+		if (!held_sprites.empty())
+			tracker.flush_render_pass(FlushReason::TextureHazard);
+		return false;
+	}
+
+	const bool waits = sprite_waits(bb, reads, held_sprites.size());
+	if (waits)
+	{
+		if (held_sprites.empty())
+			held_registers = registers;
+		held_sprites.push_back({ { pos[0], pos[1] }, { attr[0], attr[1] }, bb, reads });
+
+		// Whatever else reads or writes these pages flushes the render pass first, and the sprites with it.
+		auto fb_rect = compute_page_rect(ctx.tex0.desc.TBP0, bb.x, bb.y, bb.z - bb.x + 1, bb.w - bb.y + 1,
+		                                 ctx.frame.desc.FBW, ctx.frame.desc.PSM);
+		tracker.mark_fb_write(fb_rect);
+		tracker.mark_fb_read(compute_page_rect(ctx.tex0.desc.TBP0, reads.x, reads.y, reads.z - reads.x + 1,
+		                                       reads.w - reads.y + 1, ctx.frame.desc.FBW, ctx.frame.desc.PSM));
+		state_tracker.dirty_flags = 0;
+	}
+	keep_held_sprites = !held_sprites.empty();
+	return waits;
+}
+
+// Called after each flush of the render pass, which left its state empty and dirty: leaves the same.
+void GSInterface::draw_held_sprites()
+{
+	if (held_sprites.empty() || drawing_held_sprites)
+		return;
+	if (keep_held_sprites)
+	{
+		// In the middle of a sprite that goes ahead of them: drawing_kick_primitive calls again.
+		held_pages_unmarked = true;
+		return;
+	}
+
+	drawing_held_sprites = true;
+	const auto current_registers = registers;
+	const auto current_vertex_queue = vertex_queue;
+	const auto current_state_tracker = state_tracker;
+	registers = held_registers;
+
+	while (!held_sprites.empty())
+	{
+		size_t num_held = 0;
+		for (size_t i = 0; i < held_sprites.size(); i++)
+		{
+			const auto sprite = held_sprites[i];
+			if (sprite_waits(sprite.draws, sprite.reads, num_held))
+			{
+				held_sprites[num_held++] = sprite;
+				continue;
+			}
+			vertex_queue.pos[1] = sprite.pos[0];
+			vertex_queue.pos[0] = sprite.pos[1];
+			vertex_queue.attr[1] = sprite.attr[0];
+			vertex_queue.attr[0] = sprite.attr[1];
+			vertex_queue.count = 2;
+			drawing_kick_append<true, false, true, 2>();
+		}
+		held_sprites.resize(num_held);
+		tracker.flush_render_pass(FlushReason::TextureHazard);
+	}
+
+	registers = current_registers;
+	vertex_queue = current_vertex_queue;
+	state_tracker = current_state_tracker;
+	drawing_held_sprites = false;
+}
+
 template <bool list_primitive, bool fan_primitive, bool quad, unsigned num_vertices>
 void GSInterface::drawing_kick_append()
 {
+	const bool same_state = state_tracker.dirty_flags == 0;
+	if (!held_sprites.empty() && !drawing_held_sprites && (!same_state || !quad || num_vertices != 2))
+		tracker.flush_render_pass(FlushReason::TextureHazard);
+
 	auto &prim = registers.prim;
 	auto &ctx = registers.ctx[prim.desc.CTXT];
 
@@ -2837,7 +2962,7 @@ void GSInterface::drawing_kick_append()
 	// If there's a partial transfer in-flight, flush it.
 	// The write should technically happen as soon as we write HWREG.
 	// This can trigger a texture invalidation. We need to do it here, before checking for texture dirty state.
-	if (prim.desc.TME && transfer_state.host_to_local_active &&
+	if (prim.desc.TME && transfer_state.host_to_local_active && !drawing_held_sprites &&
 	    transfer_state.host_to_local_payload.size() > transfer_state.last_flushed_qwords)
 	{
 #ifdef PARALLEL_GS_DEBUG
@@ -2845,6 +2970,10 @@ void GSInterface::drawing_kick_append()
 #endif
 		flush_pending_transfer(true);
 	}
+
+	if (quad && num_vertices == 2 && same_state && !drawing_held_sprites && prim.desc.TME &&
+	    hold_sprite(pos, attr, feedback_mode, uv_bb, bb))
+		return;
 
 	// Even if no state changes, we have to consider potential hazards.
 	// If a hazard does occur, dirty bits will be set appropriately,
@@ -3054,6 +3183,17 @@ void GSInterface::drawing_kick_primitive(bool adc)
 			drawing_kick_append<list_primitive, fan_primitive, quad, num_vertices>();
 		else
 			TRACE("Degenerate Draw", DummyBits{});
+
+		// [Burnout] The flush of a pass that sprites waited for left them to this point.
+		if (keep_held_sprites)
+		{
+			keep_held_sprites = false;
+			if (held_pages_unmarked)
+			{
+				held_pages_unmarked = false;
+				tracker.flush_render_pass(FlushReason::TextureHazard);
+			}
+		}
 	}
 
 	// We seem to do queue maintenance regardless after a vertex kick.

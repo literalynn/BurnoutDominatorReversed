@@ -531,8 +531,12 @@ void PageTracker::flush_render_pass(FlushReason reason)
 	// which submits next anyway: a submission nested in it would signal its timeline value before its readbacks.
 	cb.flush(PAGE_TRACKER_FLUSH_FB_ALL, reason);
 
-	if (reason == FlushReason::TextureHazard || reason == FlushReason::CopyHazard ||
-	    reason == FlushReason::FBPointer || reason == FlushReason::Overflow)
+	// [Burnout] The sprites that waited for this render pass belong to it for everything else.
+	cb.draw_held_sprites();
+
+	if (!cb.drawing_held_sprites &&
+	    (reason == FlushReason::TextureHazard || reason == FlushReason::CopyHazard ||
+	     reason == FlushReason::FBPointer || reason == FlushReason::Overflow))
 		flush_if_memory_pressure();
 
 	TRACE("TRACKER || FLUSH RENDER PASS\n");

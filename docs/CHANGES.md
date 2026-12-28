@@ -2,6 +2,11 @@
 
 Complete base kept from `ran-j/PS2Recomp`, at the commit given in `UPSTREAM.json`, under its GPLv3 license. Game files and their translation stay in directories ignored by Git.
 
+## Motion blur in 15 passes instead of 34 (December 28, 2026)
+
+- `parallel-gs/gs_interface.*` (`hold_sprite`, `sprite_waits`, `draw_held_sprites`), `page_tracker.cpp`: Burnout's motion blur zooms a 320x224 buffer onto itself three times, in 60 sprites, each reading a pixel or two of its neighbours. A sprite that read what the open render pass draws ended it, and the graphics card finished all its work before the next. Such a sprite now waits for the next pass, and those after it still join the open one unless they touch what a waiting sprite reads or draws. At 480 Hz and 16 samples on an RTX 5090, a race frame takes 4.9% less time; at 1 sample on an integrated Radeon, 0.4%.
+- Every picture of six scenes is the same at 1 and 16 samples, and of two on the Radeon. `ps2_gs_tests.cpp`: 1,200 random sprites that read their own frame, drawn together and one at a time, leave the same memory in both engines.
+
 ## Frames shown as soon as they are drawn (December 28, 2026)
 
 - Outside the upstream tree, `src/burnout_frame_rate.cpp` (`startFrame`): the game builds a frame's drawing list while the console still draws the one before, and shows it two frames later. Each frame now starts by handing over the last list and waiting until it is shown, with the game's own functions, so the pad is read right after that and the picture follows at the next VBlank: one frame from a press to the screen instead of four, 50 ms less at 60 Hz (FINDINGS E039). The pictures are the same.
